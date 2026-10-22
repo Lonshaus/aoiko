@@ -1,4 +1,4 @@
-// Concurrency.swift / ClassifyLoop.swift / ReceiptRoute.swift / TextChunking.swift のテスト。ios/Sources/AoikoNativePlugin/ には本番
+// Concurrency.swift / ClassifyLoop.swift / ReceiptRoute.swift / TextChunking.swift / AnalysisNotify.swift のテスト。ios/Sources/AoikoNativePlugin/ には本番
 // ソースしか置けない（iOS の SwiftPM がディレクトリ配下を丸ごと拾ってビルドしてしまう）ので、
 // テスト本体は scripts/swift/ に置き、ここで本番ソースと合わせて使い捨てのバイナリへ
 // コンパイルして走らせる。swiftc が無い環境（Darwin 以外）では何もしない。
@@ -45,6 +45,14 @@ const suites = [
     name: 'TextChunking',
     sources: [join(nativeDir, 'TextChunking.swift'), join(swiftTestDir, 'TextChunkingTests.swift')],
     binary: 'text_chunking_tests',
+  },
+  {
+    name: 'AnalysisNotify',
+    sources: [
+      join(nativeDir, 'AnalysisNotify.swift'),
+      join(swiftTestDir, 'AnalysisNotifyTests.swift'),
+    ],
+    binary: 'analysis_notify_tests',
   },
 ];
 

@@ -40,6 +40,7 @@ const ALL_SETTING_KEYS: Record<keyof SettingsMap, true> = {
   backupFolderHandle: true,
   nativeBackupFolder: true,
   supporterBadgeAt: true,
+  analysisNotifyEnabled: true,
   lastBackupAt: true,
   lastDownloadAt: true,
   backupRetentionCount: true,

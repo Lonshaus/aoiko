@@ -73,6 +73,9 @@ export type SettingsMap = {
   skipExternalSendConfirm: boolean;
   // 自動バックアップに含める区分（backup/parts.ts）。読むときは normalizeAutoBackupParts を通す。
   backupParts: BackupPartId[];
+  // 解析が終わったとき、画面を離れていれば通知する（既定 false）。通知の許可は端末ごとなので、
+  // バックアップには含めない（backup/parts.ts の DEVICE_ONLY_SETTING_KEYS）。
+  analysisNotifyEnabled: boolean;
   disclaimerAcceptedAt: number | null;
   disclaimerAcceptedVersion: number | null;
   // 保存データの点検で「確認した」を押したときの点検結果の指紋。結果が変わればまた知らせる。
