@@ -314,6 +314,18 @@ describe('validateBackupPayload', () => {
       validateBackupPayload(payload({ journalEntries: [], unknownTable: [{ x: 1 }] })),
     ).not.toThrow();
   });
+  // バックアップの読み込みと同じく JSON.parse で組み立てる。__proto__ は下の専用の検証で確かめる。
+  test.each(['constructor', 'toString', 'hasOwnProperty', 'valueOf'])(
+    'Object の継承メンバーと同じ名前 %s も未知テーブルとして無視する',
+    (name) => {
+      const tables = JSON.parse(`{"${name}": [{ "x": 1 }, "x", null]}`) as Record<
+        string,
+        unknown[]
+      >;
+      expect(Object.keys(tables)).toEqual([name]);
+      expect(() => validateBackupPayload(payload(tables))).not.toThrow();
+    },
+  );
 
   test('tables が配列でなければ投げる', () => {
     expect(() => validateBackupPayload(payload({ journalEntries: {} as never }))).toThrow(
@@ -419,6 +431,12 @@ describe('意図的に復元しないテーブル', () => {
 
   test('stamps を含むバックアップでも検証は通る（無視されるだけ）', () => {
     expect(() => validateBackupPayload(payload({ stamps: [{ id: 's1' }] }))).not.toThrow();
+  });
+
+  test('stamps の行が id を持たなくても、オブジェクトでなくても検証で止めない', () => {
+    expect(() =>
+      validateBackupPayload(payload({ stamps: [{ shape: 'bell' }, 'x', null] })),
+    ).not.toThrow();
   });
 });
 

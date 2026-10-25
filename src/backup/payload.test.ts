@@ -3,7 +3,12 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { db } from '../db/db';
 import { toIndexable } from '../lib/decimal';
 import { buildPayload, iterateAttachmentBlobs, PAYLOAD_VERSION } from './payload';
-import { BACKUP_PART_IDS, EXPORT_DEFAULT_PARTS } from './parts';
+import {
+  BACKUP_PART_IDS,
+  DEVICE_ONLY_SETTING_KEYS,
+  DEVICE_ONLY_TABLES,
+  EXPORT_DEFAULT_PARTS,
+} from './parts';
 // happy-dom の Blob は Node 組込みの structuredClone（fake-indexeddb が内部で使う）に
 // 認識されず保存時にプレーンオブジェクトへ潰れてしまうため、実体バイトを読み戻す
 // テストだけ Node 組込みの Blob を使う。
@@ -239,6 +244,30 @@ describe('解析完了の通知設定は持ち出さない', () => {
     await db.settings.put({ key: 'analysisNotifyEnabled', value: true, updatedAt: Date.now() });
     const p = await buildPayload({ parts: new Set(BACKUP_PART_IDS) });
     expect(settingKeys(p.tables)).not.toContain('analysisNotifyEnabled');
+  });
+});
+
+describe('端末固有の記録は持ち出さない（parts.ts）', () => {
+  test('DEVICE_ONLY_SETTING_KEYS のキーは全区分を選んでも書き出さない', async () => {
+    const now = Date.now();
+    await db.settings.bulkPut([
+      ...DEVICE_ONLY_SETTING_KEYS.map((key) => ({ key, value: `device-${key}`, updatedAt: now })),
+      { key: 'userBusinessName', value: '青井商店', updatedAt: now },
+    ]);
+    const p = await buildPayload({ parts: new Set(BACKUP_PART_IDS) });
+    const keys = settingKeys(p.tables);
+    for (const key of DEVICE_ONLY_SETTING_KEYS) {
+      expect(keys, key).not.toContain(key);
+    }
+    expect(keys).toContain('userBusinessName');
+  });
+
+  test('DEVICE_ONLY_TABLES のテーブルは書き出さない', async () => {
+    await db.stamps.put({ id: 's1', shape: 'bell', color: 'blue', at: '2026-08-18', createdAt: 1 });
+    const p = await buildPayload({ parts: new Set(BACKUP_PART_IDS) });
+    for (const name of DEVICE_ONLY_TABLES) {
+      expect(p.tables[name], name).toBeUndefined();
+    }
   });
 });
 

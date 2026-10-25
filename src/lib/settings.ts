@@ -32,10 +32,10 @@ export type SettingsMap = {
   currentYear: number;
   backupFolderHandle: FileSystemDirectoryHandle | null;
   // ラッパー版で選んだバックアップ先。token は端末固有の
-  // 不透明文字列なので、バックアップには含めない（payload.ts の SKIP_SETTING_KEYS）。
+  // 不透明文字列なので、バックアップには含めない（backup/parts.ts の DEVICE_ONLY_SETTING_KEYS）。
   nativeBackupFolder: NativeBackupFolder | null;
   // 支援者バッジを買った日（ローカル暦の YYYY-MM-DD）。null は未購入。
-  // ストアから復元できるので、バックアップには含めない（backup/payload.ts）。
+  // ストアから復元できるので、バックアップには含めない（backup/parts.ts の DEVICE_ONLY_SETTING_KEYS）。
   supporterBadgeAt: string | null;
   lastBackupAt: number | null;
   lastDownloadAt: number | null;
