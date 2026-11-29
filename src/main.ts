@@ -4,6 +4,7 @@ import './app.css';
 import App from './App.svelte';
 import { db, ensureAccountsForYears, seedAndReconcileAccounts } from './db';
 import { startupAccountYears } from './db/year-accounts';
+import { uniqueIndexKeys } from './db/unique-index-keys';
 import { initialProcessingYear } from './lib/initial-processing-year';
 import { getSetting, setSetting } from './lib/settings';
 import {
@@ -26,7 +27,7 @@ async function start(): Promise<void> {
     await setSetting('currentYear', initialProcessingYear(new Date()));
   }
   const currentYear = await getSetting('currentYear');
-  const entryYears = await db.journalEntries.orderBy('year').uniqueKeys();
+  const entryYears = await uniqueIndexKeys(db.journalEntries.orderBy('year'));
   await ensureAccountsForYears(startupAccountYears(currentYear, entryYears));
   mount(App, {
     target: document.getElementById('app')!,
