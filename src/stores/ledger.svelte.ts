@@ -1,6 +1,7 @@
 import { liveQuery, type Subscription } from 'dexie';
 import { db } from '../db/db';
 import { loadAccountsForYear } from '../db/year-accounts';
+import { uniqueIndexKeys } from '../db/unique-index-keys';
 import { D, type Decimal } from '../lib/decimal';
 import { readStoredAmount } from '../lib/amount-input';
 import { countsTowardTotals, plContribution } from '../domain/journal';
@@ -191,7 +192,7 @@ class LedgerStore {
         },
       ),
       this.sub(
-        () => db.journalEntries.orderBy('department').uniqueKeys(),
+        () => uniqueIndexKeys(db.journalEntries.orderBy('department')),
         (v) => {
           this.departments = v.filter((d): d is string => typeof d === 'string' && d.trim() !== '');
         },
