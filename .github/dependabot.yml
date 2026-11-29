@@ -4,7 +4,7 @@ updates:
     directory: '/'
     schedule:
       interval: cron
-      cronjob: '0 9 * * 0'
+      cronjob: '0 0 * * 0'
       timezone: Asia/Tokyo
     open-pull-requests-limit: 5
     ignore:
@@ -29,13 +29,13 @@ updates:
     directory: '/'
     schedule:
       interval: cron
-      cronjob: '0 9 * * 0'
+      cronjob: '0 0 * * 0'
       timezone: Asia/Tokyo
   - package-ecosystem: cargo
     directory: '/src-tauri'
     schedule:
       interval: cron
-      cronjob: '0 9 * * 0'
+      cronjob: '0 0 * * 0'
       timezone: Asia/Tokyo
     open-pull-requests-limit: 5
     ignore:
