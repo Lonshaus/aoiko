@@ -291,14 +291,33 @@ func testNativeRunsAndExtracts(_ paths: Paths, script: String) {
             check(false, "native \(file): fixture exists")
             continue
         }
+        let recognized = Box<String>("not called")
         let local = LocalEngineHooks(
             asset: { _ in nil }, ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
-            recognize: { data in runTextRecognition(on: data) })
+            recognize: { data in
+                let result = runTextRecognition(on: data)
+                recognized.update { value in
+                    switch result {
+                    case .success(let text):
+                        value = "\(text.lines.count) line(s)"
+                    case .failure(let failure):
+                        value = "\(failure)"
+                    }
+                }
+                return result
+            })
         let completion = Completion()
         let runner = makeRunner(completion, local: local)
         runner.start(1, script: script, spec: spec(engine: "native"), engine: 2, image: image)
         let outcome = completion.wait(60)
-        check(extractedReceipt(outcome), "native \(file): the job ends done with an extracted receipt")
+        let extracted = extractedReceipt(outcome)
+        check(extracted, "native \(file): the job ends done with an extracted receipt")
+        // CI でしか落ちないときに原因を追えるよう、失敗したときだけ認識の結果と outcome を出す。
+        if !extracted {
+            report("INFO: native \(file): recognition: \(recognized.get())")
+            let json = outcome.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            report("INFO: native \(file): outcome: \(json.flatMap { String(data: $0, encoding: .utf8) } ?? "nil")")
+        }
     }
 }
 
