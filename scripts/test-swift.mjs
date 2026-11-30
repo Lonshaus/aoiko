@@ -87,7 +87,7 @@ const suites = [
     binary: 'background_time_tests',
     args: (runner) => [runner],
   },
-  // 端末内のエンジン。期待値は fixtures の参照の JSON（web view の経路で取ったもの）。
+  // 端末内のエンジン。
   {
     name: 'LocalEngine',
     sources: [

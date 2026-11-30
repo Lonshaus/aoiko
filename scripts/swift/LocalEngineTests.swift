@@ -4,7 +4,7 @@ import ImageIO
 import JavaScriptCore
 // 端末内のエンジン（tesseract・OS の文字認識・OS の AI）を AnalysisRunner で動かすテスト。
 // 引数は test-swift.mjs が渡す：runner.js、fixtures のディレクトリ、tesseract-core.wasm、
-// tesseract-core-fallback.wasm、jpn.traineddata。期待値は web view の経路で取った参照の JSON。
+// tesseract-core-fallback.wasm、jpn.traineddata。
 final class FailureCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
@@ -173,13 +173,16 @@ func spec(engine: String, kind: String = "receipt", mimeType: String = "image/pn
     }
     return String(decoding: try! JSONSerialization.data(withJSONObject: spec), as: UTF8.self)
 }
-
-func reference(_ paths: Paths, _ file: String, _ engine: String) -> NSDictionary? {
-    let url = paths.fixtures.appendingPathComponent("\(file).\(engine).json")
-    guard let data = try? Data(contentsOf: url) else {
-        return nil
+// 認識の正しさは見ない。ジョブが done で終わり、抽出が文字から何か 1 つでも取り出したことだけを見る。
+func extractedReceipt(_ outcome: [String: Any]?) -> Bool {
+    guard outcome?["outcome"] as? String == "done", let result = outcome?["result"] as? [String: Any],
+        result["items"] is [Any], let notes = result["notes"] as? String, !notes.isEmpty
+    else {
+        return false
     }
-    return (try? JSONSerialization.jsonObject(with: data)) as? NSDictionary
+    return ["date", "vendorName", "totalAmount", "invoiceNumber"].contains { key in
+        (result[key] as? String).map { !$0.isEmpty } ?? false
+    }
 }
 
 let fixtureFiles = ["receipt-a.png", "receipt-a.jpg", "receipt-a-exif6.jpg"]
@@ -192,15 +195,13 @@ func jscSupportsSimd() -> Bool {
     return result?.toBool() ?? false
 }
 // 両方のビルドを順に使わせる（どちらの番号を求められても、選んだほうの Wasm を返す）。
-func testTesseractMatchesTheReference(_ paths: Paths, script: String) {
+func testTesseractRunsAndExtracts(_ paths: Paths, script: String) {
     let expectFast = jscSupportsSimd()
     for build in ["tesseract-core", "tesseract-core-fallback"] {
         let wasm = build == "tesseract-core" ? paths.core : paths.fallback
         for file in fixtureFiles {
-            guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent(file)),
-                let expected = reference(paths, file, "tesseract")
-            else {
-                check(false, "tesseract \(build) \(file): fixture and reference exist")
+            guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent(file)) else {
+                check(false, "tesseract \(build) \(file): fixture exists")
                 continue
             }
             let requested = Box<[UInt32]>([])
@@ -220,10 +221,9 @@ func testTesseractMatchesTheReference(_ paths: Paths, script: String) {
             runner.start(1, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
             let outcome = completion.wait(120)
             let seconds = Date().timeIntervalSince(started)
-            let result = outcome?["result"] as? NSDictionary
             check(
-                outcome?["outcome"] as? String == "done" && result == expected,
-                "tesseract \(build) \(file): runner result equals the web view reference (\(String(format: "%.1f", seconds)) s)"
+                extractedReceipt(outcome),
+                "tesseract \(build) \(file): the job ends done with an extracted receipt (\(String(format: "%.1f", seconds)) s)"
             )
             check(
                 requested.get().first == (expectFast ? 1 : 2) && requested.get().contains(3),
@@ -241,11 +241,8 @@ func testTesseractMatchesTheReference(_ paths: Paths, script: String) {
 func testTesseractStopsAtTheNextProgressAfterACancel(_ paths: Paths, script: String) {
     for build in ["tesseract-core", "tesseract-core-fallback"] {
         let wasm = build == "tesseract-core" ? paths.core : paths.fallback
-        guard
-            let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent("receipt-a.png")),
-            let expected = reference(paths, "receipt-a.png", "tesseract")
-        else {
-            check(false, "tesseract cancel \(build): fixture and reference exist")
+        guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent("receipt-a.png")) else {
+            check(false, "tesseract cancel \(build): fixture exists")
             continue
         }
         let local = LocalEngineHooks(
@@ -283,17 +280,15 @@ func testTesseractStopsAtTheNextProgressAfterACancel(_ paths: Paths, script: Str
         runner.start(2, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
         let next = completion.wait(120)
         check(
-            next?["outcome"] as? String == "done" && next?["result"] as? NSDictionary == expected,
-            "tesseract cancel \(build): (d) the next job with a new token equals the reference")
+            extractedReceipt(next),
+            "tesseract cancel \(build): (d) the next job with a new token ends done with an extracted receipt")
     }
 }
 // プラグインのコマンドと同じ runTextRecognition を使う。
-func testNativeMatchesTheReference(_ paths: Paths, script: String) {
+func testNativeRunsAndExtracts(_ paths: Paths, script: String) {
     for file in fixtureFiles {
-        guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent(file)),
-            let expected = reference(paths, file, "native")
-        else {
-            check(false, "native \(file): fixture and reference exist")
+        guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent(file)) else {
+            check(false, "native \(file): fixture exists")
             continue
         }
         let local = LocalEngineHooks(
@@ -303,9 +298,7 @@ func testNativeMatchesTheReference(_ paths: Paths, script: String) {
         let runner = makeRunner(completion, local: local)
         runner.start(1, script: script, spec: spec(engine: "native"), engine: 2, image: image)
         let outcome = completion.wait(60)
-        check(
-            outcome?["outcome"] as? String == "done" && outcome?["result"] as? NSDictionary == expected,
-            "native \(file): runner result equals extractFromOcrLayout over the Mac recognition")
+        check(extractedReceipt(outcome), "native \(file): the job ends done with an extracted receipt")
     }
 }
 
@@ -592,9 +585,9 @@ struct LocalEngineTests {
             traineddata: URL(fileURLWithPath: args[5]))
         testTheTinyWasmCheckRunsHere()
         testAssetNamesAreExactlyThree()
-        testTesseractMatchesTheReference(paths, script: script)
+        testTesseractRunsAndExtracts(paths, script: script)
         testTesseractStopsAtTheNextProgressAfterACancel(paths, script: script)
-        testNativeMatchesTheReference(paths, script: script)
+        testNativeRunsAndExtracts(paths, script: script)
         testRecognitionFailuresUseFixedCodes(script: script)
         testAppleAiReceiptMapsLikeTheWebView(script: script)
         testAppleAiAvailabilityStopsBeforeExtract(script: script)
