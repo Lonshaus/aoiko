@@ -1445,9 +1445,10 @@
   "settings_analysis_notify_denied_native": "Notifications were not allowed, so this setting could not be turned on. Allow notifications for aoiko in your operating system's notification settings, then try again.",
   "settings_analysis_notify_insecure": "Notifications are available only when this page is opened over https.",
   "settings_analysis_notify_blocked": "Notifications for this site are blocked in your browser. To use them, allow notifications in your browser's site settings, then reopen this screen.",
-  "runner_expired": "The analysis stopped because the time the system allows the app to keep working while you are away ran out. Keep the app open and try again.",
+  "runner_expired": "The analysis stopped because background processing was ended by the system or from the system screen. Try again.",
   "runner_invalid_result": "The analysis result was not in the expected format, so it could not be used. Please try again.",
   "runner_local_engine_failed": "The on-device text recognition could not run, so the analysis did not finish. Please try again.",
   "runner_start_failed": "The analysis could not be started. Check your settings and try again.",
+  "runner_busy": "The previous analysis has not finished yet. Wait a few seconds and try again.",
   "runner_text_recognition_failed": "The text could not be recognized. Please try again."
 }

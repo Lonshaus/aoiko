@@ -282,6 +282,7 @@ describe('開始の拒否', () => {
     for (const [code, expected] of [
       ['disallowed-url', describeLlmError(today)],
       ['start-failed', m.runner_start_failed()],
+      ['busy', m.runner_busy()],
       ['something else', m.runner_start_failed()],
     ] as const) {
       const calls = cannedBridge({ outcome: 'cancelled' }, async () => {

@@ -56,7 +56,7 @@ const UNAVAILABLE: Required<VmLocalHost> = {
 export function loadRunner(
   script: string,
   answer: (request: VmRequest) => Promise<VmReply>,
-  progress: (done: number, total: number) => void = () => {},
+  progress: (done: number, total: number) => boolean | void = () => {},
   local: VmLocalHost = {},
 ): { runner: VmRunner; globals: string[] } {
   const host = {

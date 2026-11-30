@@ -52,6 +52,8 @@ pub enum StartError {
     DisallowedUrl,
     // 端末内のエンジンで、アプリのプロセスで扱わない画像（大きすぎる・Wasm が使えない）。web view の経路へ戻す。
     UseWebview,
+    // 前のジョブがまだ手放されていない（取消しの後、runner.js が止まるのを待っている間を含む）。
+    Busy,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -752,7 +754,7 @@ impl<N: RunnerNative + 'static> Runner<N> {
                 return Ok(());
             }
             if state.active.is_some() || state.ai_calls > 0 {
-                return Err(StartError::StartFailed);
+                return Err(StartError::Busy);
             }
             state.next_token = state.next_token.wrapping_add(1);
             let token = state.next_token;
@@ -1719,6 +1721,10 @@ mod tests {
             serde_json::to_string(&StartError::UseWebview).unwrap(),
             "\"use-webview\""
         );
+        assert_eq!(
+            serde_json::to_string(&StartError::Busy).unwrap(),
+            "\"busy\""
+        );
     }
 
     #[test]
@@ -1999,12 +2005,12 @@ mod tests {
     }
 
     #[test]
-    fn a_second_start_while_a_job_runs_is_start_failed() {
+    fn a_second_start_while_a_job_runs_is_busy() {
         let (runner, native, _) = runner();
         runner.start(openai_spec()).unwrap();
         let mut second = openai_spec();
         second["job"] = "page-1-job2".into();
-        assert_eq!(runner.start(second.clone()), Err(StartError::StartFailed));
+        assert_eq!(runner.start(second.clone()), Err(StartError::Busy));
         runner.complete(last_token(&native), &done_bytes());
         assert!(runner.start(second).is_ok());
     }
@@ -2266,7 +2272,7 @@ mod tests {
         // Swift が手放すまでは次を始めない。
         let mut next = openai_spec();
         next["job"] = "page-2-job".into();
-        assert_eq!(runner.start(next.clone()), Err(StartError::StartFailed));
+        assert_eq!(runner.start(next.clone()), Err(StartError::Busy));
         runner.complete(
             old,
             serde_json::json!({ "outcome": "cancelled", "partial": [{ "group": 0, "suggestions": [] }] }).to_string().as_bytes(),
@@ -2344,7 +2350,7 @@ mod tests {
         assert_eq!(native.replies.load(Ordering::SeqCst), 0);
         let mut next = openai_spec();
         next["job"] = "page-2-job".into();
-        assert_eq!(runner.start(next.clone()), Err(StartError::StartFailed));
+        assert_eq!(runner.start(next.clone()), Err(StartError::Busy));
         // 取消しを覚えていた Swift が報告する形。
         runner.complete(1, br#"{"outcome":"cancelled"}"#);
         assert!(runner.start(next).is_ok());
@@ -2643,7 +2649,7 @@ mod tests {
         runner.complete(token, &done_bytes());
         let mut next = openai_spec();
         next["job"] = "after-ai".into();
-        assert_eq!(runner.start(next.clone()), Err(StartError::StartFailed));
+        assert_eq!(runner.start(next.clone()), Err(StartError::Busy));
         *native.ai_gate.lock().unwrap() = Some(true);
         native.ai_gate_changed.notify_all();
         assert_eq!(caller.join().unwrap().1, 0);

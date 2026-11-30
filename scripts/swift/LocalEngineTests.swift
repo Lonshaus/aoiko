@@ -97,15 +97,53 @@ func bytes(_ url: URL) -> OwnedBytes? {
 func makeRunner(
     _ completion: Completion, local: LocalEngineHooks, wasmCheck: @escaping @Sendable () -> Bool = {
         true
-    }
+    },
+    progress: @escaping @Sendable (UInt64, Int64, Int64) -> Void = { _, _, _ in }
 ) -> AnalysisRunner {
     return AnalysisRunner(
         hooks: RunnerHooks(
             fetch: { _, _, _ in },
             complete: { _, data in completion.record(data) },
-            progress: { _, _, _ in },
+            progress: progress,
             local: local),
         wasmCheck: wasmCheck)
+}
+// 専用スレッドの上で、最後の JSContext がもう手放されているかを見る。
+func contextReleased(_ runner: AnalysisRunner) -> Bool {
+    let released = Box(false)
+    let done = DispatchSemaphore(value: 0)
+    runner.onRunnerThread {
+        released.update { $0 = runner.lastContext == nil }
+        done.signal()
+    }
+    _ = done.wait(timeout: .now() + 5)
+    return released.get()
+}
+
+func refusedProgress(_ runner: AnalysisRunner) -> Int {
+    let count = Box(-1)
+    let done = DispatchSemaphore(value: 0)
+    runner.onRunnerThread {
+        count.update { $0 = runner.refusedProgress }
+        done.signal()
+    }
+    _ = done.wait(timeout: .now() + 5)
+    return count.get()
+}
+// 段階の値 2・4・6・8 の後、認識の回呼 1 回ごとに 1 ずつ（98 まで）進み、最後に 1/1。回呼の回数は問わない。
+func tesseractProgressFollowsTheSteps(_ seen: [(Int64, Int64)]) -> Bool {
+    let head: [(Int64, Int64)] = [(0, 1), (2, 100), (4, 100), (6, 100), (8, 100)]
+    guard seen.count >= head.count + 1, seen.last! == (1, 1) else {
+        return false
+    }
+    for (index, expected) in head.enumerated() where seen[index] != expected {
+        return false
+    }
+    for (k, value) in seen[head.count..<(seen.count - 1)].enumerated()
+    where value != (min(Int64(9 + k), 98), 100) {
+        return false
+    }
+    return true
 }
 
 func spec(engine: String, kind: String = "receipt", mimeType: String = "image/png") -> String {
@@ -174,7 +212,10 @@ func testTesseractMatchesTheReference(_ paths: Paths, script: String) {
                 ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
                 recognize: { _ in .failure(.failed("")) })
             let completion = Completion()
-            let runner = makeRunner(completion, local: local)
+            let seen = Box<[(Int64, Int64)]>([])
+            let runner = makeRunner(
+                completion, local: local,
+                progress: { _, done, total in seen.update { $0.append((done, total)) } })
             let started = Date()
             runner.start(1, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
             let outcome = completion.wait(120)
@@ -188,7 +229,62 @@ func testTesseractMatchesTheReference(_ paths: Paths, script: String) {
                 requested.get().first == (expectFast ? 1 : 2) && requested.get().contains(3),
                 "tesseract \(build) \(file): the bundle chose the build by supportsFastBuild (fast=\(expectFast))"
             )
+            check(
+                tesseractProgressFollowsTheSteps(seen.get()),
+                "tesseract \(build) \(file): progress follows the steps and the recognition callbacks"
+            )
         }
+    }
+}
+// 8/100 を受けた時点で別のスレッドから取り消し、それが戻ってから runner.js を先へ進める。
+// 次の進捗の報告で断られ、Wasm の途中でも止まって、同じ runner で次のジョブが動く。
+func testTesseractStopsAtTheNextProgressAfterACancel(_ paths: Paths, script: String) {
+    for build in ["tesseract-core", "tesseract-core-fallback"] {
+        let wasm = build == "tesseract-core" ? paths.core : paths.fallback
+        guard
+            let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent("receipt-a.png")),
+            let expected = reference(paths, "receipt-a.png", "tesseract")
+        else {
+            check(false, "tesseract cancel \(build): fixture and reference exist")
+            continue
+        }
+        let local = LocalEngineHooks(
+            asset: { code in code == 3 ? bytes(paths.traineddata) : bytes(wasm) },
+            ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
+            recognize: { _ in .failure(.failed("")) })
+        let completion = Completion()
+        let holder = Box<AnalysisRunner?>(nil)
+        let cancelReturned = Box(false)
+        let afterCancel = Box(0)
+        let runner = makeRunner(
+            completion, local: local,
+            progress: { token, done, total in
+                if cancelReturned.get() {
+                    afterCancel.update { $0 += 1 }
+                }
+                guard token == 1, done == 8, total == 100, let target = holder.get() else {
+                    return
+                }
+                let returned = DispatchSemaphore(value: 0)
+                DispatchQueue.global().async {
+                    target.cancel(token)
+                    cancelReturned.update { $0 = true }
+                    returned.signal()
+                }
+                returned.wait()
+            })
+        holder.update { $0 = runner }
+        runner.start(1, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
+        let outcome = completion.wait(120)
+        check(outcome?["outcome"] as? String == "cancelled", "tesseract cancel \(build): (a) the outcome is cancelled")
+        check(afterCancel.get() == 0, "tesseract cancel \(build): (b) no progress is forwarded after the cancel returns")
+        check(contextReleased(runner), "tesseract cancel \(build): (c) the context is released")
+        check(refusedProgress(runner) == 1, "tesseract cancel \(build): (e) exactly one progress report is refused")
+        runner.start(2, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
+        let next = completion.wait(120)
+        check(
+            next?["outcome"] as? String == "done" && next?["result"] as? NSDictionary == expected,
+            "tesseract cancel \(build): (d) the next job with a new token equals the reference")
     }
 }
 // プラグインのコマンドと同じ runTextRecognition を使う。
@@ -497,6 +593,7 @@ struct LocalEngineTests {
         testTheTinyWasmCheckRunsHere()
         testAssetNamesAreExactlyThree()
         testTesseractMatchesTheReference(paths, script: script)
+        testTesseractStopsAtTheNextProgressAfterACancel(paths, script: script)
         testNativeMatchesTheReference(paths, script: script)
         testRecognitionFailuresUseFixedCodes(script: script)
         testAppleAiReceiptMapsLikeTheWebView(script: script)

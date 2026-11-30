@@ -128,6 +128,9 @@ function startError(e: unknown, config: JobConfig): Error {
   if (e === 'disallowed-url' && config.engine === 'openai-compatible') {
     return new LlmError(disallowedUrlMessage(config));
   }
+  if (e === 'busy') {
+    return new Error(m.runner_busy());
+  }
   return new Error(m.runner_start_failed());
 }
 // ジョブに載せる設定。端末内のエンジンは adapter を持たない。

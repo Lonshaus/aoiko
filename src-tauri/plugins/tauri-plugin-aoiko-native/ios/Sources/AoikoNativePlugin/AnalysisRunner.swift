@@ -367,6 +367,12 @@ final class AnalysisRunner: @unchecked Sendable {
     private var cancelledBeforeRun: [UInt64] = []
     // テストが「手放したか」を確かめるためだけの弱参照。
     private(set) weak var lastContext: JSContext?
+    // 取消しの求め。呼んだ側のスレッドで印を付けるので、専用スレッドが Wasm の中で塞がっていても
+    // runner.js が次に進捗を報告した時点で断れる。終わったジョブの印は残さない。
+    private let cancelLock = NSLock()
+    private var cancelRequested: [UInt64] = []
+    // 断った進捗の報告の数。テストが確かめるためだけで、専用スレッドの上でしか触らない。
+    private(set) var refusedProgress = 0
 
     // Wasm の確認は起動時に 1 度だけ専用スレッドで行い、結果を覚えておく。
     init(
@@ -390,7 +396,27 @@ final class AnalysisRunner: @unchecked Sendable {
     }
 
     func cancel(_ token: UInt64) {
+        cancelLock.lock()
+        if !cancelRequested.contains(token) {
+            cancelRequested.append(token)
+            if cancelRequested.count > 8 {
+                cancelRequested.removeFirst()
+            }
+        }
+        cancelLock.unlock()
         loop.perform { self.cancelOnThread(token) }
+    }
+
+    private func isCancelRequested(_ token: UInt64) -> Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return cancelRequested.contains(token)
+    }
+
+    private func forgetCancel(_ token: UInt64) {
+        cancelLock.lock()
+        cancelRequested.removeAll { $0 == token }
+        cancelLock.unlock()
     }
     // body が nil なら通信の失敗。
     func reply(_ token: UInt64, request: UInt64, body: Data?) {
@@ -405,6 +431,7 @@ final class AnalysisRunner: @unchecked Sendable {
         // 取消し済みのジョブは JSContext を作らずに終える。Rust はこの報告まで次を始めさせない。
         if let index = cancelledBeforeRun.firstIndex(of: token) {
             cancelledBeforeRun.remove(at: index)
+            forgetCancel(token)
             hooks.complete(token, cancelledOutcome)
             return
         }
@@ -413,6 +440,7 @@ final class AnalysisRunner: @unchecked Sendable {
             return
         }
         let job = RunnerJob(token: token, engine: engine, image: image, context: context)
+        refusedProgress = 0
         self.job = job
         lastContext = context
         // 例外は既定ではコンソールへも出ない。ここでも何も書き出さない。
@@ -460,8 +488,8 @@ final class AnalysisRunner: @unchecked Sendable {
         let clearTimeout: @convention(block) (JSValue?) -> Void = { [weak self] id in
             self?.hostClearTimeout(token, id: id)
         }
-        let progress: @convention(block) (JSValue?, JSValue?) -> Void = { [weak self] done, total in
-            self?.hostProgress(token, done: done, total: total)
+        let progress: @convention(block) (JSValue?, JSValue?) -> Bool = { [weak self] done, total in
+            return self?.hostProgress(token, done: done, total: total) ?? true
         }
         let appleAiAvailability: @convention(block) () -> JSValue? = { [weak self] in
             return self?.hostAiAvailability(token)
@@ -770,21 +798,27 @@ final class AnalysisRunner: @unchecked Sendable {
         }
         job.timers.removeValue(forKey: UInt64(raw))?.timer.invalidate()
     }
-
-    private func hostProgress(_ token: UInt64, done: JSValue?, total: JSValue?) {
-        guard current(token) != nil, let done = done, let total = total, done.isNumber,
-            total.isNumber
-        else {
-            return
+    // 取消しを求められていれば false を返し、runner.js はそこで止まる。印を読むときだけ錠を持つ。
+    private func hostProgress(_ token: UInt64, done: JSValue?, total: JSValue?) -> Bool {
+        guard current(token) != nil else {
+            return true
+        }
+        if isCancelRequested(token) {
+            refusedProgress += 1
+            return false
+        }
+        guard let done = done, let total = total, done.isNumber, total.isNumber else {
+            return true
         }
         let completed = done.toDouble()
         let all = total.toDouble()
         guard completed.isFinite, all.isFinite, completed >= 0, all >= 1, completed <= all,
             all <= 1000
         else {
-            return
+            return true
         }
         hooks.progress(token, Int64(completed), Int64(all))
+        return true
     }
 
     private func settled(_ token: UInt64, _ value: JSValue?) {
@@ -847,6 +881,7 @@ final class AnalysisRunner: @unchecked Sendable {
         if self.job === job {
             self.job = nil
         }
+        forgetCancel(job.token)
         hooks.complete(job.token, outcome)
     }
 }

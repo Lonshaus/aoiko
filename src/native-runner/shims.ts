@@ -20,7 +20,8 @@ export interface AoikoHost {
   fetch(request: string, body: string | undefined): Promise<HostReply>;
   setTimeout(callback: () => void, delay?: number): number;
   clearTimeout(id: number): void;
-  progress(done: number, total: number): void;
+  // false は取消しを求められたという意味。
+  progress(done: number, total: number): boolean | void;
   appleAiAvailability(): Promise<number>;
   appleAiExtract(): Promise<string>;
   appleAiRun(task: 1 | 2, data: string): Promise<string>;

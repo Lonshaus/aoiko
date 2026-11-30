@@ -10,6 +10,27 @@ const requests: {
   body: string | undefined;
 }[] = [];
 const progress: [number, number][] = [];
+// false を返すと、ネイティブ側が取消しを求めている扱いになる。
+let progressAnswer: (done: number, total: number) => boolean | void = () => {};
+// tesseract-wasm の代わり。getText は callbacks の値を順に回呼へ渡す。
+const fakeOcr = vi.hoisted(() => ({ callbacks: [] as number[], calls: 0, destroyed: 0 }));
+vi.mock('tesseract-wasm', () => ({
+  supportsFastBuild: () => true,
+  createOCREngine: async () => ({
+    loadModel: () => {},
+    loadImage: () => {},
+    getText: (onProgress?: (progress: number) => void) => {
+      for (const value of fakeOcr.callbacks) {
+        fakeOcr.calls += 1;
+        onProgress?.(value);
+      }
+      return '';
+    },
+    destroy: () => {
+      fakeOcr.destroyed += 1;
+    },
+  }),
+}));
 let answer: (call: number, body: string | undefined) => Promise<HostReply> = async () => ok({});
 let runner: Runner;
 const originalTimers = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
@@ -35,6 +56,7 @@ const host: AoikoHost = {
   clearTimeout: () => {},
   progress: (done, total) => {
     progress.push([done, total]);
+    return progressAnswer(done, total);
   },
   appleAiAvailability: () => Promise.resolve(4),
   appleAiExtract: () => Promise.reject(4),
@@ -61,7 +83,11 @@ afterAll(() => {
 beforeEach(() => {
   requests.length = 0;
   progress.length = 0;
+  progressAnswer = () => {};
   answer = async () => ok({});
+  fakeOcr.callbacks = [];
+  fakeOcr.calls = 0;
+  fakeOcr.destroyed = 0;
 });
 
 const BASE = 'http://127.0.0.1:41741/v1';
@@ -257,5 +283,73 @@ describe('取消し', () => {
 
   test('ジョブの外での abort は何もしない', () => {
     expect(() => runner.abort()).not.toThrow();
+  });
+});
+
+describe('tesseract の進捗', () => {
+  const tesseractSpec = JSON.stringify({
+    job: 'j-1',
+    kind: 'receipt',
+    engine: 'tesseract',
+    locale: 'ja',
+    notify: false,
+    input: { image: { base64: 'AA==', mimeType: 'image/png' } },
+  });
+  const original = { decodeImage: host.decodeImage, assetBuffer: host.assetBuffer };
+
+  beforeAll(() => {
+    host.decodeImage = async () => ({ width: 1, height: 1, rgba: new ArrayBuffer(4) });
+    host.assetBuffer = () => new ArrayBuffer(0);
+  });
+
+  afterAll(() => {
+    host.decodeImage = original.decodeImage;
+    host.assetBuffer = original.assetBuffer;
+  });
+
+  test('段階の値の後、回呼 1 回ごとに 1 ずつ進む（回呼の値は使わない）', async () => {
+    fakeOcr.callbacks = [0, -5, Number.NaN, 250];
+    expect(JSON.parse(await runner.run(tesseractSpec)).outcome).toBe('done');
+    expect(progress).toEqual([
+      [0, 1],
+      [2, 100],
+      [4, 100],
+      [6, 100],
+      [8, 100],
+      [9, 100],
+      [10, 100],
+      [11, 100],
+      [12, 100],
+      [1, 1],
+    ]);
+  });
+
+  test('回呼が多くても 98 で止まり、同じ値でも毎回報告する', async () => {
+    fakeOcr.callbacks = Array.from({ length: 92 }, (_, i) => i);
+    expect(JSON.parse(await runner.run(tesseractSpec)).outcome).toBe('done');
+    const recognizing = progress.slice(5, -1);
+    expect(recognizing).toEqual([
+      ...Array.from({ length: 90 }, (_, k): [number, number] => [9 + k, 100]),
+      [98, 100],
+      [98, 100],
+    ]);
+    expect(progress.at(-1)).toEqual([1, 1]);
+  });
+
+  test('進捗を断られたら、その回呼で止まり cancelled で終わる', async () => {
+    fakeOcr.callbacks = [0, -5, Number.NaN, 250];
+    progressAnswer = (done, total) => !(done === 10 && total === 100);
+    expect(JSON.parse(await runner.run(tesseractSpec))).toEqual({ outcome: 'cancelled' });
+    expect(progress).toEqual([
+      [0, 1],
+      [2, 100],
+      [4, 100],
+      [6, 100],
+      [8, 100],
+      [9, 100],
+      [10, 100],
+    ]);
+    expect(fakeOcr.calls).toBe(2);
+    expect(fakeOcr.destroyed).toBe(0);
   });
 });

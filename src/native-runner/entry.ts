@@ -84,28 +84,57 @@ async function extractOrder(adapter: LlmAdapter, text: string, signal: AbortSign
 function abortedError(): Error {
   return new DOMException('The operation was aborted.', 'AbortError');
 }
+// ネイティブ側が取消しを求めていると false が返る。Wasm の中で専用スレッドが塞がっていても、ここで止まれる。
+function report(done: number, total: number): void {
+  if (host().progress(done, total) === false) {
+    throw abortedError();
+  }
+}
+// tesseract の段階ごとの進捗（全体を 100 とする）。認識中は回呼の値を使わず、回数だけ進める。
+const TESSERACT_STEPS = { decoded: 2, engine: 4, model: 6, image: 8 } as const;
+const TESSERACT_PROGRESS_CEILING = 98;
 // tesseract-engine.ts と同じ手順（画像 → tesseract → 素のテキストからの抽出）。画像の復号はネイティブ側が行い、
 // Wasm と日本語モデルは名前の決まったアセットとして受け取る。ビルドの選び方は worker と同じ。
 async function tesseractReceipt(signal: AbortSignal): Promise<ReceiptExtracted> {
   let text: string;
   try {
     const image = await host().decodeImage();
+    report(TESSERACT_STEPS.decoded, 100);
     const fast = supportsFastBuild();
     const wasmBinary = host().assetBuffer(fast ? 'tesseract-core' : 'tesseract-core-fallback');
     const engine = await createOCREngine({ wasmBinary });
+    // 進捗を断られて止まったときは destroy しない。Wasm の途中から抜けていることがあり、JSContext ごと捨てられる。
+    let stopped = false;
+    const step = (done: number) => {
+      try {
+        report(done, 100);
+      } catch (e) {
+        stopped = true;
+        throw e;
+      }
+    };
     try {
+      step(TESSERACT_STEPS.engine);
       engine.loadModel(host().assetBuffer('jpn-traineddata'));
+      step(TESSERACT_STEPS.model);
       engine.loadImage({
         width: image.width,
         height: image.height,
         data: new Uint8ClampedArray(image.rgba),
       } as ImageData);
+      step(TESSERACT_STEPS.image);
       if (signal.aborted) {
         throw abortedError();
       }
-      text = engine.getText();
+      let calls = 0;
+      text = engine.getText(() => {
+        calls += 1;
+        step(Math.min(TESSERACT_STEPS.image + calls, TESSERACT_PROGRESS_CEILING));
+      });
     } finally {
-      engine.destroy();
+      if (!stopped) {
+        engine.destroy();
+      }
     }
   } catch (e) {
     if (signal.aborted || isAbortError(e)) {
@@ -167,22 +196,22 @@ async function run(specJson: string): Promise<string> {
     // メッセージはこのジョブの言語で作る。web view の設定は読めない。
     overwriteGetLocale(() => spec.locale);
     if ('image' in spec.input) {
-      host().progress(0, 1);
+      report(0, 1);
       const local = localReceipt(spec, spec.input.image, signal);
       const result = await (local ?? extractReceipt(adapterOf(spec), spec.input.image, { signal }));
-      host().progress(1, 1);
+      report(1, 1);
       return JSON.stringify({ outcome: 'done', result });
     }
     const adapter = adapterOf(spec);
     if ('text' in spec.input) {
-      host().progress(0, 1);
+      report(0, 1);
       const result = await extractOrder(adapter, spec.input.text, signal);
-      host().progress(1, 1);
+      report(1, 1);
       return JSON.stringify({ outcome: 'done', result });
     }
     const groups = spec.input.groups;
     const suggestions: unknown[][] = [];
-    host().progress(0, groups.length);
+    report(0, groups.length);
     for (const [index, group] of groups.entries()) {
       const answer = await classifyWithLlm(
         adapter,
@@ -192,7 +221,7 @@ async function run(specJson: string): Promise<string> {
       );
       suggestions.push(answer);
       partial.push({ group: index, suggestions: answer });
-      host().progress(index + 1, groups.length);
+      report(index + 1, groups.length);
     }
     return JSON.stringify({ outcome: 'done', result: { suggestions } });
   } catch (e) {

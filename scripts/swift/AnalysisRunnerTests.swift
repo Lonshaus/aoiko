@@ -353,6 +353,43 @@ func testEachJobGetsAFreshContext() {
     check(text == "undefined", "fresh context: nothing carries over between jobs")
     check(recorder.completeCount() == 2, "fresh context: both jobs completed")
 }
+// 取消しを求められた後の進捗は断られ、Swift の外へは渡らない。終わったジョブの印は次のジョブに残らない。
+func testACancelRefusesLaterProgress() {
+    let recorder = Recorder()
+    let runner = makeRunner(recorder, grace: 3)
+    let script =
+        marker + """
+        globalThis.aoikoRunner = { run() {
+          const first = aoikoHost.progress(1, 2);
+          return new Promise((r) => aoikoHost.setTimeout(() => {
+            const second = aoikoHost.progress(2, 2);
+            r(JSON.stringify({ first, second }));
+          }, 300));
+        }, abort() {} };
+        """
+    runner.start(40, script: script, spec: "{}")
+    let deadline = Date().addingTimeInterval(5)
+    while recorder.progressSeen().isEmpty && Date() < deadline {
+        usleep(10_000)
+    }
+    runner.cancel(40)
+    check(waitComplete(recorder), "cancel flag: the job completes")
+    let cancelled = recorder.lastComplete().flatMap { json($0.1) }
+    check(
+        cancelled?["first"] as? Bool == true && cancelled?["second"] as? Bool == false,
+        "cancel flag: progress after the cancel returns false")
+    let seen = recorder.progressSeen()
+    check(
+        seen.count == 1 && seen[0] == (1, 2),
+        "cancel flag: the refused progress is not forwarded")
+    runner.start(41, script: script, spec: "{}")
+    check(waitComplete(recorder), "cancel flag: the next job completes")
+    let next = recorder.lastComplete().flatMap { json($0.1) }
+    check(
+        next?["first"] as? Bool == true && next?["second"] as? Bool == true,
+        "cancel flag: another token's progress returns true")
+    check(recorder.progressSeen().count == 3, "cancel flag: another token's progress is forwarded")
+}
 
 func testRequestFrameIsBuiltFromParsedJson() {
     let context = JSContext()!
@@ -390,6 +427,7 @@ struct AnalysisRunnerTests {
         testANeverSettlingPromiseEndsOnCancel()
         testTimersRejectNonFunctions()
         testEachJobGetsAFreshContext()
+        testACancelRefusesLaterProgress()
         testRequestFrameIsBuiltFromParsedJson()
 
         let failureCount = failures.read()

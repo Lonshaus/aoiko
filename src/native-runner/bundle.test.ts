@@ -241,9 +241,9 @@ describe('domain の関数を直接走らせたときと同じ結果になる', 
       );
     const progress: [number, number][] = [];
     const vmSide = record(answer);
-    const { runner } = loadRunner(script, vmSide.answer, (done, total) =>
-      progress.push([done, total]),
-    );
+    const { runner } = loadRunner(script, vmSide.answer, (done, total) => {
+      progress.push([done, total]);
+    });
     const out = JSON.parse(
       await runner.run(spec('classify', 'openai-compatible', { groups: GROUPS })),
     );
@@ -375,14 +375,27 @@ function localSpec(kind: 'receipt' | 'order' | 'classify', engine: string): stri
   return JSON.stringify({ job: 'local-1', kind, engine, locale: 'ja', notify: false, input });
 }
 
-async function runLocal(spec: string, local: VmLocalHost): Promise<Record<string, unknown>> {
-  const { runner } = loadRunner(
-    script,
-    async () => 'fail',
-    () => {},
-    local,
-  );
+async function runLocal(
+  spec: string,
+  local: VmLocalHost,
+  progress: (done: number, total: number) => boolean | void = () => {},
+): Promise<Record<string, unknown>> {
+  const { runner } = loadRunner(script, async () => 'fail', progress, local);
   return JSON.parse(await runner.run(spec)) as Record<string, unknown>;
+}
+// 段階の値 2・4・6・8 の後、認識の回呼 1 回ごとに 1 ずつ（98 まで）進み、最後に 1/1。回呼の回数は問わない。
+function expectTesseractProgress(progress: [number, number][]): void {
+  expect(progress.slice(0, 5)).toEqual([
+    [0, 1],
+    [2, 100],
+    [4, 100],
+    [6, 100],
+    [8, 100],
+  ]);
+  expect(progress.at(-1)).toEqual([1, 1]);
+  progress.slice(5, -1).forEach(([done, total], k) => {
+    expect([done, total]).toEqual([Math.min(9 + k, 98), 100]);
+  });
 }
 
 async function messageOf(promise: Promise<unknown>): Promise<string> {
@@ -544,7 +557,7 @@ describe('端末内のエンジン', () => {
     );
     const names: string[] = [];
     const white = new Uint8Array(32 * 32 * 4).fill(255);
-    const out = await runLocal(localSpec('receipt', 'tesseract'), {
+    const local: VmLocalHost = {
       decodeImage: async () => ({ width: 32, height: 32, rgba: white.buffer }),
       assetBuffer: (name) => {
         names.push(name);
@@ -552,10 +565,36 @@ describe('端末内のエンジン', () => {
           name === 'jpn-traineddata' ? model : readFileSync(resolve(dist, `${name}.wasm`));
         return new Uint8Array(bytes).buffer;
       },
+    };
+    const progress: [number, number][] = [];
+    const out = await runLocal(localSpec('receipt', 'tesseract'), local, (done, total) => {
+      progress.push([done, total]);
     });
     // Node は Wasm SIMD を扱えるので速いほうのビルドを選ぶ。
     expect(names).toEqual(['tesseract-core', 'jpn-traineddata']);
     expect(out).toEqual({ outcome: 'done', result: plain(extractFromOcrText('')) });
+    expectTesseractProgress(progress);
+
+    const allowed: [number, number][] = [];
+    const continued = await runLocal(localSpec('receipt', 'tesseract'), local, (done, total) => {
+      allowed.push([done, total]);
+      return true;
+    });
+    expect(continued).toEqual({ outcome: 'done', result: plain(extractFromOcrText('')) });
+    expectTesseractProgress(allowed);
+
+    names.length = 0;
+    const stopped: [number, number][] = [];
+    const cancelled = await runLocal(localSpec('receipt', 'tesseract'), local, (done, total) => {
+      stopped.push([done, total]);
+      return !(done === 2 && total === 100);
+    });
+    expect(cancelled).toEqual({ outcome: 'cancelled' });
+    expect(stopped).toEqual([
+      [0, 1],
+      [2, 100],
+    ]);
+    expect(names).toEqual([]);
   }, 60_000);
 
   test('tesseract：開始後の失敗は決まった文言の error', async () => {
