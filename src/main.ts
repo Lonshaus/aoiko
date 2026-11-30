@@ -4,6 +4,7 @@ import './app.css';
 import App from './App.svelte';
 import { db, ensureAccountsForYears, seedAndReconcileAccounts } from './db';
 import { startupAccountYears } from './db/year-accounts';
+import { uniqueIndexKeys } from './db/unique-index-keys';
 import { initialProcessingYear } from './lib/initial-processing-year';
 import { getSetting, setSetting } from './lib/settings';
 import {
@@ -13,6 +14,7 @@ import {
 } from './lib/settings-migration';
 import { applyUiLanguage } from './lib/ui-language';
 import { cleanupStaleTesseractCaches } from './lib/ocr/tesseract-cache-cleanup';
+import { installAnalysisNotifyListener } from './lib/analysis-notify-listener';
 import { renderStartupError } from './lib/startup-error';
 async function start(): Promise<void> {
   // 初回起動時に勘定科目をシードし、currentYear が未設定なら起動時点の西暦年を入れる。
@@ -26,7 +28,7 @@ async function start(): Promise<void> {
     await setSetting('currentYear', initialProcessingYear(new Date()));
   }
   const currentYear = await getSetting('currentYear');
-  const entryYears = await db.journalEntries.orderBy('year').uniqueKeys();
+  const entryYears = await uniqueIndexKeys(db.journalEntries.orderBy('year'));
   await ensureAccountsForYears(startupAccountYears(currentYear, entryYears));
   mount(App, {
     target: document.getElementById('app')!,
@@ -41,6 +43,8 @@ if (!__NATIVE__) {
     __TESSERACT_CACHE_NAME__,
   );
 }
+// web ではサービスワーカーから、ネイティブ側では OS の通知から、画面を開く合図が届く。
+installAnalysisNotifyListener();
 // IndexedDB に触らないので、start() が落ちる環境でも先に済ませられる。
 applyUiLanguage();
 try {

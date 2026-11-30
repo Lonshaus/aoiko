@@ -12,6 +12,7 @@
     normalizeFilerZip,
     normalizeRiyoshaId,
     readFilerField,
+    readTaxPlaceKind,
     type FilerFieldKind,
   } from '../lib/filer-fields';
   import {
@@ -125,6 +126,7 @@
   import { allowFiledYearWriteInThisTransaction } from '../db/filed-year-guard';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
   import { countSuppressedConfirms, resetSuppressedConfirms } from '../lib/suppressed-confirms';
+  import AnalysisNotifyToggle from '../components/AnalysisNotifyToggle.svelte';
   import BackupPanel from '../components/BackupPanel.svelte';
   import PolicyDocViewer from '../components/PolicyDocViewer.svelte';
   import { DEFAULT_INVOICE_PREFIX, DEFAULT_QUOTE_PREFIX } from '../domain/invoice';
@@ -151,7 +153,7 @@
     type SimplifiedTaxCategory,
   } from '../tax-schema/2026/simplified-tax';
   import type { AoiroDeductionKind } from '../tax-schema/2026/aoiro-deduction';
-  import type { FilingType } from '../tax-schema/2026/xtx';
+  import type { FilingType, TaxPlaceKind } from '../tax-schema/2026/xtx';
   import FilePicker from '../components/FilePicker.svelte';
   import ScrollX from '../components/ScrollX.svelte';
   import {
@@ -258,6 +260,28 @@
   const SupportDialog = __NATIVE__
     ? import('../components/SupportDialog.svelte').then((mod) => mod.default)
     : null;
+  const SupporterBadge = __NATIVE__
+    ? import('../components/SupporterBadge.svelte').then((mod) => mod.default)
+    : null;
+  // 支援者バッジを買った日。買ったあとは支援画面を開くボタンをバッジに替える。
+  let supporterBadgeAt = $state<string | null>(null);
+  // 読めなくてもボタンがバッジに替わらないだけなので、失敗は画面に出さない。
+  function refreshSupporterBadge(): void {
+    if (!canSupport) {
+      return;
+    }
+    void getSetting('supporterBadgeAt')
+      .then((at) => {
+        supporterBadgeAt = at ?? null;
+      })
+      .catch(() => {});
+  }
+  // 購入は支援画面の中で済むので、閉じたときに読み直してバッジへ替える。
+  function closeSupport(): void {
+    supportOpen = false;
+    refreshSupporterBadge();
+  }
+  onMount(refreshSupporterBadge);
   let confirmingRestore = $state(false);
   let restorePayload = $state<Awaited<ReturnType<typeof parseBackupFile>>['payload'] | null>(null);
   let restoreAttachmentCount = $state(0);
@@ -433,6 +457,9 @@
   let userFilerName = $state('');
   let userFilerZip = $state('');
   let userFilerAddress = $state('');
+  let userFilerTaxPlaceKind = $state<TaxPlaceKind | ''>('domicile');
+  let userFilerDomicileAddress = $state('');
+  let userFilerBusinessPlaceAddress = $state('');
   let userZeimushoCode = $state('');
   let userZeimushoName = $state('');
   let filingType = $state<FilingType>('blue');
@@ -596,6 +623,8 @@
   // 復元された申告者情報は型を検査していない。文字列にできない値と、桁が化けうる数値の識別番号は
   // 読めない値として示し、入力し直すまで保存しない
   const filerStoredUnreadable = new SvelteSet<string>();
+  // 読めなかった住所は入力中に誤りが消えても欄を残す
+  let domicileUnreadableOnLoad = $state(false);
   function loadFilerText(key: string, stored: unknown, kind: FilerFieldKind): string {
     const text = readFilerField(stored, kind);
     if (text === undefined) {
@@ -765,6 +794,24 @@
     userFilerAddress = loadFilerText(
       'userFilerAddress',
       await getSetting('userFilerAddress'),
+      'text',
+    );
+    const storedTaxPlaceKind = await getSetting('userFilerTaxPlaceKind');
+    const taxPlaceKind = readTaxPlaceKind(storedTaxPlaceKind);
+    if (taxPlaceKind === undefined) {
+      filerStoredUnreadable.add('userFilerTaxPlaceKind');
+    }
+    // 読めない区分は空の選択肢を選んだ状態にし、どの区分を選んでも change が起きるようにする
+    userFilerTaxPlaceKind = taxPlaceKind ?? '';
+    userFilerDomicileAddress = loadFilerText(
+      'userFilerDomicileAddress',
+      await getSetting('userFilerDomicileAddress'),
+      'text',
+    );
+    domicileUnreadableOnLoad = filerStoredUnreadable.has('userFilerDomicileAddress');
+    userFilerBusinessPlaceAddress = loadFilerText(
+      'userFilerBusinessPlaceAddress',
+      await getSetting('userFilerBusinessPlaceAddress'),
       'text',
     );
     userZeimushoCode = loadFilerText(
@@ -1107,7 +1154,8 @@
       zeimushoUnresolved ||
       riyoshaIdInvalid ||
       filerZipInvalid ||
-      filerStoredUnreadable.size > 0
+      filerStoredUnreadable.size > 0 ||
+      userFilerTaxPlaceKind === ''
     ) {
       return;
     }
@@ -1115,6 +1163,9 @@
     await setSetting('userFilerName', userFilerName.trim());
     await setSetting('userFilerZip', normalizeFilerZip(userFilerZip));
     await setSetting('userFilerAddress', userFilerAddress.trim());
+    await setSetting('userFilerTaxPlaceKind', userFilerTaxPlaceKind);
+    await setSetting('userFilerDomicileAddress', userFilerDomicileAddress.trim());
+    await setSetting('userFilerBusinessPlaceAddress', userFilerBusinessPlaceAddress.trim());
     await setSetting('userZeimushoCode', userZeimushoCode.trim());
     await setSetting('userZeimushoName', userZeimushoName.trim());
     await setSetting('filingType', filingType);
@@ -2686,9 +2737,9 @@
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
         {#if currentYearInvalid}
-          <span class="block mt-1 text-xs text-destructive"
-            >{m.common_integer_invalid(YEAR_RANGE)}</span
-          >
+          <span class="block mt-1 text-xs text-destructive">
+            {m.common_integer_invalid(YEAR_RANGE)}
+          </span>
         {/if}
       </label>
       <label class="block">
@@ -2804,9 +2855,9 @@
     </p>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.settings_consumption_tax_registration()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.settings_consumption_tax_registration()}
+        </span>
         <select
           bind:value={taxRegistration}
           name="taxRegistration"
@@ -2834,9 +2885,9 @@
         </label>
         {#if taxFilingMethod === 'simplified'}
           <label class="block sm:col-span-2">
-            <span class="text-xs text-muted-foreground"
-              >{m.settings_consumption_tax_simplified_category()}</span
-            >
+            <span class="text-xs text-muted-foreground">
+              {m.settings_consumption_tax_simplified_category()}
+            </span>
             <select
               bind:value={simplifiedTaxCategory}
               name="simplifiedTaxCategory"
@@ -2844,40 +2895,40 @@
               class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
             >
               {#each [1, 2, 3, 4, 5, 6] as cat (cat)}
-                <option value={cat}
-                  >{simplifiedTaxCategoryLabel(cat as SimplifiedTaxCategory)}</option
-                >
+                <option value={cat}>
+                  {simplifiedTaxCategoryLabel(cat as SimplifiedTaxCategory)}
+                </option>
               {/each}
             </select>
           </label>
         {/if}
         {#if taxFilingMethod === 'general'}
           <label class="block sm:col-span-2">
-            <span class="text-xs text-muted-foreground"
-              >{m.settings_consumption_tax_attribution_method()}</span
-            >
+            <span class="text-xs text-muted-foreground">
+              {m.settings_consumption_tax_attribution_method()}
+            </span>
             <select
               bind:value={consumptionTaxAttributionMethod}
               name="consumptionTaxAttributionMethod"
               onchange={saveConsumptionTax}
               class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
             >
-              <option value="proportional"
-                >{m.settings_consumption_tax_attribution_proportional()}</option
-              >
-              <option value="individual"
-                >{m.settings_consumption_tax_attribution_individual()}</option
-              >
+              <option value="proportional">
+                {m.settings_consumption_tax_attribution_proportional()}
+              </option>
+              <option value="individual">
+                {m.settings_consumption_tax_attribution_individual()}
+              </option>
             </select>
-            <span class="block mt-1 text-xs text-muted-foreground"
-              >{m.settings_consumption_tax_attribution_hint()}</span
-            >
+            <span class="block mt-1 text-xs text-muted-foreground">
+              {m.settings_consumption_tax_attribution_hint()}
+            </span>
           </label>
         {/if}
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.settings_ct_registration_start_date()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_ct_registration_start_date()}
+          </span>
           <input
             type="date"
             name="ctRegistrationStartDate"
@@ -2894,8 +2945,9 @@
           {/each}
         </label>
         <div class="block">
-          <span class="text-xs text-muted-foreground">{m.settings_ct_taxable_election_filed()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_ct_taxable_election_filed()}
+          </span>
           <div class="mt-1 flex items-center gap-2">
             <input
               type="text"
@@ -2945,9 +2997,9 @@
           {/each}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.settings_ct_adjusted_fixed_asset_date()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_ct_adjusted_fixed_asset_date()}
+          </span>
           <input
             type="date"
             name="ctAdjustedFixedAssetDate"
@@ -3012,8 +3064,9 @@
           {/each}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground">{m.settings_ct_specified_period_sales()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_ct_specified_period_sales()}
+          </span>
           <input
             type="text"
             name="ctSpecifiedPeriodSales"
@@ -3030,9 +3083,9 @@
           {/each}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.settings_ct_simplified_election_filed_date()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_ct_simplified_election_filed_date()}
+          </span>
           <input
             type="date"
             name="ctSimplifiedElectionFiledDate"
@@ -3098,9 +3151,9 @@
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
         />
         {#if riyoshaIdInvalid}
-          <span class="block mt-1 text-xs text-destructive"
-            >{m.settings_filer_riyosha_id_invalid()}</span
-          >
+          <span class="block mt-1 text-xs text-destructive">
+            {m.settings_filer_riyosha_id_invalid()}
+          </span>
         {/if}
       </label>
       <label class="block">
@@ -3114,9 +3167,9 @@
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
         {#if filerStoredUnreadable.has('userFilerName')}
-          <span class="block mt-1 text-xs text-destructive"
-            >{m.settings_filer_stored_unreadable()}</span
-          >
+          <span class="block mt-1 text-xs text-destructive">
+            {m.settings_filer_stored_unreadable()}
+          </span>
         {/if}
       </label>
       <label class="block">
@@ -3145,10 +3198,79 @@
           oninput={() => filerStoredUnreadable.delete('userFilerAddress')}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
+        <span class="block mt-1 text-xs text-muted-foreground">
+          {m.settings_filer_address_hint()}
+        </span>
         {#if filerStoredUnreadable.has('userFilerAddress')}
-          <span class="block mt-1 text-xs text-destructive"
-            >{m.settings_filer_stored_unreadable()}</span
-          >
+          <span class="block mt-1 text-xs text-destructive">
+            {m.settings_filer_stored_unreadable()}
+          </span>
+        {/if}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.settings_filer_tax_place_kind()}</span>
+        <select
+          name="filerTaxPlaceKind"
+          bind:value={userFilerTaxPlaceKind}
+          onchange={() => filerStoredUnreadable.delete('userFilerTaxPlaceKind')}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        >
+          {#if userFilerTaxPlaceKind === ''}
+            <option value="" disabled></option>
+          {/if}
+          <option value="domicile">{m.settings_filer_tax_place_domicile()}</option>
+          <option value="abode">{m.settings_filer_tax_place_abode()}</option>
+          <option value="businessPlace">{m.settings_filer_tax_place_business_place()}</option>
+        </select>
+        {#if filerStoredUnreadable.has('userFilerTaxPlaceKind')}
+          <span class="block mt-1 text-xs text-destructive">
+            {m.settings_filer_stored_unreadable()}
+          </span>
+        {/if}
+      </label>
+      {#if userFilerTaxPlaceKind !== 'domicile' || domicileUnreadableOnLoad}
+        <label class="block">
+          <span class="text-xs text-muted-foreground">{m.settings_filer_domicile_address()}</span>
+          <input
+            type="text"
+            name="filerDomicileAddress"
+            autocomplete="off"
+            bind:value={userFilerDomicileAddress}
+            oninput={() => filerStoredUnreadable.delete('userFilerDomicileAddress')}
+            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+          />
+          {#if filerStoredUnreadable.has('userFilerDomicileAddress')}
+            <span class="block mt-1 text-xs text-destructive">
+              {m.settings_filer_stored_unreadable()}
+            </span>
+          {:else if userFilerDomicileAddress.trim() === ''}
+            <span class="block mt-1 text-xs text-destructive">
+              {m.settings_filer_domicile_required()}
+            </span>
+          {/if}
+          {#if userFilerTaxPlaceKind !== 'domicile'}
+            <span class="block mt-1 text-xs text-muted-foreground">
+              {m.settings_filer_domicile_real_estate_note()}
+            </span>
+          {/if}
+        </label>
+      {/if}
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.settings_filer_business_place_address()}
+        </span>
+        <input
+          type="text"
+          name="filerBusinessPlaceAddress"
+          autocomplete="off"
+          bind:value={userFilerBusinessPlaceAddress}
+          oninput={() => filerStoredUnreadable.delete('userFilerBusinessPlaceAddress')}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+        {#if filerStoredUnreadable.has('userFilerBusinessPlaceAddress')}
+          <span class="block mt-1 text-xs text-destructive">
+            {m.settings_filer_stored_unreadable()}
+          </span>
         {/if}
       </label>
       <label class="block sm:col-span-2 relative">
@@ -3178,9 +3300,9 @@
                   }}
                   class="block w-full px-3 py-2 text-left text-sm hover:bg-accent"
                 >
-                  <span class="text-foreground"
-                    >{e.name || m.settings_filer_zeimusho_fallback()}</span
-                  >
+                  <span class="text-foreground">
+                    {e.name || m.settings_filer_zeimusho_fallback()}
+                  </span>
                   <span class="ml-2 font-mono text-xs text-muted-foreground">{e.code}</span>
                 </button>
               </li>
@@ -3292,9 +3414,9 @@
         {m.settings_carryover_delete_button()}
       </button>
       {#if currentYearInvalid}
-        <span class="self-center text-xs text-destructive"
-          >{m.common_integer_invalid(YEAR_RANGE)}</span
-        >
+        <span class="self-center text-xs text-destructive">
+          {m.common_integer_invalid(YEAR_RANGE)}
+        </span>
       {/if}
     </div>
     {#if carryoverStatus}
@@ -3343,14 +3465,14 @@
       </div>
       <div class="text-xs text-muted-foreground border-t pt-2 space-y-0.5">
         <p>
-          {m.settings_carryover_prior_net_income()}：<span class="font-mono"
-            >{formatJPY(p.priorNetIncome)}</span
-          >
+          {m.settings_carryover_prior_net_income()}：<span class="font-mono">
+            {formatJPY(p.priorNetIncome)}
+          </span>
         </p>
         <p>
-          {m.settings_carryover_prior_capital()}：<span class="font-mono"
-            >{formatJPY(p.priorEndingCapital)}</span
-          >
+          {m.settings_carryover_prior_capital()}：<span class="font-mono">
+            {formatJPY(p.priorEndingCapital)}
+          </span>
         </p>
         <p>
           {m.settings_carryover_prior_owner_movements({
@@ -3539,9 +3661,9 @@
             <div class="flex-1 min-w-0">
               <span class="break-all">
                 {v.name}
-                <span class="text-xs text-muted-foreground ml-2"
-                  >{vendorEntityLabel(v.entityType)}</span
-                >
+                <span class="text-xs text-muted-foreground ml-2">
+                  {vendorEntityLabel(v.entityType)}
+                </span>
               </span>
               {#if v.invoiceNumber || v.defaultAccountCode}
                 <div class="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
@@ -3680,9 +3802,9 @@
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.settings_business_dates_start_label()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_business_dates_start_label()}
+          </span>
           <input
             type="date"
             name="businessStartDateSetting"
@@ -3703,9 +3825,9 @@
           {/if}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.settings_business_dates_close_label()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_business_dates_close_label()}
+          </span>
           <input
             type="date"
             name="businessCloseDateSetting"
@@ -3831,9 +3953,9 @@
             <option value="small-asset-special">{m.settings_asset_method_small_special()}</option>
           {/if}
           <option value="lump-sum">{m.settings_asset_method_lump_sum()}</option>
-          <option value="lease-period-straight-line"
-            >{m.settings_asset_method_lease_period()}</option
-          >
+          <option value="lease-period-straight-line">
+            {m.settings_asset_method_lease_period()}
+          </option>
           {#if newAssetDate <= '2007-03-31'}
             <option value="old-straight-line">{m.settings_asset_method_old_straight()}</option>
             <option value="old-declining-balance">{m.settings_asset_method_old_declining()}</option>
@@ -4051,15 +4173,15 @@
                     ? m.common_stored_amount_unreadable()
                     : formatJPY(a.acquisitionCost)}
                 </td>
-                <td class="py-2 text-right tabular-nums"
-                  >{m.settings_asset_life_years({ n: a.usefulLifeYears })}</td
-                >
-                <td class="py-2 text-right tabular-nums"
-                  >{d ? formatJPY(d.amount) : m.common_dash()}</td
-                >
-                <td class="py-2 text-right tabular-nums text-muted-foreground"
-                  >{d ? formatJPY(d.book) : m.common_dash()}</td
-                >
+                <td class="py-2 text-right tabular-nums">
+                  {m.settings_asset_life_years({ n: a.usefulLifeYears })}
+                </td>
+                <td class="py-2 text-right tabular-nums">
+                  {d ? formatJPY(d.amount) : m.common_dash()}
+                </td>
+                <td class="py-2 text-right tabular-nums text-muted-foreground">
+                  {d ? formatJPY(d.book) : m.common_dash()}
+                </td>
                 <td class="py-2 text-right whitespace-nowrap">
                   {#if hasComputeIssue(issues)}
                     <button
@@ -4102,9 +4224,9 @@
                       <p class="text-xs text-muted-foreground">{m.settings_asset_fix_intro()}</p>
                       <div class="flex flex-wrap items-end gap-2">
                         <label class="block">
-                          <span class="text-xs text-muted-foreground"
-                            >{m.settings_asset_life_title()}</span
-                          >
+                          <span class="text-xs text-muted-foreground">
+                            {m.settings_asset_life_title()}
+                          </span>
                           <input
                             type="number"
                             name="assetFixUsefulLife"
@@ -4118,9 +4240,9 @@
                         </label>
                         {#if a.depreciationMethod === 'lease-period-straight-line'}
                           <label class="block">
-                            <span class="text-xs text-muted-foreground"
-                              >{m.settings_asset_lease_term_months()}</span
-                            >
+                            <span class="text-xs text-muted-foreground">
+                              {m.settings_asset_lease_term_months()}
+                            </span>
                             <input
                               type="number"
                               name="assetFixLeaseTermMonths"
@@ -4598,9 +4720,9 @@
           class="mt-1 w-24 px-3 h-10 bg-background border rounded text-foreground tabular-nums text-sm"
         />
         {#if depreciationYearInvalid}
-          <span class="block mt-1 text-xs text-destructive"
-            >{m.common_integer_invalid(YEAR_RANGE)}</span
-          >
+          <span class="block mt-1 text-xs text-destructive">
+            {m.common_integer_invalid(YEAR_RANGE)}
+          </span>
         {/if}
       </label>
       <button
@@ -4692,12 +4814,12 @@
             <span class="text-xs text-muted-foreground">{matchTypeLabel(r.matchType)}</span>
             <span class="font-mono flex-1 min-w-32 break-all">{r.pattern}</span>
             <span class="font-mono text-xs text-muted-foreground">→ {r.accountCode}</span>
-            <span class="text-xs text-muted-foreground tabular-nums"
-              >{m.settings_rule_priority_short({ n: r.priority })}</span
-            >
-            <span class="text-xs text-muted-foreground tabular-nums"
-              >{m.settings_rule_hits({ n: r.hitCount })}</span
-            >
+            <span class="text-xs text-muted-foreground tabular-nums">
+              {m.settings_rule_priority_short({ n: r.priority })}
+            </span>
+            <span class="text-xs text-muted-foreground tabular-nums">
+              {m.settings_rule_hits({ n: r.hitCount })}
+            </span>
             <button
               type="button"
               onclick={() => askDelete(r.pattern, () => deleteRule(r.id))}
@@ -4951,9 +5073,9 @@
           {/if}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.settings_openai_classify_model_label()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.settings_openai_classify_model_label()}
+          </span>
           {#if openaiModels.length > 0}
             <select
               bind:value={openaiClassifyModel}
@@ -5002,6 +5124,8 @@
         {/if}
       </div>
     </div>
+
+    <AnalysisNotifyToggle />
   </section>
 
   <div bind:this={backupSection} class="scroll-mt-20">
@@ -5050,9 +5174,9 @@
         {m.settings_accountant_export_corrections()}
       </button>
       {#if currentYearInvalid}
-        <span class="self-center text-xs text-destructive"
-          >{m.common_integer_invalid(YEAR_RANGE)}</span
-        >
+        <span class="self-center text-xs text-destructive">
+          {m.common_integer_invalid(YEAR_RANGE)}
+        </span>
       {/if}
     </div>
     <p class="text-xs text-muted-foreground border-t pt-2">
@@ -5383,13 +5507,30 @@
   {/if}
   {#if canSupport}
     <div class="text-center">
-      <button
-        type="button"
-        onclick={() => (supportOpen = true)}
-        class="px-4 py-2 border rounded hover:bg-accent"
-      >
-        {m.support_open()}
-      </button>
+      {#if supporterBadgeAt !== null && SupporterBadge}
+        <button
+          type="button"
+          onclick={() => (supportOpen = true)}
+          title={m.support_badge_thanks()}
+          data-testid="supporter-badge-entry"
+          class="inline-flex flex-col items-center gap-1 px-4 py-2 rounded hover:bg-accent"
+        >
+          {#await SupporterBadge then Badge}
+            <Badge owned />
+          {/await}
+          <span class="text-xs text-muted-foreground">
+            {m.support_badge_desc_owned({ date: supporterBadgeAt.replaceAll('-', '.') })}
+          </span>
+        </button>
+      {:else}
+        <button
+          type="button"
+          onclick={() => (supportOpen = true)}
+          class="px-4 py-2 border rounded hover:bg-accent"
+        >
+          {m.support_open()}
+        </button>
+      {/if}
     </div>
   {/if}
   <p class="text-center text-xs text-muted-foreground">
@@ -5399,7 +5540,7 @@
 
 {#if canSupport && SupportDialog}
   {#await SupportDialog then Dialog}
-    <Dialog open={supportOpen} onclose={() => (supportOpen = false)} />
+    <Dialog open={supportOpen} onclose={closeSupport} />
   {/await}
 {/if}
 

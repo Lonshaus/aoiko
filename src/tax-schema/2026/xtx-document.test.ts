@@ -52,11 +52,11 @@ describe('buildXtxDocument (2 段式 ID/IDREF 文書モデル / 参照ファイ�
     expect(xml).toMatch(/^<\?xml version="1\.0" encoding="UTF-8" standalone="no" \?>/);
     expect(xml).toContain('<DATA id="DATA" xmlns="http://xml.e-tax.nta.go.jp/XSD/shotoku"');
     expect(xml).toContain('xmlns:gen="http://xml.e-tax.nta.go.jp/XSD/general"');
-    expect(xml).toContain('<RKO0010 VR="25.0.1" id="RKO0010">');
+    expect(xml).toContain('<RKO0010 VR="26.0.0" id="RKO0010">');
     expect(xml).toContain('<CATALOG id="CATALOG"><rdf:RDF');
     expect(xml).toContain('<CONTENTS id="CONTENTS">');
     expect(xml).toContain('<IT VR="1.5" id="IT">');
-    expect(xml).toContain('<SOFUSHO VR="15.0" fid="TEA060" id="TEA060-1"');
+    expect(xml).toContain('<SOFUSHO VR="16.0" fid="TEA060" id="TEA060-1"');
     expect(xml).toContain('</DATA>');
   });
 
@@ -164,7 +164,7 @@ describe('buildXtxDocument (2 段式 ID/IDREF 文書モデル / 参照ファイ�
       firstPageLeaf(k210),
     );
     expect(xml).toMatch(
-      /<KOA210 VR="11\.0" id="KOA210-1" page="1" sakuseiDay="2026-05-13" sakuseiNM="青井事務所" softNM="aoiko">/,
+      /<KOA210 VR="12\.0" id="KOA210-1" page="1" sakuseiDay="2026-05-13" sakuseiNM="青井事務所" softNM="aoiko">/,
     );
     // ページ子要素は page 属性を持つ
     expect(xml).toContain('<KOA210-1 page="1">');
@@ -180,7 +180,7 @@ describe('buildXtxDocument (2 段式 ID/IDREF 文書モデル / 参照ファイ�
   test('KOA020 でもエンベロープが組める', () => {
     const xml = buildXtxDocument(k020, { NENBUN: '08' }, {}, firstPageLeaf(k020));
     expect(xml).toContain('<DATA id="DATA"');
-    expect(xml).toMatch(/<KOA020 VR="23\.0" id="KOA020-1" page="1"/);
+    expect(xml).toMatch(/<KOA020 VR="24\.0" id="KOA020-1" page="1"/);
     expect(xml).toContain('<NENBUN ID="NENBUN"><gen:era>5</gen:era><gen:yy>08</gen:yy></NENBUN>');
   });
 
@@ -207,9 +207,9 @@ describe('buildXtxDocument (2 段式 ID/IDREF 文書モデル / 参照ファイ�
     expect(xml).toContain('<RSH0001 VR="12.0.0" id="RSH0001">');
   });
 
-  test('手続バージョンの既定は 25.0.1（RKO0010）', () => {
+  test('手続バージョンの既定は 26.0.0（RKO0010）', () => {
     const xml = buildXtxDocument(k210, { NENBUN: '08' });
-    expect(xml).toContain('<RKO0010 VR="25.0.1" id="RKO0010">');
+    expect(xml).toContain('<RKO0010 VR="26.0.0" id="RKO0010">');
   });
 });
 
@@ -281,6 +281,185 @@ describe('区分（kubun）ブランチの生 XML 上書き（raw、SHA020 ABY00
   test('raw のみのページも「実質データ有り」として出力される', () => {
     const frag = buildFormFragment(s020, {}, {}, {}, {}, { ABY00000: '<kubun_CD>1</kubun_CD>' });
     expect(frag).toMatch(/<SHA020-1 page="1">/);
+  });
+});
+// 一頁・一つの繰り返しブロックだけを持つ最小の様式（区分 branch・年分 leaf・文字列 leaf を子に持つ）
+function miniSchema(): XtxSchema {
+  const el = (
+    no: number,
+    level: number,
+    tag: string,
+    kind: 'branch' | 'leaf',
+    maxOccurs: number | 'unbounded' = 1,
+  ) => ({
+    no,
+    level,
+    tag,
+    ja: tag,
+    kind,
+    idref: '',
+    refType: '',
+    minOccurs: 0,
+    maxOccurs,
+  });
+  return {
+    meta: {
+      formId: 'ZZZ900',
+      formName: 'テスト様式',
+      namespace: 'http://xml.e-tax.nta.go.jp/XSD/shotoku',
+      version: '1.0',
+      source: 'test',
+      fetchedAt: '2026-11-21',
+    },
+    refTree: [
+      el(1, 0, 'ZZZ900', 'branch'),
+      el(2, 1, 'ZZZ900-1', 'branch'),
+      el(3, 2, 'REP00000', 'branch', 3),
+      el(4, 3, 'KBN00010', 'branch'),
+      el(5, 3, 'YR00020', 'leaf'),
+      el(6, 3, 'TXT00030', 'leaf'),
+      el(7, 2, 'TOP00040', 'leaf'),
+    ],
+    definitions: [],
+  };
+}
+
+describe('繰り返しブロックの各エントリごとの raw（repeatsRaw）', () => {
+  const schema = miniSchema();
+  const entryXml = (kubun: string, era: string, yy: string): string =>
+    `<REP00000><KBN00010><kubun_CD>${kubun}</kubun_CD></KBN00010>` +
+    `<YR00020><gen:era>${era}</gen:era><gen:yy>${yy}</gen:yy></YR00020>`;
+
+  test('エントリごとに自身の区分と年分（複合型）を出力する', () => {
+    const frag = buildFormFragment(
+      schema,
+      {},
+      {},
+      {},
+      { REP00000: [{ TXT00030: 'A' }, { TXT00030: 'B' }] },
+      {},
+      {
+        REP00000: [
+          {
+            KBN00010: '<kubun_CD>1</kubun_CD>',
+            YR00020: '<gen:era>4</gen:era><gen:yy>30</gen:yy>',
+          },
+          {
+            KBN00010: '<kubun_CD>2</kubun_CD>',
+            YR00020: '<gen:era>5</gen:era><gen:yy>2</gen:yy>',
+          },
+        ],
+      },
+    );
+    expect(frag).toContain(`${entryXml('1', '4', '30')}<TXT00030>A</TXT00030></REP00000>`);
+    expect(frag).toContain(`${entryXml('2', '5', '2')}<TXT00030>B</TXT00030></REP00000>`);
+    expect(frag.match(/<REP00000>/g)).toHaveLength(2);
+  });
+
+  test('添字に対応する raw が無いエントリは親の raw だけを使う', () => {
+    const frag = buildFormFragment(
+      schema,
+      {},
+      {},
+      {},
+      { REP00000: [{ TXT00030: 'A' }, { TXT00030: 'B' }] },
+      { KBN00010: '<kubun_CD>9</kubun_CD>' },
+      { REP00000: [{ KBN00010: '<kubun_CD>1</kubun_CD>' }] },
+    );
+    expect(frag).toContain(
+      '<REP00000><KBN00010><kubun_CD>1</kubun_CD></KBN00010><TXT00030>A</TXT00030></REP00000>',
+    );
+    expect(frag).toContain(
+      '<REP00000><KBN00010><kubun_CD>9</kubun_CD></KBN00010><TXT00030>B</TXT00030></REP00000>',
+    );
+  });
+
+  test('エントリの raw は他のエントリにも繰り返しブロックの外にも漏れない', () => {
+    const frag = buildFormFragment(
+      schema,
+      {},
+      {},
+      { TOP00040: 'top' },
+      { REP00000: [{ TXT00030: 'A' }, { TXT00030: 'B' }] },
+      {},
+      { REP00000: [{ YR00020: '<gen:era>5</gen:era><gen:yy>7</gen:yy>' }] },
+    );
+    expect(frag.match(/<YR00020>/g)).toHaveLength(1);
+    expect(frag).toContain('<TOP00040>top</TOP00040>');
+  });
+
+  test('repeatsRaw を渡さないときの出力は従来と同じ', () => {
+    const leaf = { TOP00040: 'top' };
+    const repeats = { REP00000: [{ TXT00030: 'A' }] };
+    expect(buildFormFragment(schema, {}, {}, leaf, repeats, {}, {})).toBe(
+      buildFormFragment(schema, {}, {}, leaf, repeats),
+    );
+    expect(buildFormFragment(schema, {}, {}, leaf, repeats)).toContain(
+      '<REP00000><TXT00030>A</TXT00030></REP00000><TOP00040>top</TOP00040>',
+    );
+  });
+
+  test('buildXtxBundle の repeatsRaw も同じ位置に出力される', () => {
+    const xml = buildXtxBundle([
+      {
+        schema,
+        values: {},
+        repeats: { REP00000: [{ TXT00030: 'A' }] },
+        repeatsRaw: { REP00000: [{ KBN00010: '<kubun_CD>3</kubun_CD>' }] },
+      },
+    ]);
+    expect(xml).toContain(
+      '<REP00000><KBN00010><kubun_CD>3</kubun_CD></KBN00010><TXT00030>A</TXT00030></REP00000>',
+    );
+  });
+});
+
+describe('直接値 leaf への raw（複合型）', () => {
+  const schema = miniSchema();
+
+  test('raw は leafValues より優先して <TAG>raw</TAG> で出力される', () => {
+    const frag = buildFormFragment(
+      schema,
+      {},
+      {},
+      { TOP00040: 'plain' },
+      {},
+      { TOP00040: '<gen:era>5</gen:era><gen:yy>8</gen:yy>' },
+    );
+    expect(frag).toContain('<TOP00040><gen:era>5</gen:era><gen:yy>8</gen:yy></TOP00040>');
+    expect(frag).not.toContain('plain');
+  });
+
+  test('raw が空文字なら leafValues があっても出力しない', () => {
+    const frag = buildFormFragment(schema, {}, {}, { TOP00040: 'plain' }, {}, { TOP00040: '' });
+    expect(frag).not.toContain('TOP00040');
+  });
+
+  test('raw のみの leaf でもそのページは出力される', () => {
+    const frag = buildFormFragment(schema, {}, {}, {}, {}, { TOP00040: '<gen:yy>1</gen:yy>' });
+    expect(frag).toMatch(/<ZZZ900-1 page="1">/);
+    expect(frag).toContain('<TOP00040><gen:yy>1</gen:yy></TOP00040>');
+  });
+
+  test('raw も leafValues も無いページは出力されない', () => {
+    expect(buildFormFragment(schema, {})).toContain('出力対象データなし');
+  });
+});
+
+describe('必須 ID 属性を持つ区分ブランチ（hasId）', () => {
+  const withId: XtxSchema = {
+    ...s020,
+    refTree: s020.refTree.map((e) => (e.tag === 'ABY00000' ? { ...e, hasId: true } : e)),
+  };
+
+  test('hasId のブランチは ID 属性を付けて出力する', () => {
+    const frag = buildFormFragment(withId, {}, {}, {}, {}, { ABY00000: '<kubun_CD>1</kubun_CD>' });
+    expect(frag).toContain('<ABY00000 ID="ABY00000"><kubun_CD>1</kubun_CD></ABY00000>');
+  });
+
+  test('hasId が無いブランチに ID 属性は付かない', () => {
+    const frag = buildFormFragment(s020, {}, {}, {}, {}, { ABY00000: '<kubun_CD>1</kubun_CD>' });
+    expect(frag).not.toContain('ABY00000 ID=');
   });
 });
 

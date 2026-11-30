@@ -16,9 +16,9 @@ Generate an e-Tax `.xtx` file and load it into e-Tax software (download edition)
 
 `.xtx` is the XML filing-data file that **e-Tax software (download edition)** accepts via "組み込み" (load). Per the **NTA official W3C XSD** (from e-tax19 "XML schema"), aoiko bundles the following into one `.xtx`:
 
-- **KOA020-023**: tax return, pages 1 and 2 (第一表・第二表)
-- **KOA210-011**: blue-return financial statements (general), or **KOA110-012**: income/expense breakdown statement (general) for white return — decided by **Settings > Filer info > Filing type**
-- **KOA220-008**: blue-return financial statements (real estate income), or **KOA130-009**: income/expense breakdown statement (real estate income) — attached alongside the business statement above only when **Settings > Use real estate income** is on and real estate income has been entered in [14. Income & tax deductions](14-income-deductions_en.md)
+- **KOA020-024**: tax return, pages 1 and 2 (第一表・第二表)
+- **KOA210-012**: blue-return financial statements (general), or **KOA110-013**: income/expense breakdown statement (general) for white return — decided by **Settings > Filer info > Filing type**
+- **KOA220-009**: blue-return financial statements (real estate income), or **KOA130-010**: income/expense breakdown statement (real estate income) — attached alongside the business statement above only when **Settings > Use real estate income** is on and real estate income has been entered in [14. Income & tax deductions](14-income-deductions_en.md)
 - **TEA060**: filing/transmission slip
 - **Procedure code**: `RKO0010` (income tax & special reconstruction income tax return)
 
@@ -34,10 +34,13 @@ aoiko handles **business profit and loss**. The `.xtx` carries the financial sta
 
 | Form | Source |
 |---|---|
-| Filer info (tax office, user identification number, name, address) | Settings > Filer info |
+| Filer info (tax office, user identification number, name, place for tax payment) | Settings > Filer info |
+| Tax return p.1: place-for-tax-payment type (when a residence or business office is the place for tax payment) | Settings > Filer info (type of place for tax payment) |
+| Address and business office location on the financial statements | Settings > Filer info (business income statements: address and business office location; the address field of the real-estate financial statements takes the place for tax payment, as the form requires) |
 | Tax return p.1: business (営業等) revenue | PL (sales) |
 | Tax return p.1: business income (①) | PL (after expenses; blue return further subtracts the blue-return special deduction. When the home-worker special provision under Special Taxation Measures Act Art. 27 ([14. Income & tax deductions](14-income-deductions_en.md)) applies, the expenses are the special-provision expenses, which already include family employee salary/deduction: total revenue − special-provision expenses, and for a blue return also − the blue-return special deduction) |
 | Tax return Tables 1 and 2: interest, dividends, capital gains, occasional income | Written automatically when entered in [14. Income & tax deductions](14-income-deductions_en.md) (including "Matters concerning capital gains and occasional income" and the breakdown of income for occasional income on Table 2). Capital gains taxed together with other income (including sales of fixed assets) and combinations that need a loss offsetting statement cannot be written, and the screen shows the reason |
+| Financial statements and breakdown statements: items newly notified | Notices entered on the Income & tax deductions screen ([14. Income & tax deductions § 5](14-income-deductions_en.md#5-filing-notices)) |
 
 **Blue return** (statement: blue-return financial statements, KOA210)
 
@@ -69,6 +72,7 @@ aoiko handles **business profit and loss**. The `.xtx` carries the financial sta
 | **Basis for the allowance for doubtful accounts (lump-sum valuation)** ("total receivables" and "deductible limit" on page 2 of the financial statement) | Enter in e-Tax (aoiko does not track per-debtor receivable balances, so both boxes are output blank; the addition itself is still output) |
 | **Schedule of allowance for doubtful accounts (individual valuation)** | Prepare in e-Tax (it needs the statutory ground and the expected recoverable amounts, which aoiko does not hold, so aoiko does not generate it) |
 | **Detail rows that did not fit the form's fields** (depreciation schedule, real estate income breakdown, payees of rent, loan interest and professional fees, family employees) | Rows beyond the number of rows the form provides are not written to the `.xtx`. After the export, the same screen lists them, so add those rows in e-Tax |
+| **Notices that did not fit the "Items newly notified" section** (the part beyond 4 numbered notices or 3 valuation and depreciation method details, and real estate notices when the real estate income statement is not exported) | Not written to the `.xtx`. After the export, the same screen lists them, so submit the notice form separately ([14. Income & tax deductions § 5](14-income-deductions_en.md#5-filing-notices)) |
 
 > **White return family employee deduction**: under Income Tax Act Art. 57(3), the deduction is the **lower** of (¥860,000 for a spouse / ¥500,000 for another relative, flat) and (pre-deduction business income etc. ÷ (number of family employees + 1)). aoiko computes this amount and outputs it on the tax return, satisfying the Art. 57(5) statement requirement. The family employee's name, relationship, and months worked are output on the second table (up to two people; the My Number and date of birth are not output, so add them in e-Tax). When the home-worker special provision (Special Taxation Measures Act Art. 27) applies, blue-return family employee salary and the white return family employee deduction are already included in the special-provision expenses, so they are not subtracted again on the business-income side — the deduction/salary field there is output as ¥0 (the NTA's position isn't published, so aoiko follows this reading of Income Tax Act Art. 57(1) (blue-return family employee salary included in necessary expenses) and Art. 57(3) (white return deduction "deemed a necessary expense")). In this case too, the family employee's name, relationship, and months worked are recorded on the second table, and this does not affect the deduction on the business-scale real estate income side.
 >
@@ -80,9 +84,9 @@ aoiko handles **business profit and loss**. The `.xtx` carries the financial sta
 
 ### 3-1. Pre-export checklist
 
-1. **Settings > Filer info** has tax office, user identification number, name, address (export is blocked if missing). Export is also blocked when a value you entered is incorrect or a saved value cannot be read, and "The filer info, business name or invoice registration number contains an incorrect or unreadable value. Fix it under Filer info and Basic info in Settings." appears. The items checked are as follows.
+1. **Settings > Filer info** has tax office, user identification number, name, place for tax payment (export is blocked if missing; when the place for tax payment is not your domicile, the address is also required). Export is also blocked when a value you entered is incorrect or a saved value cannot be read, and "The filer info, business name or invoice registration number contains an incorrect or unreadable value. Fix it under Filer info and Basic info in Settings." appears. The items checked are as follows.
    - The format of the user identification number, postal code, and tax office code
-   - Whether the name, address, tax office name, business name, and invoice registration number can be read
+   - Whether the name, place for tax payment, address, business office location, tax office name, business name, and invoice registration number can be read
 2. **Settings > Filing type** matches your actual filing (blue or white return)
 3. For blue return, **Settings > Filer info (for e-Tax submission) > Deduction type** is correct (three tiers from tax year 2027 (Reiwa 9) on — ¥750,000 / ¥650,000 / ¥100,000; ¥650,000 / ¥550,000 / ¥100,000 for tax year 2026)
 4. All journal entries for the year are **confirmed**
@@ -92,7 +96,7 @@ aoiko handles **business profit and loss**. The `.xtx` carries the financial sta
 8. If there's real estate income, the real estate income section in [14. Income & tax deductions](14-income-deductions_en.md) is filled in and saved (export is refused otherwise — this figure determines the cap on the blue-return special deduction, so aoiko never outputs a guessed amount in its absence)
 9. The amounts on the Deductions screen and in the fixed assets (real estate) in Settings are whole numbers of yen (the `.xtx` cannot be exported if an amount cannot be read or has a decimal part; correct it to a whole number of yen and save. Fixed assets (real estate) count only when real estate income is enabled in Settings)
 10. When real estate income is enabled, no property detail of the fixed assets (real estate) in Settings has an item that cannot be read as text (the `.xtx` cannot be exported otherwise; open the property detail, check it, and save)
-11. For a blue return, no balance sheet account is left over from the additional-account fields (accounts without a field on the form, such as accumulated depreciation or your own custom accounts, go into the additional-account fields, with a limit of 7 asset accounts and 14 liability and equity accounts. Beyond that the `.xtx` cannot be exported, and the accounts that don't fit are listed)
+11. For a blue return, no balance sheet account is left over from the additional-account fields (accounts without a field on the form, such as accumulated depreciation or your own custom accounts, go into the additional-account fields, with a limit of 5 asset accounts and 12 liability and equity accounts. Beyond that the `.xtx` cannot be exported, and the accounts that don't fit are listed)
 
 When you press the export button, if any of the following applies, aoiko creates no `.xtx` and stops with the reason shown at the top of the screen. They are checked in this order.
 
@@ -105,6 +109,7 @@ When you press the export button, if any of the following applies, aoiko creates
 After a successful export, a notice appears at the top of the screen if any of the following applies.
 
 - Family employees, depreciable assets, properties, or payees that exceeded the row limit of a detail field: they are not written to the .xtx details but are included in the totals. "Some detail rows exceeded the row limit of their field and were not written to the .xtx: <list of forms, fields and items>. Please add them manually in e-Tax." appears
+- Notices that did not fit the "Items newly notified" section: "Some notices did not fit in the 'Items newly notified' section: <list>. For these notices, submit the notice form separately." appears. The export itself is not blocked
 - An asset whose undepreciated balance when put into business use exceeds its acquisition cost: the asset name and how to fix it are shown ([08. Depreciation § 2-3](08-depreciation_en.md#2-3-converted-assets-personal-use-converted-to-business-use))
 
 ### 3-2. File name
@@ -130,7 +135,7 @@ On desktop, a save dialog opens to choose the destination; on iPad/iPhone it's s
 5. Use **"帳票編集"** to verify (going through each page is recommended):
    - Blue return: statements p.1 P/L, p.2 monthly figures and depreciation schedule, and p.4 balance sheet match aoiko's reports and fixed-asset list (when the home-worker special provision applies, the statement's "pre-deduction income" won't match the Reports P/L's [pre-special-provision] business income — that's expected. Also confirm the small-asset summary row and any individually-shown ineligible assets match the fixed-asset list)
    - White return: the breakdown statement's revenue, expense categories, and pre-family-deduction income match aoiko's reports (same caveat when the home-worker special provision applies)
-   - Tax return p.1: business revenue, business income (blue return only: the blue-return deduction), name, address, tax office are correct
+   - Tax return p.1: business revenue, business income (blue return only: the blue-return deduction), name, place for tax payment, tax office are correct
 6. Enter remaining items in e-Tax (if [14. Income & tax deductions](14-income-deductions_en.md) is filled in, deductions and tax are already output; what remains is unentered deductions)
 7. **If loading errors out**: see [§ 6. Common errors](#6-common-errors).
 
@@ -150,7 +155,7 @@ This is a **separate file and separate procedure** from the income-tax `.xtx` ab
 ### Export steps
 
 1. Set **Settings > Consumption tax** to **"Taxable business"** (for simplified taxation, also choose **"Simplified taxation"** and the **"Simplified taxation category"**)
-2. Fill in **Settings > Filer info** (tax office, user identification number, name, address)
+2. Fill in **Settings > Filer info** (tax office, user identification number, name, place for tax payment)
 3. On the Reports page > **"Consumption tax"** section, confirm the desired method appears in the method list
 4. Click **"Export general-taxation .xtx"**, **"Export 20% special provision .xtx"**, or **"Export simplified-taxation .xtx"** (filename `aoiko-shohi-{year}.xtx`; for general taxation and simplified taxation, an interim filing is `aoiko-shohi-{year}-interim.xtx`)
 

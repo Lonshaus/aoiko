@@ -1,7 +1,7 @@
 import { db } from '../db/db';
 import type { SimplifiedTaxCategory } from '../tax-schema/2026/simplified-tax';
 import type { AoiroDeductionKind } from '../tax-schema/2026/aoiro-deduction';
-import type { FilingType } from '../tax-schema/2026/xtx';
+import type { FilingType, TaxPlaceKind } from '../tax-schema/2026/xtx';
 import type { TaxFilingMethod, TaxRegistration } from '../db/types';
 import type { BackupRetentionCount, BlobRetentionDays } from '../backup/schedule';
 import type { NativeBackupFolder } from '../backup/native';
@@ -32,10 +32,10 @@ export type SettingsMap = {
   currentYear: number;
   backupFolderHandle: FileSystemDirectoryHandle | null;
   // ラッパー版で選んだバックアップ先。token は端末固有の
-  // 不透明文字列なので、バックアップには含めない（payload.ts の SKIP_SETTING_KEYS）。
+  // 不透明文字列なので、バックアップには含めない（backup/parts.ts の DEVICE_ONLY_SETTING_KEYS）。
   nativeBackupFolder: NativeBackupFolder | null;
   // 支援者バッジを買った日（ローカル暦の YYYY-MM-DD）。null は未購入。
-  // ストアから復元できるので、バックアップには含めない（backup/payload.ts）。
+  // ストアから復元できるので、バックアップには含めない（backup/parts.ts の DEVICE_ONLY_SETTING_KEYS）。
   supporterBadgeAt: string | null;
   lastBackupAt: number | null;
   lastDownloadAt: number | null;
@@ -73,6 +73,9 @@ export type SettingsMap = {
   skipExternalSendConfirm: boolean;
   // 自動バックアップに含める区分（backup/parts.ts）。読むときは normalizeAutoBackupParts を通す。
   backupParts: BackupPartId[];
+  // 解析が終わったとき、画面を離れていれば通知する（既定 false）。通知の許可は端末ごとなので、
+  // バックアップには含めない（backup/parts.ts の DEVICE_ONLY_SETTING_KEYS）。
+  analysisNotifyEnabled: boolean;
   disclaimerAcceptedAt: number | null;
   disclaimerAcceptedVersion: number | null;
   // 保存データの点検で「確認した」を押したときの点検結果の指紋。結果が変わればまた知らせる。
@@ -106,7 +109,10 @@ export type SettingsMap = {
   userRiyoshaId: string; // 利用者識別番号（16桁）
   userFilerName: string; // 氏名・名称（NOZEISHA_NM）
   userFilerZip: string; // 郵便番号（7桁・ハイフン無し、NOZEISHA_ZIP）
-  userFilerAddress: string; // 住所（NOZEISHA_ADR）
+  userFilerAddress: string; // 納税地（NOZEISHA_ADR）
+  userFilerTaxPlaceKind: TaxPlaceKind; // 納税地の区分。未設定は住所地
+  userFilerDomicileAddress: string; // 住所。納税地が住所地以外のとき
+  userFilerBusinessPlaceAddress: string; // 事業所所在地（任意）
   userZeimushoCode: string; // 提出先税務署コード（5桁、gen:zeimusho_CD）
   userZeimushoName: string; // 提出先税務署名（任意、gen:zeimusho_NM）
   // 確定申告方式（.xtx 出力の様式・青色申告特別控除の適用可否に影響）

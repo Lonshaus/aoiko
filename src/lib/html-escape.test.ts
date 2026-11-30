@@ -19,4 +19,12 @@ describe('escapeHtml', () => {
     expect(escapeHtml('東京都 1-2-3')).toBe('東京都 1-2-3');
     expect(escapeHtml('')).toBe('');
   });
+
+  test('{@html} に差し込んでも要素を作らず、元の文字列が表示される', () => {
+    const host = '<img src=x onerror="alert(1)"><b>x</b>';
+    const el = document.createElement('div');
+    el.innerHTML = `<strong>${escapeHtml(host)}</strong>`;
+    expect(el.querySelectorAll('img, b')).toHaveLength(0);
+    expect(el.textContent).toBe(host);
+  });
 });
