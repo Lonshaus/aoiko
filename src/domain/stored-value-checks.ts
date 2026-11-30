@@ -77,6 +77,90 @@ const PAYEE_TABLES: [string, () => string][] = [
   ['loanInterestPaid', m.income_deductions_real_estate_loan_interest_paid_title],
   ['professionalFeesPaid', m.income_deductions_real_estate_professional_fees_title],
 ];
+// 利子・配当・総合譲渡・一時所得の欄。金額は personalDeductionsToCtx が読めなければ 0 にし、
+// 文字欄は .xtx の組み立てで文字列として扱うため、読めない値を欄の名前で返す
+function pushGeneralIncomeIssues(stored: Record<string, unknown>, bad: string[]): void {
+  const amountsOf = (
+    value: unknown,
+    fields: [string, () => string][],
+    title: () => string,
+  ): void => {
+    if (!isRecord(value)) {
+      bad.push(title());
+      return;
+    }
+    for (const [key, label] of fields) {
+      if (isStoredAmountInvalid(value[key])) {
+        bad.push(label());
+      }
+    }
+  };
+  if (stored.interestIncome) {
+    amountsOf(
+      stored.interestIncome,
+      [
+        ['amount', m.income_general_interest_amount],
+        ['withholdingTax', m.income_general_interest_withholding],
+      ],
+      m.income_general_interest_amount,
+    );
+  }
+  if (stored.dividendIncome) {
+    amountsOf(
+      stored.dividendIncome,
+      [
+        ['revenue', m.income_general_dividend_revenue],
+        ['debtInterest', m.income_general_dividend_debt_interest],
+        ['withholdingTax', m.income_general_dividend_withholding],
+      ],
+      m.income_general_dividend_revenue,
+    );
+  }
+  const items = stored.generalTransferIncome;
+  if (items !== undefined) {
+    if (!Array.isArray(items)) {
+      bad.push(m.income_general_transfer_title());
+    } else {
+      for (const item of items as unknown[]) {
+        amountsOf(
+          item,
+          [
+            ['revenue', m.income_general_transfer_revenue],
+            ['acquisitionCost', m.income_general_transfer_acquisition_cost],
+            ['expenses', m.income_general_transfer_expenses],
+          ],
+          m.income_general_transfer_title,
+        );
+        if (isRecord(item) && item.term !== 'short' && item.term !== 'long') {
+          bad.push(m.income_general_transfer_title());
+        }
+      }
+    }
+  }
+  if (stored.occasionalIncome) {
+    const occasional = stored.occasionalIncome;
+    amountsOf(
+      occasional,
+      [
+        ['revenue', m.income_general_occasional_revenue],
+        ['expenses', m.income_general_occasional_expenses],
+        ['withholdingTax', m.income_general_occasional_withholding],
+      ],
+      m.income_general_occasional_revenue,
+    );
+    if (isRecord(occasional)) {
+      for (const [key, label] of [
+        ['category', m.income_general_occasional_category],
+        ['payerName', m.income_general_occasional_payer_name],
+        ['payerAddress', m.income_general_occasional_payer_address],
+      ] as const) {
+        if (occasional[key] !== undefined && typeof occasional[key] !== 'string') {
+          bad.push(label());
+        }
+      }
+    }
+  }
+}
 // .xtx では届出の年分と廃業日を令和（gen:yy は 1〜99）で書くため、2019〜2117 年だけを書ける。
 // 採用した年は昭和（1926 年〜）まで書ける
 export const FILING_NOTICE_YEAR_MIN = 2019;
@@ -265,6 +349,7 @@ export function validatePersonalDeductions(stored: unknown): string[] {
       }
     }
   }
+  pushGeneralIncomeIssues(stored, bad);
   const realEstate = stored.realEstateIncome;
   if (realEstate) {
     if (!isRecord(realEstate)) {
