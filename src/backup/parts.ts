@@ -83,6 +83,7 @@ export const DEVICE_ONLY_SETTING_KEYS = [
   'backupFolderHandle',
   'nativeBackupFolder',
   'supporterBadgeAt',
+  'analysisNotifyEnabled',
   'lastBackupAt',
   'lastDownloadAt',
   'lastBlobSweepAt',
