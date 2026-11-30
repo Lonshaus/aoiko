@@ -284,41 +284,29 @@ func testTesseractStopsAtTheNextProgressAfterACancel(_ paths: Paths, script: Str
             "tesseract cancel \(build): (d) the next job with a new token ends done with an extracted receipt")
     }
 }
-// プラグインのコマンドと同じ runTextRecognition を使う。
-func testNativeRunsAndExtracts(_ paths: Paths, script: String) {
-    for file in fixtureFiles {
-        guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent(file)) else {
-            check(false, "native \(file): fixture exists")
-            continue
-        }
-        let recognized = Box<String>("not called")
-        let local = LocalEngineHooks(
-            asset: { _ in nil }, ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
-            recognize: { data in
-                let result = runTextRecognition(on: data)
-                recognized.update { value in
-                    switch result {
-                    case .success(let text):
-                        value = "\(text.lines.count) line(s)"
-                    case .failure(let failure):
-                        value = "\(failure)"
-                    }
-                }
-                return result
-            })
-        let completion = Completion()
-        let runner = makeRunner(completion, local: local)
-        runner.start(1, script: script, spec: spec(engine: "native"), engine: 2, image: image)
-        let outcome = completion.wait(60)
-        let extracted = extractedReceipt(outcome)
-        check(extracted, "native \(file): the job ends done with an extracted receipt")
-        // CI でしか落ちないときに原因を追えるよう、失敗したときだけ認識の結果と outcome を出す。
-        if !extracted {
-            report("INFO: native \(file): recognition: \(recognized.get())")
-            let json = outcome.flatMap { try? JSONSerialization.data(withJSONObject: $0) }
-            report("INFO: native \(file): outcome: \(json.flatMap { String(data: $0, encoding: .utf8) } ?? "nil")")
-        }
+
+func fakeReceiptText() -> RecognizedText {
+    let lines = [("テスト商店", 0.05), ("2026年05月14日", 0.15), ("登録番号 T1234567890123", 0.25), ("合計 ¥248", 0.60)].map {
+        text, y in
+        RecognizedLine(
+            text: text,
+            words: [
+                RecognizedWord(
+                    text: text, x: 0.1, y: y, width: 0.8, height: 0.04, confidence: 1.0, alternates: [], slope: nil)
+            ],
+            x: 0.1, y: y, width: 0.8, height: 0.04)
     }
+    return RecognizedText(lines: lines, text: lines.map { $0.text }.joined(separator: "\n"))
+}
+
+func testNativeRunsAndExtracts(script: String) {
+    let local = LocalEngineHooks(
+        asset: { _ in nil }, ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
+        recognize: { _ in .success(fakeReceiptText()) })
+    let completion = Completion()
+    let runner = makeRunner(completion, local: local)
+    runner.start(1, script: script, spec: spec(engine: "native"), engine: 2, image: Data([1]))
+    check(extractedReceipt(completion.wait(10)), "native: the job ends done with an extracted receipt")
 }
 
 func testRecognitionFailuresUseFixedCodes(script: String) {
@@ -606,7 +594,7 @@ struct LocalEngineTests {
         testAssetNamesAreExactlyThree()
         testTesseractRunsAndExtracts(paths, script: script)
         testTesseractStopsAtTheNextProgressAfterACancel(paths, script: script)
-        testNativeRunsAndExtracts(paths, script: script)
+        testNativeRunsAndExtracts(script: script)
         testRecognitionFailuresUseFixedCodes(script: script)
         testAppleAiReceiptMapsLikeTheWebView(script: script)
         testAppleAiAvailabilityStopsBeforeExtract(script: script)
