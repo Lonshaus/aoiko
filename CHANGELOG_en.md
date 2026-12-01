@@ -4,6 +4,30 @@
 
 This file follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format and the versions follow [Semantic Versioning](https://semver.org/). For aoiko, a "breaking change" (major) means a change that makes existing backup JSON or in-browser data (IndexedDB) unreadable by the new version.
 
+## [2.0.0] - 2026-12-01
+
+Support for the e-Tax specifications accepted from January 2027, new inputs for filing notices, the place for tax payment and comprehensive-taxation income, and AI analysis that keeps running in the background. Because the consent documents changed, you'll be asked to agree again on the next launch.
+
+### Changed
+
+- Income tax .xtx files now follow the e-Tax specifications accepted from January 2027 (Reiwa 9). The form XSDs were replaced with the versions the National Tax Agency published on 2026-11-25, the procedure version is now 26.0.0, and the limits on detail rows follow the new forms
+- The Income & tax deductions screen has a new "Filing notices" section. For 2026 (Reiwa 8) and later, you can enter withdrawal from blue-return filing, business closure, and valuation and depreciation method notices and change applications, and they are written into the "newly notified items" section of the financial statements and income/expense statements in .xtx files. Notices that don't fit are shown on the Reports screen so you can submit the notice form separately
+- "Address" in the filer info is now the place for tax payment, and its type, your address and your business address were added. They are written into the tax return and the financial statements or income/expense statements
+- The Income & tax deductions screen now accepts interest, dividends, comprehensive-taxation capital gains other than fixed assets, and occasional income, and offsets profits and losses in the order set by Article 69 of the Income Tax Act. Occasional income moved from Settings to the Income & tax deductions screen. No .xtx file is written when there are comprehensive-taxation capital gains, when the statement for offsetting profits and losses is needed, or when the law doesn't decide how a loss is allocated
+- During AI analysis on Receipts, Orders and CSV AI classification, you can now move to other screens. Inputs and results stay until you confirm or discard them. Only one analysis runs at a time, it can be cancelled, and the navigation shows its state with a colored dot
+- Added the "Notify me when an analysis finishes" setting. If an analysis finishes while you're away from the screen or tab, a notification tells you. It shows only the screen name and the result, never amounts or counterparties
+- Opening aoiko at the old URL (aoiko.pages.dev) now shows a notice at the top of Home about moving to the new URL. The URLs in the README, privacy policy and security policy now point to the new URL
+- The widow and single-parent deductions and the working student deduction now check the total income condition automatically, become ¥0 when it is over the limit, and show the conditions on screen
+- The guidance on the notice forms for the ¥750,000 blue-return special deduction now matches the National Tax Agency's guidance
+- Restoring a backup no longer changes settings that belong to this device only (backup location and history, how many backups and days to keep, the notification setting, and so on)
+- The disclaimer and privacy policy were updated to match how the app actually works
+
+### Fixed
+
+- Valuation and depreciation method rows in filing notices could be saved with required fields empty and were written into .xtx files
+- In some browsers, aoiko couldn't start when a database index had no values
+- On the confirmation screen before sending to the cloud, the destination name was interpreted as HTML
+
 ## [1.2.8] - 2026-11-18
 
 A fix for the reference capital-gain estimate shown when a fixed asset is sold.
@@ -367,6 +391,11 @@ Initial release.
 - JSON backup and restore (File System Access API with OPFS automatic fallback)
 - PWA: bookkeeping, reports, depreciation, consumption-tax calculation, `.xtx`, invoices/quotes, and backup restore work offline (Tesseract's first-time language data fetch, cloud engines, and the third-party license list require a connection); trilingual UI (Japanese / English / Traditional Chinese)
 
+[2.0.0]: https://github.com/Lonshaus/aoiko/releases/tag/v2.0.0
+[1.2.8]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.8
+[1.2.7]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.7
+[1.2.6]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.6
+[1.2.5]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.5
 [1.2.4]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.4
 [1.2.3]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.3
 [1.2.2]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.2
