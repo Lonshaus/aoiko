@@ -18,7 +18,11 @@ import { describe, expect, test } from 'vitest';
 import { D } from '../../lib/decimal';
 import { buildXtx2026 } from './xtx';
 import { buildFormFragment, type XtxLeafValues } from './xtx-document';
-import { mapKoa020LeafValues, mapKoa020Values } from './xtx-mapping-koa020';
+import {
+  mapKoa020LeafValues,
+  mapKoa020RepeatedValues,
+  mapKoa020Values,
+} from './xtx-mapping-koa020';
 import { mapKoa210RepeatedValues, mapKoa210Values } from './xtx-mapping-koa210';
 import { mapKoa110RepeatedValues, mapKoa110Values } from './xtx-mapping-koa110';
 import { mapKoa220RepeatedValues, mapKoa220Values } from './xtx-mapping-koa220';
@@ -33,6 +37,7 @@ import type { BSReport, MonthlyReport, PLReport } from '../../domain/reports';
 import type { FixedAsset } from '../../db/types';
 import type { XtxContext } from './xtx';
 import type { RealEstateIncomeCtx } from './real-estate-income';
+import type { XtxFilingNotices } from './xtx-filing-notices';
 // personalDeductions は Omit<IncomeDeductionInput,'totalIncome'> & TaxCreditInput &
 // OtherIncomeInput & { realEstateIncome? } の交差型のため、realEstateIncome だけの
 // 部分オブジェクトは型を満たさない。IncomeDeductionInput 側の必須項目を補ったヘルパー。
@@ -295,6 +300,115 @@ describe('実 XSD 検証（公式 xsd / xmllint）', () => {
     expect(out).not.toContain('Schemas parser error');
     expect(r.status, out).toBe(0);
   });
+
+  maybe(
+    'KOA020 実 mapping 経路（利子・配当・譲渡・一時所得、第二表 ABX・ABD）が公式 xsd に適合する',
+    () => {
+      const ctx = {
+        year: 2026,
+        businessName: 'aoikoウェブ事務所',
+        invoiceNumber: '',
+        monthly: { year: 2026, months: [], totalSales: '0', totalExpense: '0' },
+        pl: {
+          year: 2026,
+          revenue: [],
+          expense: [],
+          totalRevenue: '0',
+          totalExpense: '0',
+          netIncome: '0',
+          entryCount: 0,
+        },
+        bs: {
+          year: 2026,
+          asOf: '2026-12-31',
+          assets: [],
+          liabilities: [],
+          equity: [],
+          netIncome: '0',
+          totalAssets: '0',
+          totalLiabilitiesAndEquity: '0',
+          balanced: true,
+        },
+        filer: {
+          riyoshaId: '',
+          name: '',
+          zip: '',
+          address: '',
+          zeimushoCode: '',
+          zeimushoName: '',
+        },
+        filingType: 'blue' as const,
+        aoiroDeductionKind: 'electronic' as const,
+        fixedAssets: [],
+        personalDeductions: {
+          socialInsurancePaid: D(0),
+          smallBusinessMutualAidPaid: D(0),
+          lifeInsurance: {},
+          earthquakeInsurancePaid: D(0),
+          oldLongTermInsurancePaid: D(0),
+          medicalExpensePaid: D(0),
+          medicalInsuranceReimbursement: D(0),
+          donationAmount: D(0),
+          casualtyLossDeduction: D(0),
+          isDisabled: false,
+          isSpecialDisabled: false,
+          isSingleParent: false,
+          isWidow: false,
+          isWorkingStudent: false,
+          dependents: [],
+          interestIncome: { amount: D(10_000), withholdingTax: D(1_531) },
+          dividendIncome: {
+            revenue: D(300_000),
+            debtInterest: D(100_000),
+            withholdingTax: D(61_260),
+          },
+          generalTransferIncome: [
+            {
+              term: 'short' as const,
+              revenue: D(1_200_000),
+              acquisitionCost: D(500_000),
+              expenses: D(100_000),
+              nonEssential: false,
+            },
+            {
+              term: 'long' as const,
+              revenue: D(800_000),
+              acquisitionCost: D(0),
+              expenses: D(0),
+              nonEssential: false,
+            },
+          ],
+          occasionalIncome: {
+            revenue: D(1_500_000),
+            expenses: D(0),
+            withholdingTax: D(30_630),
+            category: '生命保険の満期返戻金',
+            payerName: '青空生命保険',
+            payerAddress: '東京都千代田区1-1',
+          },
+        },
+      };
+      const leafValues = mapKoa020LeafValues(ctx);
+      const repeats = mapKoa020RepeatedValues(ctx);
+      expect(leafValues.ABB00230).toBe('1000000');
+      expect(repeats.ABX00000).toHaveLength(2);
+      expect(repeats.ABD00010).toHaveLength(1);
+      const frag = buildFormFragment(
+        koa020 as XtxSchema,
+        mapKoa020Values(ctx),
+        { creatorName: 'aoikoウェブ事務所', creationDate: '2026-05-13' },
+        leafValues,
+        repeats,
+      );
+      const doc =
+        `<?xml version="1.0" encoding="UTF-8"?>\n` +
+        `<ValidationRoot xmlns="${NS}">\n${frag}\n</ValidationRoot>\n`;
+      const r = runXmllint(join(SPEC_DIR, '_valwrap-KOA020.xsd'), doc);
+      const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+      expect(out).not.toContain('Schemas parser error');
+      expect(r.status, out).toBe(0);
+    },
+  );
 
   maybe('KOA020 実 mapping 経路（年金を収入から計算、ABB00100 含む）が公式 xsd に適合する', () => {
     const pl: PLReport = {
@@ -1427,4 +1541,225 @@ describe('実 XSD 検証（公式 xsd / xmllint）', () => {
       }
     },
   );
+
+  describe('納税地・住所・事業所所在地（KOA020 ABA00095、KOA110/KOA210 の住所・事業所所在地）', () => {
+    function taxPlaceCtx(
+      filingType: 'blue' | 'white',
+      filer: Partial<XtxContext['filer']>,
+    ): XtxContext {
+      return {
+        year: 2026,
+        businessName: 'aoikoウェブ事務所',
+        invoiceNumber: '',
+        monthly: { year: 2026, months: [], totalSales: '0', totalExpense: '0' },
+        pl: {
+          year: 2026,
+          revenue: [],
+          expense: [],
+          totalRevenue: '5000000',
+          totalExpense: '0',
+          netIncome: '5000000',
+          entryCount: 0,
+        },
+        bs: {
+          year: 2026,
+          asOf: '2026-12-31',
+          assets: [],
+          liabilities: [],
+          equity: [],
+          netIncome: '5000000',
+          totalAssets: '0',
+          totalLiabilitiesAndEquity: '0',
+          balanced: true,
+        },
+        filer: {
+          riyoshaId: '1234567890123456',
+          name: '青井 太郎',
+          zip: '1000001',
+          address: '京都府京都市中京区1-1',
+          zeimushoCode: '01101',
+          zeimushoName: '麹町',
+          ...filer,
+        },
+        filingType,
+        aoiroDeductionKind: filingType === 'blue' ? 'electronic' : 'none',
+        fixedAssets: [],
+      };
+    }
+
+    function validateForms(xtx: string, forms: Array<[string, string]>): void {
+      for (const [tag, wrapper] of forms) {
+        const m = new RegExp(`<${tag} [\\s\\S]*?</${tag}>`).exec(xtx);
+        expect(m, `${tag} subtree not found`).not.toBeNull();
+        const doc =
+          `<?xml version="1.0" encoding="UTF-8"?>\n` +
+          `<ValidationRoot xmlns="${NS}">\n${m![0]}\n</ValidationRoot>\n`;
+        const r = runXmllint(join(SPEC_DIR, wrapper), doc);
+        const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+        expect(out).not.toContain('Schemas parser error');
+        expect(r.status, `${tag}: ${out}`).toBe(0);
+      }
+    }
+
+    maybe('居所を納税地にした青色申告（住所・事業所所在地あり）が公式 xsd に適合する', () => {
+      const xtx = buildXtx2026(
+        taxPlaceCtx('blue', {
+          taxPlaceKind: 'abode',
+          domicileAddress: '大阪府大阪市北区1-1',
+          businessPlaceAddress: '兵庫県神戸市中央区1-1',
+        }),
+      );
+      expect(xtx).toContain('<ABA00070><kubun_CD>5</kubun_CD></ABA00070>');
+      expect(xtx).toContain('<ABA00095>大阪府大阪市北区1-1</ABA00095>');
+      expect(xtx).toContain('<AMB00010>大阪府大阪市北区1-1</AMB00010>');
+      expect(xtx).toContain('<AMB00050>兵庫県神戸市中央区1-1</AMB00050>');
+      validateForms(xtx, [
+        ['KOA020', '_valwrap-KOA020.xsd'],
+        ['KOA210', '_valwrap-KOA210.xsd'],
+      ]);
+    });
+
+    maybe('事業所等を納税地にした白色申告が公式 xsd に適合する', () => {
+      const xtx = buildXtx2026(
+        taxPlaceCtx('white', {
+          taxPlaceKind: 'businessPlace',
+          domicileAddress: '大阪府大阪市北区1-1',
+        }),
+      );
+      expect(xtx).toContain('<ABA00070><kubun_CD>6</kubun_CD></ABA00070>');
+      expect(xtx).toContain('<ABA00095>大阪府大阪市北区1-1</ABA00095>');
+      expect(xtx).toContain('<AIB00010>大阪府大阪市北区1-1</AIB00010>');
+      expect(xtx).toContain('<AIB00050>京都府京都市中京区1-1</AIB00050>');
+      validateForms(xtx, [
+        ['KOA020', '_valwrap-KOA020.xsd'],
+        ['KOA110', '_valwrap-KOA110.xsd'],
+      ]);
+    });
+
+    maybe('住所地を納税地にした青色申告・白色申告が公式 xsd に適合する', () => {
+      const blue = buildXtx2026(taxPlaceCtx('blue', {}));
+      expect(blue).not.toContain('<ABA00095>');
+      expect(blue).not.toContain('ABA00070');
+      expect(blue).toContain('<AMB00010>京都府京都市中京区1-1</AMB00010>');
+      validateForms(blue, [
+        ['KOA020', '_valwrap-KOA020.xsd'],
+        ['KOA210', '_valwrap-KOA210.xsd'],
+      ]);
+      const white = buildXtx2026(taxPlaceCtx('white', {}));
+      expect(white).toContain('<AIB00010>京都府京都市中京区1-1</AIB00010>');
+      validateForms(white, [
+        ['KOA020', '_valwrap-KOA020.xsd'],
+        ['KOA110', '_valwrap-KOA110.xsd'],
+      ]);
+    });
+  });
+});
+
+describe('届出事項を書いた様式の実 XSD 検証（公式 xsd / xmllint）', () => {
+  const notices: XtxFilingNotices = {
+    closureDate: '2026-06-30',
+    blueReturnWithdrawalYear: 2027,
+    methodApplications: [
+      {
+        kind: 'change',
+        assetType: 'inventory',
+        businessOrAssetType: '飲食業',
+        assetClass: '食材',
+        newMethod: '最終仕入原価法',
+        currentMethod: '総平均法',
+        currentAdoptedYear: 1985,
+        memo: '備考あり',
+      },
+      {
+        kind: 'notice',
+        assetType: 'depreciable',
+        businessOrAssetType: '飲食業',
+        assetClass: '機械装置',
+        newMethod: '定額法',
+      },
+      {
+        kind: 'change',
+        assetType: 'securities',
+        businessOrAssetType: '飲食業',
+        assetClass: '',
+        newMethod: '移動平均法',
+        currentMethod: '総平均法',
+        currentAdoptedYear: 1995,
+      },
+    ],
+  };
+
+  function ctxOf(filingType: 'blue' | 'white'): XtxContext {
+    return {
+      year: 2026,
+      businessName: 'aoikoウェブ事務所',
+      invoiceNumber: '',
+      monthly: { year: 2026, months: [], totalSales: '0', totalExpense: '0' },
+      pl: {
+        year: 2026,
+        revenue: [],
+        expense: [],
+        totalRevenue: '0',
+        totalExpense: '0',
+        netIncome: '0',
+        entryCount: 0,
+      },
+      bs: {
+        year: 2026,
+        asOf: '2026-12-31',
+        assets: [],
+        liabilities: [],
+        equity: [],
+        netIncome: '0',
+        totalAssets: '0',
+        totalLiabilitiesAndEquity: '0',
+        balanced: true,
+      },
+      filer: {
+        riyoshaId: '1234567890123456',
+        name: '青井 太郎',
+        zip: '1000001',
+        address: '京都府京都市中京区1-1',
+        zeimushoCode: '01101',
+        zeimushoName: '麹町',
+      },
+      filingType,
+      aoiroDeductionKind: filingType === 'blue' ? 'electronic' : 'none',
+      fixedAssets: [],
+      realEstatePl: {
+        year: 2026,
+        revenue: [],
+        expense: [],
+        totalRevenue: '0',
+        totalExpense: '0',
+        netIncome: '0',
+        entryCount: 0,
+      },
+      personalDeductions: withRealEstate({ businessScale: false }),
+      filingNotices: { business: notices, realEstate: notices },
+    };
+  }
+
+  const cases = [
+    ['blue', ['KOA210', 'KOA220']],
+    ['white', ['KOA110', 'KOA130']],
+  ] as const;
+  for (const [filingType, formIds] of cases) {
+    maybe(`届出事項つきの ${filingType} の様式 ${formIds.join('・')} が公式 xsd に適合する`, () => {
+      const xtx = buildXtx2026(ctxOf(filingType));
+      for (const tag of formIds) {
+        const m = new RegExp(`<${tag} [\\s\\S]*?</${tag}>`).exec(xtx);
+        expect(m, `${tag} subtree not found`).not.toBeNull();
+        expect(m![0]).toContain('<gen:era>3</gen:era><gen:yy>60</gen:yy>');
+        expect(m![0]).toContain('<gen:era>4</gen:era><gen:yy>7</gen:yy>');
+        const doc =
+          `<?xml version="1.0" encoding="UTF-8"?>\n` +
+          `<ValidationRoot xmlns="${NS}" xmlns:gen="http://xml.e-tax.nta.go.jp/XSD/general">\n${m![0]}\n</ValidationRoot>\n`;
+        const r = runXmllint(join(SPEC_DIR, `_valwrap-${tag}.xsd`), doc);
+        const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
+        expect(out).not.toContain('Schemas parser error');
+        expect(r.status, `${tag}: ${out}`).toBe(0);
+      }
+    });
+  }
 });

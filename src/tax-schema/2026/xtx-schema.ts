@@ -18,9 +18,9 @@ interface XtxFormMeta {
   formName: string;
   /** ターゲット名前空間 URI（例：http://xml.e-tax.nta.go.jp/XSD/shotoku） */
   namespace: string;
-  /** 様式バージョン（VR enumeration 値。例：23.0 / 11.0） */
+  /** 様式バージョン（VR enumeration 値。例：24.0 / 12.0） */
   version: string;
-  /** 取得元（例：e-tax19.CAB shotoku/KOA020-023.xsd） */
+  /** 取得元（例：e-tax19.CAB shotoku/KOA020-024.xsd） */
   source: string;
   /** 仕様取得日 ISO（例：2026-05-16） */
   fetchedAt: string;
@@ -48,6 +48,8 @@ interface XtxRefElement {
   minOccurs: number;
   /** 最大出現回数（数値または 'unbounded'） */
   maxOccurs: number | 'unbounded';
+  /** 必須の ID 属性を持つ branch（例：KOA020 の ABA00070 納税地区分）のとき true。省略時は持たない */
+  hasId?: boolean;
 }
 /** 定義側（IT部）のデータ項目カタログ（ITdefinition.xsd / ITtype より） */
 interface XtxDefinition {

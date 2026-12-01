@@ -6,7 +6,7 @@
 // 構造は e-Tax 自身が書き出した実ファイルに準拠する。実機取込が SC00X010 で
 // fail した根本原因＝旧エンベロープの構造誤りを修正：
 //   <DATA id="DATA" xmlns=…/shotoku xmlns:gen xmlns:kyo xmlns:xlink xmlns:xsi>
-//     <RKO0010 VR="25.0.1" id="RKO0010">          手続ID 要素（id＝手続コード）
+//     <RKO0010 VR="26.0.0" id="RKO0010">          手続ID 要素（id＝手続コード）
 //       <CATALOG id="CATALOG">                     管理用部分（RDF マニフェスト）
 //         <rdf:RDF><rdf:description id="REPORT">
 //           SEND_DATA / IT_SEC(#IT) / FORM_SEC(各様式) / …各 SEC / SOFUSHO_SEC(#TEA060-1)
@@ -14,9 +14,9 @@
 //         <IT VR="1.5" id="IT"> … </IT>            ①IT部＝定義側（値＋ID属性）
 //         <{様式ID} VR id="{様式ID}-1" page="1" …>   ②帳票個別部分＝参照側（IDREF配線）
 //           <{様式ID}-N page="N"> … </{様式ID}-N>     各ページを子に持つ単一様式要素
-//         <SOFUSHO VR="15.0" fid="TEA060" … xmlns=…/kyotsu/>  送信票（必須）
+//         <SOFUSHO VR="16.0" fid="TEA060" … xmlns=…/kyotsu/>  送信票（必須）
 //
-// 様式要素は公式 xsd（KOA210-011.xsd 等）の定義どおり「単一 <KOA210> がページ
+// 様式要素は公式 xsd（KOA210-012.xsd 等）の定義どおり「単一 <KOA210> がページ
 // 子要素 KOA210-1..4 を内包する」モデル。id は様式インスタンスID＝`{様式ID}-1`。
 
 import type { XtxSchema } from './xtx-schema';
@@ -39,20 +39,20 @@ export interface XtxFilerInfo {
   name?: string;
   /** 郵便番号（7桁・ハイフン無し、NOZEISHA_ZIP、任意） */
   zip?: string;
-  /** 住所（NOZEISHA_ADR、IT部で必須） */
+  /** 納税地（NOZEISHA_ADR、IT部で必須） */
   address?: string;
 }
 
 export interface XtxDocumentOptions {
   /**
    * 手続ID 要素のタグ名・id（手続コード）。既定は所得税確定申告（青色・決算書同梱）の
-   * `RKO0010`（e-tax07「手続一覧」由来、#22 / #33 で確定）。
+   * `RKO0010`（e-tax07「手続一覧」Ver260x 由来、#22 / #33 で確定）。
    * 他の手続を流用する場合のみ上書きする。
    */
   procedureTag?: string;
   /**
    * 手続ID 要素の VR（手続バージョン）。データ形式等仕様書の表1-1-1：2005 年度以降の
-   * 手続は年度バージョンを先頭に付した 3 桁体系（例「25.0.1」）が必須。
+   * 手続は年度バージョンを先頭に付した 3 桁体系（例「26.0.0」）が必須。
    */
   procedureVersion?: string;
   /** 手続名称（IT部 TETSUZUKI/procedure_NM）。既定は所得税確定申告の名称 */
@@ -81,11 +81,11 @@ export interface XtxDocumentOptions {
    */
   shinkokuKbn?: string;
 }
-// e-tax07「01手続一覧」Ver250x より：所得税及び復興特別所得税申告。
+// e-tax07「01手続一覧」Ver260x より：所得税及び復興特別所得税申告。
 // 確定申告書(KOA020)+青色申告決算書(KOA210) はこの手続で送信する。
 const DEFAULT_PROCEDURE_TAG = 'RKO0010';
-// RKO0010 の手続バージョン。国税庁 e-Tax ksk2 バージョン e-tax07（2026-08-28）の「手続一覧（申告）Ver250x」で RKO0010＝25.0.1。
-const DEFAULT_PROCEDURE_VERSION = '25.0.1';
+// RKO0010 の手続バージョン。国税庁 e-Tax ksk2 バージョン（令和9年1月受付開始分）の「手続一覧（申告）Ver260x」で RKO0010＝26.0.0（KOA020＝24.0）。
+const DEFAULT_PROCEDURE_VERSION = '26.0.0';
 // IT部 TETSUZUKI/procedure_NM（参照ファイル準拠）。
 const DEFAULT_PROCEDURE_NAME = '所得税及び復興特別所得税申告';
 // e-Tax 共通名前空間（参照ファイル準拠）。既定 ns は様式 schema の meta.namespace。
@@ -97,7 +97,7 @@ const NS_RDF = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#';
 // IT部 VR（参照ファイル＝1.5）。
 const IT_VERSION = '1.5';
 // 送信票（汎用送信票 TEA060）。所得税申告でも必須。kyotsu ns で空要素タグ出力。
-const SOFUSHO_VR = '15.0';
+const SOFUSHO_VR = '16.0';
 const SOFUSHO_FID = 'TEA060';
 const SOFUSHO_ID = 'TEA060-1';
 // NENBUN は IT部で複合型 <gen:era><gen:yy>。era=5＝令和（参照ファイル準拠）。
@@ -118,6 +118,7 @@ interface RefNode {
   tag: string;
   kind: 'branch' | 'leaf';
   idref: string;
+  hasId: boolean;
   children: RefNode[];
 }
 // フラット refTree（level 付き）をネスト木へ再構成
@@ -128,6 +129,7 @@ function buildRefTreeNodes(schema: XtxSchema): RefNode {
     tag: '',
     kind: 'branch',
     idref: '',
+    hasId: false,
     children: [],
   };
   const stack: RefNode[] = [root];
@@ -138,6 +140,7 @@ function buildRefTreeNodes(schema: XtxSchema): RefNode {
       tag: e.tag,
       kind: e.kind,
       idref: e.idref,
+      hasId: e.hasId === true,
       children: [],
     };
     while (stack.length > 1 && stack[stack.length - 1]!.level >= e.level) {
@@ -168,6 +171,8 @@ export type XtxRepeatedValues = Record<string, XtxLeafValues[]>;
 // で生 XML を直書きしているのと同じ理由）。ブランチ tag → 内側の生 XML
 // （例：'<kubun_CD>1</kubun_CD>'）を直接指定する対応。
 export type XtxRawValues = Record<string, string>;
+// 繰り返しブロック（ブランチ tag）の各エントリに対応する raw。添字は repeats[tag] の同じエントリを指す。
+export type XtxRepeatedRawValues = Record<string, XtxRawValues[]>;
 // gen:yymmdd（複合型：<gen:era>/<gen:yy>/<gen:mm>/<gen:dd>）の raw XML を組み立てる。
 // 中間申告の対象期間（AAI00170/180 等）のように、kind:'leaf' だが実際は複合型な項目は
 // leafValues の単純文字列では表現できないため、XtxRawValues 経由で渡す。
@@ -291,9 +296,11 @@ function buildItPart(
 }
 // 参照側 leaf/branch（level >= 2）を描画。
 //  - leaf.idref 有：対応する IT部の ID があるとき IDREF 空要素
-//  - leaf.idref 無：leafValues に値があるとき <TAG>値</TAG>
+//  - leaf.idref 無：raw[tag] があればその生 XML を <TAG>…</TAG> で包む（空文字なら出力しない）。
+//    無ければ leafValues に値があるとき <TAG>値</TAG>
 //  - branch：repeats[tag] があれば繰り返しブロックとして 1 件ごとに独立した
-//    leafValues で子要素を解決し、<TAG>...</TAG> をエントリ数だけ並べて出力する
+//    leafValues で子要素を解決し、<TAG>...</TAG> をエントリ数だけ並べて出力する。
+//    子要素の raw は repeatsRaw[tag] の同じ添字のエントリで上書きする
 //  - branch（通常）：出力対象の子があるときのみ自身を出力
 function renderNode(
   node: RefNode,
@@ -301,11 +308,16 @@ function renderNode(
   leafValues: XtxLeafValues,
   repeats: XtxRepeatedValues,
   raw: XtxRawValues,
+  repeatsRaw: XtxRepeatedRawValues,
 ): string | null {
   if (node.kind === 'leaf') {
     if (node.idref) {
       const id = idByName.get(node.idref);
       return id ? `<${node.tag} IDREF="${id}"/>` : null;
+    }
+    const rawLeaf = raw[node.tag];
+    if (rawLeaf !== undefined) {
+      return rawLeaf === '' ? null : `<${node.tag}>${rawLeaf}</${node.tag}>`;
     }
     const v = leafValues[node.tag];
     if (v === undefined || v === '') {
@@ -315,15 +327,20 @@ function renderNode(
   }
   const rawInner = raw[node.tag];
   if (rawInner !== undefined) {
-    return rawInner === '' ? null : `<${node.tag}>${rawInner}</${node.tag}>`;
+    if (rawInner === '') {
+      return null;
+    }
+    const idAttr = node.hasId ? ` ID="${node.tag}"` : '';
+    return `<${node.tag}${idAttr}>${rawInner}</${node.tag}>`;
   }
   const entries = repeats[node.tag];
   if (entries) {
     const rendered = entries
-      .map((entry) => {
+      .map((entry, i) => {
+        const entryRaw = { ...raw, ...(repeatsRaw[node.tag]?.[i] ?? {}) };
         const inner: string[] = [];
         for (const c of node.children) {
-          const r = renderNode(c, idByName, entry, repeats, raw);
+          const r = renderNode(c, idByName, entry, repeats, entryRaw, repeatsRaw);
           if (r !== null) {
             inner.push(r);
           }
@@ -335,7 +352,7 @@ function renderNode(
   }
   const inner: string[] = [];
   for (const c of node.children) {
-    const r = renderNode(c, idByName, leafValues, repeats, raw);
+    const r = renderNode(c, idByName, leafValues, repeats, raw, repeatsRaw);
     if (r !== null) {
       inner.push(r);
     }
@@ -366,6 +383,9 @@ function pageHasDirectValue(
   if (node.kind === 'leaf') {
     if (node.idref) {
       return false;
+    }
+    if ((raw[node.tag] ?? '') !== '') {
+      return true;
     }
     const v = leafValues[node.tag];
     return v !== undefined && v !== '';
@@ -400,6 +420,7 @@ function renderForm(
   attrs: FormAttrs,
   repeats: XtxRepeatedValues,
   raw: XtxRawValues,
+  repeatsRaw: XtxRepeatedRawValues,
 ): RenderedForm | null {
   const formRoot = buildRefTreeNodes(schema);
   const formId = formRoot.tag;
@@ -415,7 +436,7 @@ function renderForm(
       }
       const inner: string[] = [];
       for (const c of pageNode.children) {
-        const r = renderNode(c, idByName, leafValues, repeats, raw);
+        const r = renderNode(c, idByName, leafValues, repeats, raw, repeatsRaw);
         if (r !== null) {
           inner.push(r);
         }
@@ -434,7 +455,7 @@ function renderForm(
     // 単頁様式：子要素をページラッパ無しでそのまま様式ルート直下に描画する。
     const inner: string[] = [];
     for (const c of formRoot.children) {
-      const r = renderNode(c, idByName, leafValues, repeats, raw);
+      const r = renderNode(c, idByName, leafValues, repeats, raw, repeatsRaw);
       if (r !== null) {
         inner.push(r);
       }
@@ -489,6 +510,7 @@ export function buildFormFragment(
   leafValues: XtxLeafValues = {},
   repeats: XtxRepeatedValues = {},
   raw: XtxRawValues = {},
+  repeatsRaw: XtxRepeatedRawValues = {},
 ): string {
   const procedureTag = options.procedureTag ?? DEFAULT_PROCEDURE_TAG;
   const procedureName = options.procedureName ?? DEFAULT_PROCEDURE_NAME;
@@ -500,7 +522,15 @@ export function buildFormFragment(
     options.filer ?? {},
     options.shinkokuKbn ?? '1',
   );
-  const r = renderForm(schema, idByName, leafValues, resolveFormAttrs(options), repeats, raw);
+  const r = renderForm(
+    schema,
+    idByName,
+    leafValues,
+    resolveFormAttrs(options),
+    repeats,
+    raw,
+    repeatsRaw,
+  );
   return r ? r.xml : '<!-- 参照側：出力対象データなし -->';
 }
 
@@ -521,8 +551,10 @@ export interface XtxFormInput {
   leafValues?: XtxLeafValues;
   /** 繰り返しブロック（maxOccurs>1）の値：ブランチ tag→エントリ配列 */
   repeats?: XtxRepeatedValues;
-  /** 区分（kubun）型ブランチの生 XML 上書き：ブランチ tag→内側の生 XML */
+  /** 区分（kubun）型ブランチ、または複合型の直接値 leaf の生 XML 上書き：tag→内側の生 XML */
   raw?: XtxRawValues;
+  /** 繰り返しブロックの各エントリごとの raw：ブランチ tag→エントリ配列（repeats の同じ添字に対応） */
+  repeatsRaw?: XtxRepeatedRawValues;
 }
 // 複数様式を 1 つの送信データ（DATA > 手続ID > CONTENTS）に併載する。
 // IT部は全様式の定義側値を統合して 1 回だけ出力（ITdefinition カタログは全所得税
@@ -590,6 +622,7 @@ export function buildXtxBundle(forms: XtxFormInput[], options: XtxDocumentOption
       attrs,
       f.repeats ?? {},
       f.raw ?? {},
+      f.repeatsRaw ?? {},
     );
     if (r) {
       rendered.push(r);

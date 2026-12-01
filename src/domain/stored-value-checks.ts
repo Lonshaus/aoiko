@@ -12,6 +12,13 @@ import {
   computeYearDepreciationAll,
   loadEffectiveBusinessDates,
 } from './depreciation';
+import {
+  ASSET_CLASS_MAX,
+  BUSINESS_OR_ASSET_TYPE_MAX,
+  CURRENT_METHOD_MAX,
+  MEMO_MAX,
+  NEW_METHOD_MAX,
+} from '../tax-schema/2026/xtx-filing-notices';
 import { m } from '../paraglide/messages';
 
 const AGE_RANGE = { min: 0, max: 120 };
@@ -70,6 +77,227 @@ const PAYEE_TABLES: [string, () => string][] = [
   ['loanInterestPaid', m.income_deductions_real_estate_loan_interest_paid_title],
   ['professionalFeesPaid', m.income_deductions_real_estate_professional_fees_title],
 ];
+// 利子・配当・総合譲渡・一時所得の欄。金額は personalDeductionsToCtx が読めなければ 0 にし、
+// 文字欄は .xtx の組み立てで文字列として扱うため、読めない値を欄の名前で返す
+function pushGeneralIncomeIssues(stored: Record<string, unknown>, bad: string[]): void {
+  const amountsOf = (
+    value: unknown,
+    fields: [string, () => string][],
+    title: () => string,
+  ): void => {
+    if (!isRecord(value)) {
+      bad.push(title());
+      return;
+    }
+    for (const [key, label] of fields) {
+      if (isStoredAmountInvalid(value[key])) {
+        bad.push(label());
+      }
+    }
+  };
+  if (stored.interestIncome) {
+    amountsOf(
+      stored.interestIncome,
+      [
+        ['amount', m.income_general_interest_amount],
+        ['withholdingTax', m.income_general_interest_withholding],
+      ],
+      m.income_general_interest_amount,
+    );
+  }
+  if (stored.dividendIncome) {
+    amountsOf(
+      stored.dividendIncome,
+      [
+        ['revenue', m.income_general_dividend_revenue],
+        ['debtInterest', m.income_general_dividend_debt_interest],
+        ['withholdingTax', m.income_general_dividend_withholding],
+      ],
+      m.income_general_dividend_revenue,
+    );
+  }
+  const items = stored.generalTransferIncome;
+  if (items !== undefined) {
+    if (!Array.isArray(items)) {
+      bad.push(m.income_general_transfer_title());
+    } else {
+      for (const item of items as unknown[]) {
+        amountsOf(
+          item,
+          [
+            ['revenue', m.income_general_transfer_revenue],
+            ['acquisitionCost', m.income_general_transfer_acquisition_cost],
+            ['expenses', m.income_general_transfer_expenses],
+          ],
+          m.income_general_transfer_title,
+        );
+        if (isRecord(item) && item.term !== 'short' && item.term !== 'long') {
+          bad.push(m.income_general_transfer_title());
+        }
+      }
+    }
+  }
+  if (stored.occasionalIncome) {
+    const occasional = stored.occasionalIncome;
+    amountsOf(
+      occasional,
+      [
+        ['revenue', m.income_general_occasional_revenue],
+        ['expenses', m.income_general_occasional_expenses],
+        ['withholdingTax', m.income_general_occasional_withholding],
+      ],
+      m.income_general_occasional_revenue,
+    );
+    if (isRecord(occasional)) {
+      for (const [key, label] of [
+        ['category', m.income_general_occasional_category],
+        ['payerName', m.income_general_occasional_payer_name],
+        ['payerAddress', m.income_general_occasional_payer_address],
+      ] as const) {
+        if (occasional[key] !== undefined && typeof occasional[key] !== 'string') {
+          bad.push(label());
+        }
+      }
+    }
+  }
+}
+// .xtx では届出の年分と廃業日を令和（gen:yy は 1〜99）で書くため、2019〜2117 年だけを書ける。
+// 採用した年は昭和（1926 年〜）まで書ける
+export const FILING_NOTICE_YEAR_MIN = 2019;
+export const FILING_NOTICE_YEAR_MAX = 2117;
+export const ADOPTED_YEAR_MIN = 1926;
+export const FILING_NOTICE_DATE_MIN = `${FILING_NOTICE_YEAR_MIN}-01-01`;
+export const FILING_NOTICE_DATE_MAX = `${FILING_NOTICE_YEAR_MAX}-12-31`;
+
+export function isFilingNoticeDate(v: unknown): boolean {
+  if (typeof v !== 'string') {
+    return false;
+  }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!match) {
+    return false;
+  }
+  const [y, mo, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  const exists =
+    date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
+  return exists && v >= FILING_NOTICE_DATE_MIN && v <= FILING_NOTICE_DATE_MAX;
+}
+
+export function isFilingNoticeYearInvalid(v: unknown): boolean {
+  return (
+    typeof v !== 'number' ||
+    !Number.isInteger(v) ||
+    v < FILING_NOTICE_YEAR_MIN ||
+    v > FILING_NOTICE_YEAR_MAX
+  );
+}
+
+export function isAdoptedYearInvalid(v: unknown): boolean {
+  return (
+    typeof v !== 'number' ||
+    !Number.isInteger(v) ||
+    v < ADOPTED_YEAR_MIN ||
+    v > FILING_NOTICE_YEAR_MAX
+  );
+}
+
+export function isFilingNoticeTextTooLong(v: unknown, max: number): boolean {
+  return typeof v !== 'string' || [...v].length > max;
+}
+
+export function isFilingNoticeTextMissing(v: unknown): boolean {
+  return typeof v !== 'string' || v.trim() === '';
+}
+
+export type FilingNoticeRequiredField = 'businessOrAssetType' | 'assetClass' | 'newMethod';
+
+// 資産の区分は有価証券・暗号資産の届出書に欄がないため、棚卸資産と減価償却資産でだけ必須にする
+export function missingFilingNoticeFields(app: {
+  assetType?: unknown;
+  businessOrAssetType?: unknown;
+  assetClass?: unknown;
+  newMethod?: unknown;
+}): FilingNoticeRequiredField[] {
+  const missing: FilingNoticeRequiredField[] = [];
+  if (isFilingNoticeTextMissing(app.businessOrAssetType)) {
+    missing.push('businessOrAssetType');
+  }
+  if (
+    (app.assetType === 'inventory' || app.assetType === 'depreciable') &&
+    isFilingNoticeTextMissing(app.assetClass)
+  ) {
+    missing.push('assetClass');
+  }
+  if (isFilingNoticeTextMissing(app.newMethod)) {
+    missing.push('newMethod');
+  }
+  return missing;
+}
+
+const METHOD_APPLICATION_KINDS: readonly unknown[] = ['notice', 'change'];
+const METHOD_APPLICATION_ASSET_TYPES: readonly unknown[] = [
+  'inventory',
+  'securities',
+  'crypto',
+  'depreciable',
+];
+
+function isMethodApplicationInvalid(v: unknown): boolean {
+  if (!isRecord(v)) {
+    return true;
+  }
+  const optionalText = (x: unknown, max: number) =>
+    x !== undefined && isFilingNoticeTextTooLong(x, max);
+  return (
+    !METHOD_APPLICATION_KINDS.includes(v.kind) ||
+    !METHOD_APPLICATION_ASSET_TYPES.includes(v.assetType) ||
+    isFilingNoticeTextTooLong(v.businessOrAssetType, BUSINESS_OR_ASSET_TYPE_MAX) ||
+    isFilingNoticeTextTooLong(v.assetClass, ASSET_CLASS_MAX) ||
+    isFilingNoticeTextTooLong(v.newMethod, NEW_METHOD_MAX) ||
+    missingFilingNoticeFields(v).length > 0 ||
+    optionalText(v.currentMethod, CURRENT_METHOD_MAX) ||
+    optionalText(v.memo, MEMO_MAX) ||
+    (v.currentAdoptedYear !== undefined && isAdoptedYearInvalid(v.currentAdoptedYear))
+  );
+}
+// 読めない欄の名前を返す。事業用と不動産用は同じ欄名になるため、呼び出し側で重複を除く
+function invalidFilingNoticePartLabels(part: unknown): string[] {
+  if (part === undefined) {
+    return [];
+  }
+  if (!isRecord(part)) {
+    return [m.income_filing_notices_title()];
+  }
+  const bad: string[] = [];
+  if (part.closureDate !== undefined && !isFilingNoticeDate(part.closureDate)) {
+    bad.push(m.income_filing_notices_closure_date());
+  }
+  const apps = part.methodApplications;
+  if (!Array.isArray(apps) || (apps as unknown[]).some(isMethodApplicationInvalid)) {
+    bad.push(m.income_filing_notices_methods_title());
+  }
+  return bad;
+}
+
+function invalidFilingNoticeLabels(notices: unknown): string[] {
+  if (notices === undefined) {
+    return [];
+  }
+  if (!isRecord(notices)) {
+    return [m.income_filing_notices_title()];
+  }
+  const bad: string[] = [];
+  if (
+    notices.blueReturnWithdrawalYear !== undefined &&
+    isFilingNoticeYearInvalid(notices.blueReturnWithdrawalYear)
+  ) {
+    bad.push(m.income_filing_notices_withdrawal_year());
+  }
+  bad.push(...invalidFilingNoticePartLabels(notices.business));
+  bad.push(...invalidFilingNoticePartLabels(notices.realEstate));
+  return bad;
+}
 // 復元された所得控除は主キーしか検査していない。.xtx の変換（personalDeductionsToCtx）が例外にする形と、
 // 0 や未記入に置き換えてしまう金額・年齢・月数を、読めない欄の名前の一覧として返す
 export function validatePersonalDeductions(stored: unknown): string[] {
@@ -151,6 +379,7 @@ export function validatePersonalDeductions(stored: unknown): string[] {
       }
     }
   }
+  pushGeneralIncomeIssues(stored, bad);
   const realEstate = stored.realEstateIncome;
   if (realEstate) {
     if (!isRecord(realEstate)) {
@@ -181,6 +410,7 @@ export function validatePersonalDeductions(stored: unknown): string[] {
       }
     }
   }
+  bad.push(...invalidFilingNoticeLabels(stored.filingNotices));
   return [...new Set(bad)];
 }
 // 消費税の判定・.xtx・弥生 CSV が settings.ts 経由で読む金額設定。欄の名前と、その欄が持つ保存値（行の欄は複数）を並べる

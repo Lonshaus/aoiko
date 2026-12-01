@@ -2,6 +2,7 @@ import { db } from './db';
 import { ACCOUNTS_2026 } from '../tax-schema/2026';
 import type { Account } from './types';
 import { isProcessingYear } from '../lib/initial-processing-year';
+import { uniqueIndexKeys } from './unique-index-keys';
 
 export function isIntegerYear(v: unknown): v is number {
   return typeof v === 'number' && Number.isInteger(v);
@@ -50,7 +51,7 @@ export async function loadAccountsForYear(year: number): Promise<Account[]> {
   if (own.length > 0) {
     return own;
   }
-  const years = (await db.accounts.orderBy('year').uniqueKeys()).filter(isIntegerYear);
+  const years = (await uniqueIndexKeys(db.accounts.orderBy('year'))).filter(isIntegerYear);
   const sourceYear = pickSourceYear(year, years);
   if (sourceYear === undefined) {
     return [];

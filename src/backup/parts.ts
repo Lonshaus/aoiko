@@ -74,6 +74,9 @@ export const FILER_SETTING_KEYS = [
   'userFilerName',
   'userFilerZip',
   'userFilerAddress',
+  'userFilerTaxPlaceKind',
+  'userFilerDomicileAddress',
+  'userFilerBusinessPlaceAddress',
   'userZeimushoCode',
   'userZeimushoName',
 ] as const satisfies readonly (keyof SettingsMap)[];
@@ -83,6 +86,7 @@ export const DEVICE_ONLY_SETTING_KEYS = [
   'backupFolderHandle',
   'nativeBackupFolder',
   'supporterBadgeAt',
+  'analysisNotifyEnabled',
   'lastBackupAt',
   'lastDownloadAt',
   'lastBlobSweepAt',

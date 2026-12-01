@@ -19,32 +19,64 @@
   import { getSetting } from '../lib/settings';
   import { describeStorageError } from '../lib/storage-error';
   import { buildPL } from '../domain/reports';
-  import { computeIncomeDeductions, computeIncomeTax } from '../tax-schema/2026/income-deductions';
+  import { loadEffectiveBusinessDates } from '../domain/depreciation';
+  import {
+    computeIncomeDeductions,
+    computeIncomeTax,
+    singleParentOrWidowIncomeLimit,
+    workingStudentIncomeLimit,
+  } from '../tax-schema/2026/income-deductions';
   import {
     PENSION_SALARY_CAP_FIRST_YEAR,
     totalWithholdingTax,
   } from '../tax-schema/2026/other-income';
   import {
     businessFamilyEmployeeDeductionResultForOutput,
-    combinedTotalIncomeAmount,
+    generalIncomeOf,
     publicPensionIncomeOf,
     realEstateFamilyEmployeeDeductionResult,
     totalIncomeAmount,
   } from '../tax-schema/2026/xtx-mapping-koa020';
+  import {
+    NO_FIXED_ASSET_TRANSFER,
+    aggregateIncomeAmount,
+    legalTotalIncomeAmount,
+    resolveFixedAssetTransfer,
+    totalIncomeAmountEtc,
+    type FixedAssetTransfer,
+  } from '../tax-schema/2026/general-income';
   import { familyEmployeeExclusion } from '../tax-schema/2026/family-employee-deduction';
   import type {
     FamilyEmployeeRelation,
     PersonalDeductionDependent,
     PersonalDeductionFamilyEmployee,
     PersonalDeductionInput,
+    GeneralTransferItem,
     RealEstateLoanInterestPaidDetail,
     RealEstateProfessionalFeeDetail,
     RealEstateRentPaidDetail,
     RelativeDisability,
+    StoredFilingNotices,
+    StoredMethodApplication,
   } from '../db/types';
   import type { AoiroDeductionKind } from '../tax-schema/2026/aoiro-deduction';
   import { personalDeductionsToCtx, type FilingType } from '../tax-schema/2026/xtx';
-  import { validatePersonalDeductions } from '../domain/stored-value-checks';
+  import {
+    ADOPTED_YEAR_MIN,
+    FILING_NOTICE_YEAR_MAX,
+    type FilingNoticeRequiredField,
+    isFilingNoticeDate,
+    isFilingNoticeTextTooLong,
+    missingFilingNoticeFields,
+    validatePersonalDeductions,
+  } from '../domain/stored-value-checks';
+  import {
+    ASSET_CLASS_MAX,
+    BUSINESS_OR_ASSET_TYPE_MAX,
+    CURRENT_METHOD_MAX,
+    MEMO_MAX,
+    NEW_METHOD_MAX,
+  } from '../tax-schema/2026/xtx-filing-notices';
   import { ledger } from '../stores/ledger.svelte';
   import { m } from '../paraglide/messages';
 
@@ -114,6 +146,27 @@
   let homeWorker = $state(false);
   let priorPriorBusinessRevenue = $state('0');
   let priorPriorRealEstateRevenue = $state('0');
+  let interestAmount = $state('0');
+  let interestWithholding = $state('0');
+  let dividendRevenue = $state('0');
+  let dividendDebtInterest = $state('0');
+  let dividendWithholding = $state('0');
+  let transferItems = $state<
+    Array<{
+      id: string;
+      term: GeneralTransferItem['term'];
+      revenue: string;
+      acquisitionCost: string;
+      expenses: string;
+      nonEssential: boolean;
+    }>
+  >([]);
+  let occasionalRevenue = $state('0');
+  let occasionalExpenses = $state('0');
+  let occasionalWithholding = $state('0');
+  let occasionalCategory = $state('');
+  let occasionalPayerName = $state('');
+  let occasionalPayerAddress = $state('');
 
   let realEstateBusinessScale = $state(false);
   let realEstateLandLoanInterest = $state('0');
@@ -147,6 +200,83 @@
     realEstateProfessionalFeesPaid = realEstateProfessionalFeesPaid.filter((r) => r.id !== id);
   }
 
+  type NoticeAppDraft = {
+    id: string;
+    kind: StoredMethodApplication['kind'];
+    assetType: StoredMethodApplication['assetType'];
+    businessOrAssetType: string;
+    assetClass: string;
+    newMethod: string;
+    currentMethod: string;
+    currentAdoptedYear: number | undefined;
+    memo: string;
+  };
+  type NoticePartDraft = { closureChecked: boolean; closureDate: string; apps: NoticeAppDraft[] };
+  type NoticePartKey = 'business' | 'realEstate';
+  const FILING_NOTICES_FIRST_YEAR = 2026;
+  const NOTICE_KINDS: StoredMethodApplication['kind'][] = ['notice', 'change'];
+  const NOTICE_ASSET_TYPES: StoredMethodApplication['assetType'][] = [
+    'inventory',
+    'securities',
+    'crypto',
+    'depreciable',
+  ];
+  const NOTICE_TEXT_FIELDS = [
+    ['businessOrAssetType', BUSINESS_OR_ASSET_TYPE_MAX],
+    ['assetClass', ASSET_CLASS_MAX],
+    ['newMethod', NEW_METHOD_MAX],
+    ['currentMethod', CURRENT_METHOD_MAX],
+    ['memo', MEMO_MAX],
+  ] as const;
+  const emptyNoticePart = (): NoticePartDraft => ({
+    closureChecked: false,
+    closureDate: '',
+    apps: [],
+  });
+  let withdrawalChecked = $state(false);
+  let withdrawalYear = $state<number | undefined>(undefined);
+  let businessNotices = $state<NoticePartDraft>(emptyNoticePart());
+  let realEstateNotices = $state<NoticePartDraft>(emptyNoticePart());
+  let businessCloseDateSetting = $state('');
+
+  function addNoticeApp(part: NoticePartDraft) {
+    part.apps = [
+      ...part.apps,
+      {
+        id: newId(),
+        kind: 'notice',
+        assetType: 'inventory',
+        businessOrAssetType: '',
+        assetClass: '',
+        newMethod: '',
+        currentMethod: '',
+        currentAdoptedYear: undefined,
+        memo: '',
+      },
+    ];
+  }
+  function removeNoticeApp(part: NoticePartDraft, id: string) {
+    part.apps = part.apps.filter((a) => a.id !== id);
+  }
+  // 廃業日の既定値は設定の廃業日。本年分でないときは入れない
+  function toggleClosure(part: NoticePartDraft, key: NoticePartKey, checked: boolean) {
+    part.closureChecked = checked;
+    if (
+      checked &&
+      key === 'business' &&
+      part.closureDate === '' &&
+      businessCloseDateSetting.startsWith(`${year}-`)
+    ) {
+      part.closureDate = businessCloseDateSetting;
+    }
+  }
+  function toggleWithdrawal(checked: boolean) {
+    withdrawalChecked = checked;
+    if (checked && withdrawalYear === undefined) {
+      withdrawalYear = withdrawalRange.min;
+    }
+  }
+
   let saved = $state(false);
   // 保存済みの値のうち読めない欄。.xtx は同じ判定で止まるため、ここでも名前を示す
   let storedIssues = $state<string[]>([]);
@@ -168,6 +298,7 @@
   let filingTypeCache = $state<FilingType>('blue');
   let aoiroDeductionKindCache = $state<AoiroDeductionKind>('electronic');
   let cashBasisCache = $state(false);
+  let fixedAssetTransferCache = $state.raw<FixedAssetTransfer>(NO_FIXED_ASSET_TRANSFER);
 
   function resetForm() {
     socialInsurancePaid = '0';
@@ -215,11 +346,50 @@
     homeWorker = false;
     priorPriorBusinessRevenue = '0';
     priorPriorRealEstateRevenue = '0';
+    interestAmount = '0';
+    interestWithholding = '0';
+    dividendRevenue = '0';
+    dividendDebtInterest = '0';
+    dividendWithholding = '0';
+    transferItems = [];
+    occasionalRevenue = '0';
+    occasionalExpenses = '0';
+    occasionalWithholding = '0';
+    occasionalCategory = '';
+    occasionalPayerName = '';
+    occasionalPayerAddress = '';
     realEstateBusinessScale = false;
     realEstateLandLoanInterest = '0';
     realEstateRentPaid = [];
     realEstateLoanInterestPaid = [];
     realEstateProfessionalFeesPaid = [];
+    withdrawalChecked = false;
+    withdrawalYear = undefined;
+    businessNotices = emptyNoticePart();
+    realEstateNotices = emptyNoticePart();
+  }
+
+  function noticePartFromStored(part: StoredFilingNotices | undefined): NoticePartDraft {
+    if (!part) {
+      return emptyNoticePart();
+    }
+    const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+    return {
+      closureChecked: part.closureDate !== undefined,
+      closureDate: text(part.closureDate),
+      apps: part.methodApplications.map((a) => ({
+        id: newId(),
+        kind: NOTICE_KINDS.includes(a.kind) ? a.kind : 'notice',
+        assetType: NOTICE_ASSET_TYPES.includes(a.assetType) ? a.assetType : 'inventory',
+        businessOrAssetType: text(a.businessOrAssetType),
+        assetClass: text(a.assetClass),
+        newMethod: text(a.newMethod),
+        currentMethod: text(a.currentMethod),
+        currentAdoptedYear:
+          typeof a.currentAdoptedYear === 'number' ? a.currentAdoptedYear : undefined,
+        memo: text(a.memo),
+      })),
+    };
   }
 
   function isLoadableShape(stored: PersonalDeductionInput): boolean {
@@ -227,16 +397,24 @@
     const isObj = (x: unknown) => typeof x === 'object' && x !== null && !Array.isArray(x);
     const isObjArray = (x: unknown) => Array.isArray(x) && x.every(isObj);
     const re = v.realEstateIncome as Record<string, unknown> | null | undefined;
+    const fn = v.filingNotices as Record<string, unknown> | null | undefined;
+    const isNoticePart = (x: unknown) =>
+      x == null || (isObj(x) && isObjArray((x as Record<string, unknown>).methodApplications));
     return (
       isObj(v.lifeInsurance) &&
       isObjArray(v.dependents) &&
       (v.familyEmployees == null || isObjArray(v.familyEmployees)) &&
       (!v.spouse || isObj(v.spouse)) &&
+      (v.generalTransferIncome == null || isObjArray(v.generalTransferIncome)) &&
+      ['interestIncome', 'dividendIncome', 'occasionalIncome'].every(
+        (k) => v[k] == null || isObj(v[k]),
+      ) &&
       (!re ||
         (isObj(re) &&
           ['rentPaid', 'loanInterestPaid', 'professionalFeesPaid'].every(
             (k) => !re[k] || isObjArray(re[k]),
-          )))
+          ))) &&
+      (fn == null || (isObj(fn) && isNoticePart(fn.business) && isNoticePart(fn.realEstate)))
     );
   }
 
@@ -300,6 +478,25 @@
     homeWorker = stored.homeWorker ?? false;
     priorPriorBusinessRevenue = stored.priorPriorBusinessRevenue ?? '0';
     priorPriorRealEstateRevenue = stored.priorPriorRealEstateRevenue ?? '0';
+    interestAmount = stored.interestIncome?.amount ?? '0';
+    interestWithholding = stored.interestIncome?.withholdingTax ?? '0';
+    dividendRevenue = stored.dividendIncome?.revenue ?? '0';
+    dividendDebtInterest = stored.dividendIncome?.debtInterest ?? '0';
+    dividendWithholding = stored.dividendIncome?.withholdingTax ?? '0';
+    transferItems = (stored.generalTransferIncome ?? []).map((i) => ({
+      id: newId(),
+      term: i.term,
+      revenue: i.revenue,
+      acquisitionCost: i.acquisitionCost ?? '0',
+      expenses: i.expenses ?? '0',
+      nonEssential: i.nonEssential ?? false,
+    }));
+    occasionalRevenue = stored.occasionalIncome?.revenue ?? '0';
+    occasionalExpenses = stored.occasionalIncome?.expenses ?? '0';
+    occasionalWithholding = stored.occasionalIncome?.withholdingTax ?? '0';
+    occasionalCategory = stored.occasionalIncome?.category ?? '';
+    occasionalPayerName = stored.occasionalIncome?.payerName ?? '';
+    occasionalPayerAddress = stored.occasionalIncome?.payerAddress ?? '';
     realEstateBusinessScale = stored.realEstateIncome?.businessScale ?? false;
     realEstateLandLoanInterest = stored.realEstateIncome?.landLoanInterestAmount ?? '0';
     realEstateRentPaid = (stored.realEstateIncome?.rentPaid || []).map((r) => ({
@@ -316,6 +513,14 @@
         id: newId(),
       }),
     );
+    const notices = stored.filingNotices;
+    withdrawalChecked = notices?.blueReturnWithdrawalYear !== undefined;
+    withdrawalYear =
+      typeof notices?.blueReturnWithdrawalYear === 'number'
+        ? notices.blueReturnWithdrawalYear
+        : undefined;
+    businessNotices = noticePartFromStored(notices?.business);
+    realEstateNotices = noticePartFromStored(notices?.realEstate);
   }
 
   $effect(() => {
@@ -355,16 +560,24 @@
     const aoiroDeductionKind = ((await getSetting('aoiroDeductionKind')) ??
       'electronic') as AoiroDeductionKind;
     const cashBasisElection = (await getSetting('cashBasisElection')) ?? false;
+    const closeDate = (await getSetting('businessCloseDate')) ?? '';
     const realEstatePl = ledger.realEstateIncomeEnabled
       ? await buildPL(yr, undefined, 'realEstate')
       : undefined;
+    const fixedAssetTransfer = await resolveFixedAssetTransfer(
+      await db.fixedAssets.toArray(),
+      yr,
+      loadEffectiveBusinessDates,
+    );
     if (gen !== loadToken) {
       return;
     }
     plCache = pl;
+    fixedAssetTransferCache = fixedAssetTransfer;
     filingTypeCache = filingType;
     aoiroDeductionKindCache = aoiroDeductionKind;
     cashBasisCache = cashBasisElection;
+    businessCloseDateSetting = closeDate;
     realEstatePlCache = realEstatePl;
     loadedYear = yr;
     // untrack しないと全入力欄がこの effect の依存になり、打鍵ごとに再ロードされる。
@@ -389,6 +602,24 @@
     dependents = dependents.filter((d) => d.id !== id);
   }
 
+  function addTransferItem() {
+    transferItems = [
+      ...transferItems,
+      {
+        id: newId(),
+        term: 'short',
+        revenue: '0',
+        acquisitionCost: '0',
+        expenses: '0',
+        nonEssential: false,
+      },
+    ];
+  }
+
+  function removeTransferItem(id: string) {
+    transferItems = transferItems.filter((i) => i.id !== id);
+  }
+
   function addFamilyEmployee() {
     familyEmployees = [
       ...familyEmployees,
@@ -406,9 +637,49 @@
   function removeFamilyEmployee(id: string) {
     familyEmployees = familyEmployees.filter((f) => f.id !== id);
   }
+  function noticePartToStored(part: NoticePartDraft): StoredFilingNotices | undefined {
+    const closure = part.closureChecked && part.closureDate !== '';
+    if (!closure && part.apps.length === 0) {
+      return undefined;
+    }
+    return {
+      ...(closure ? { closureDate: part.closureDate } : {}),
+      methodApplications: part.apps.map((a): StoredMethodApplication => ({
+        kind: a.kind,
+        assetType: a.assetType,
+        businessOrAssetType: a.businessOrAssetType,
+        assetClass: a.assetClass,
+        newMethod: a.newMethod,
+        ...(a.currentMethod !== '' ? { currentMethod: a.currentMethod } : {}),
+        ...(a.currentAdoptedYear !== undefined ? { currentAdoptedYear: a.currentAdoptedYear } : {}),
+        ...(a.memo !== '' ? { memo: a.memo } : {}),
+      })),
+    };
+  }
+  const noticesVisible = $derived(year >= FILING_NOTICES_FIRST_YEAR);
+  const filingNoticesDraft = $derived.by((): PersonalDeductionInput['filingNotices'] => {
+    if (!noticesVisible) {
+      return undefined;
+    }
+    const withdrawal = withdrawalChecked ? withdrawalYear : undefined;
+    const business = noticePartToStored(businessNotices);
+    const realEstate = ledger.realEstateIncomeEnabled
+      ? noticePartToStored(realEstateNotices)
+      : undefined;
+    if (withdrawal === undefined && !business && !realEstate) {
+      return undefined;
+    }
+    return {
+      ...(withdrawal !== undefined ? { blueReturnWithdrawalYear: withdrawal } : {}),
+      ...(business ? { business } : {}),
+      ...(realEstate ? { realEstate } : {}),
+    };
+  });
   // 保存用（文字列）と試算用（Decimal）の二重管理を避けるため、まずこの文字列形状を
   // 1箇所で組み立て、personalDeductionsToCtx() で試算用 Decimal 形状に変換する
   // （xtx.ts 側と同じ変換ロジックを共有し、保存内容と試算・.xtx 出力の食い違いを防ぐ）。
+  // 何も入力していない欄は保存しない（保存済みの記録と .xtx は新しい欄を使わない利用者では変わらない）
+  const isBlank = (...values: string[]) => values.every((v) => v === '0' || v === '');
   const recordDraft = $derived<Omit<PersonalDeductionInput, 'year' | 'updatedAt'>>({
     socialInsurancePaid,
     smallBusinessMutualAidPaid,
@@ -493,6 +764,45 @@
     homeWorker,
     priorPriorBusinessRevenue,
     priorPriorRealEstateRevenue,
+    ...(isBlank(interestAmount, interestWithholding)
+      ? {}
+      : { interestIncome: { amount: interestAmount, withholdingTax: interestWithholding } }),
+    ...(isBlank(dividendRevenue, dividendDebtInterest, dividendWithholding)
+      ? {}
+      : {
+          dividendIncome: {
+            revenue: dividendRevenue,
+            debtInterest: dividendDebtInterest,
+            withholdingTax: dividendWithholding,
+          },
+        }),
+    ...(transferItems.length > 0
+      ? {
+          generalTransferIncome: transferItems.map((i): GeneralTransferItem => ({
+            term: i.term,
+            revenue: i.revenue,
+            acquisitionCost: i.acquisitionCost,
+            expenses: i.expenses,
+            nonEssential: i.nonEssential,
+          })),
+        }
+      : {}),
+    ...(isBlank(occasionalRevenue, occasionalExpenses, occasionalWithholding) &&
+    occasionalCategory === '' &&
+    occasionalPayerName === '' &&
+    occasionalPayerAddress === ''
+      ? {}
+      : {
+          occasionalIncome: {
+            revenue: occasionalRevenue,
+            expenses: occasionalExpenses,
+            withholdingTax: occasionalWithholding,
+            category: occasionalCategory,
+            payerName: occasionalPayerName,
+            payerAddress: occasionalPayerAddress,
+          },
+        }),
+    ...(filingNoticesDraft ? { filingNotices: filingNoticesDraft } : {}),
     ...(ledger.realEstateIncomeEnabled
       ? {
           realEstateIncome: {
@@ -507,6 +817,41 @@
   });
 
   const draftSignature = $derived(JSON.stringify(recordDraft));
+  // 取りやめの年分は申告方式で決まる。白色は本年分、青色は本年分の翌年以後
+  const withdrawalRange = $derived(
+    filingTypeCache === 'white'
+      ? { min: year, max: year }
+      : { min: year + 1, max: FILING_NOTICE_YEAR_MAX },
+  );
+  const withdrawalYearInvalid = $derived(
+    withdrawalChecked &&
+      (typeof withdrawalYear !== 'number' ||
+        !Number.isInteger(withdrawalYear) ||
+        withdrawalYear < withdrawalRange.min ||
+        withdrawalYear > withdrawalRange.max),
+  );
+  const closureDateInvalid = (part: NoticePartDraft): boolean =>
+    part.closureChecked &&
+    !(isFilingNoticeDate(part.closureDate) && part.closureDate.startsWith(`${year}-`));
+  const adoptedYearInvalid = (v: number | undefined): boolean =>
+    v !== undefined && (!Number.isInteger(v) || v < ADOPTED_YEAR_MIN || v > year);
+  const noticePartErrorCount = (part: NoticePartDraft): number =>
+    Number(closureDateInvalid(part)) +
+    part.apps.reduce(
+      (n, a) =>
+        n +
+        NOTICE_TEXT_FIELDS.filter(([k, max]) => isFilingNoticeTextTooLong(a[k], max)).length +
+        missingFilingNoticeFields(a).length +
+        Number(adoptedYearInvalid(a.currentAdoptedYear)),
+      0,
+    );
+  const filingNoticeErrorCount = $derived(
+    noticesVisible
+      ? Number(withdrawalYearInvalid) +
+          noticePartErrorCount(businessNotices) +
+          (ledger.realEstateIncomeEnabled ? noticePartErrorCount(realEstateNotices) : 0)
+      : 0,
+  );
   const AGE_RANGE = { min: 0, max: 120 };
   const MONTHS_RANGE = { min: 0, max: 12 };
   // 復元された記録では年齢が文字列のこともあるため、数値以外は誤りとして数える
@@ -543,6 +888,15 @@
       d.otherWithholdingTax,
       d.priorPriorBusinessRevenue,
       d.priorPriorRealEstateRevenue,
+      d.interestIncome?.amount,
+      d.interestIncome?.withholdingTax,
+      d.dividendIncome?.revenue,
+      d.dividendIncome?.debtInterest,
+      d.dividendIncome?.withholdingTax,
+      ...(d.generalTransferIncome ?? []).flatMap((i) => [i.revenue, i.acquisitionCost, i.expenses]),
+      d.occasionalIncome?.revenue,
+      d.occasionalIncome?.expenses,
+      d.occasionalIncome?.withholdingTax,
       d.realEstateIncome?.landLoanInterestAmount,
       ...(d.realEstateIncome?.rentPaid ?? []).flatMap((r) => [r.amount, r.deductibleAmount]),
       ...(d.realEstateIncome?.loanInterestPaid ?? []).flatMap((r) => [
@@ -565,7 +919,7 @@
       count +=
         Number(intInvalid(f.age, AGE_RANGE)) + Number(intInvalid(f.monthsWorked, MONTHS_RANGE));
     }
-    return count;
+    return count + filingNoticeErrorCount;
   });
   // 保存済みの内容と一致しなくなったら未保存。約40項目あり、失うと打ち直しになる。
   const isDirty = $derived(savedSnapshot !== null && draftSignature !== savedSnapshot);
@@ -576,65 +930,55 @@
     return () => clearUnsavedGuard(unsavedToken);
   });
   const ctx = $derived(personalDeductionsToCtx(recordDraft));
-  // 事業所得（青色控除は不動産所得との共有枠配分後）。ledger 由来の pl はキャッシュから、
-  // businessScale・土地利子額は現在編集中の ctx から読むため、両方の変更に反応する。
-  const businessTotalIncome = $derived(
+  // 所得の計算に使う入力。ledger 由来の pl・当年の固定資産はキャッシュから、
+  // businessScale・土地利子額・他の所得は現在編集中の ctx から読むため、両方の変更に反応する。
+  const incomeCtx = $derived(
     plCache
-      ? totalIncomeAmount({
+      ? {
           year,
           pl: plCache,
           filingType: filingTypeCache,
           aoiroDeductionKind: aoiroDeductionKindCache,
           cashBasis: cashBasisCache,
+          fixedAssetTransfer: fixedAssetTransferCache,
           ...(realEstatePlCache ? { realEstatePl: realEstatePlCache } : {}),
           personalDeductions: ctx,
-        })
-      : D(0),
-  );
-  // 不動産所得のPL（青色控除前）。試算欄の内訳表示にのみ使う。
-  const realEstateTotalIncome = $derived(realEstatePlCache ? D(realEstatePlCache.netIncome) : D(0));
-  // 事業所得＋不動産所得（損益通算可能分）＋給与所得＋雑所得（B7）。
-  const combinedTotalIncome = $derived(
-    plCache
-      ? combinedTotalIncomeAmount({
-          year,
-          pl: plCache,
-          filingType: filingTypeCache,
-          aoiroDeductionKind: aoiroDeductionKindCache,
-          cashBasis: cashBasisCache,
-          ...(realEstatePlCache ? { realEstatePl: realEstatePlCache } : {}),
-          personalDeductions: ctx,
-        })
-      : D(0),
-  );
-  // 計算方式の公的年金等に係る雑所得（令和9年分以降は所法35条5項の調整後）。
-  const publicPension = $derived(
-    plCache
-      ? publicPensionIncomeOf({
-          year,
-          pl: plCache,
-          filingType: filingTypeCache,
-          aoiroDeductionKind: aoiroDeductionKindCache,
-          cashBasis: cashBasisCache,
-          ...(realEstatePlCache ? { realEstatePl: realEstatePlCache } : {}),
-          personalDeductions: ctx,
-        })
+        }
       : null,
   );
+  // 事業所得（青色控除は不動産所得との共有枠配分後）。
+  const businessTotalIncome = $derived(incomeCtx ? totalIncomeAmount(incomeCtx) : D(0));
+  // 不動産所得のPL（青色控除前）。試算欄の内訳表示にのみ使う。
+  const realEstateTotalIncome = $derived(realEstatePlCache ? D(realEstatePlCache.netIncome) : D(0));
+  // 総合課税の譲渡・一時所得を含む損益通算の結果。固定資産の売却を計算できないとき、
+  // 生活に通常必要でない資産の損失が配分できないときは、部分的な金額を出さない。
+  const generalIncome = $derived(incomeCtx ? generalIncomeOf(incomeCtx) : null);
+  const incomeUnavailable = $derived(
+    !fixedAssetTransferCache.ok || (generalIncome?.unconfirmed ?? false),
+  );
+  const legalTotalIncome = $derived(
+    generalIncome && !incomeUnavailable ? legalTotalIncomeAmount(generalIncome) : D(0),
+  );
+  const totalIncomeEtc = $derived(
+    generalIncome && !incomeUnavailable ? totalIncomeAmountEtc(generalIncome) : D(0),
+  );
+  const aggregateIncome = $derived(
+    generalIncome && !incomeUnavailable ? aggregateIncomeAmount(generalIncome) : D(0),
+  );
+  // 総合譲渡・一時所得として総所得金額に算入する額（1/2 の後）。
+  const transferAndOccasionalIncluded = $derived(
+    generalIncome ? generalIncome.aggregate.minus(generalIncome.nettedOrdinary) : D(0),
+  );
+  const separateTransferNames = $derived(
+    fixedAssetTransferCache.ok ? fixedAssetTransferCache.totals.separateNames : [],
+  );
+  // 計算方式の公的年金等に係る雑所得（令和9年分以降は所法35条5項の調整後）。
+  const publicPension = $derived(incomeCtx ? publicPensionIncomeOf(incomeCtx) : null);
   // 事業専従者控除（白色申告のみ、続柄で決まる定額）。事業所得側・不動産所得側の合計を表示する。
   const familyEmployeeDeductionTotal = $derived.by(() => {
-    if (!plCache) {
+    if (!incomeCtx) {
       return D(0);
     }
-    const incomeCtx = {
-      year,
-      pl: plCache,
-      filingType: filingTypeCache,
-      aoiroDeductionKind: aoiroDeductionKindCache,
-      cashBasis: cashBasisCache,
-      ...(realEstatePlCache ? { realEstatePl: realEstatePlCache } : {}),
-      personalDeductions: ctx,
-    };
     return businessFamilyEmployeeDeductionResultForOutput(incomeCtx).total.plus(
       realEstateFamilyEmployeeDeductionResult(incomeCtx).total,
     );
@@ -652,10 +996,10 @@
     hasSpouse && familyEmployeeExclusionResult.spouseExcluded,
   );
   const result = $derived(
-    computeIncomeDeductions(year, { ...ctx, totalIncome: combinedTotalIncome }),
+    computeIncomeDeductions(year, { ...ctx, legalTotalIncome, totalIncomeEtc }),
   );
   const taxableIncome = $derived.by(() => {
-    const v = combinedTotalIncome.minus(result.total);
+    const v = aggregateIncome.minus(result.total);
     return v.greaterThan(0) ? v : D(0);
   });
   const withholding = $derived(totalWithholdingTax(ctx));
@@ -682,8 +1026,9 @@
 
 {#snippet intError(value: number | undefined, min: number, max: number)}
   {#if intInvalid(value, { min, max })}
-    <span class="block mt-1 text-xs text-destructive">{m.common_integer_invalid({ min, max })}</span
-    >
+    <span class="block mt-1 text-xs text-destructive">
+      {m.common_integer_invalid({ min, max })}
+    </span>
   {/if}
 {/snippet}
 
@@ -697,9 +1042,195 @@
   <option value="none">{m.income_deductions_relative_disability_none()}</option>
   <option value="disabled">{m.income_deductions_relative_disability_disabled()}</option>
   <option value="special">{m.income_deductions_relative_disability_special()}</option>
-  <option value="specialCohabiting"
-    >{m.income_deductions_relative_disability_special_cohabiting()}</option
-  >
+  <option value="specialCohabiting">
+    {m.income_deductions_relative_disability_special_cohabiting()}
+  </option>
+{/snippet}
+
+{#snippet noticeTextError(
+  value: string,
+  max: number,
+  app: NoticeAppDraft,
+  field: FilingNoticeRequiredField | undefined,
+)}
+  {#if isFilingNoticeTextTooLong(value, max)}
+    <span class="block mt-1 text-xs text-destructive">
+      {m.income_filing_notices_text_too_long({ max })}
+    </span>
+  {:else if field !== undefined && missingFilingNoticeFields(app).includes(field)}
+    <span class="block mt-1 text-xs text-destructive">{m.income_filing_notices_required()}</span>
+  {/if}
+{/snippet}
+
+{#snippet noticePartFields(part: NoticePartDraft, key: NoticePartKey)}
+  <label class="flex items-center gap-2 py-2">
+    <input
+      type="checkbox"
+      name="filingNotice-{key}-closureChecked"
+      checked={part.closureChecked}
+      onchange={(e) => toggleClosure(part, key, e.currentTarget.checked)}
+    />
+    <span class="text-sm">{m.income_filing_notices_closure_checkbox()}</span>
+  </label>
+  {#if part.closureChecked}
+    <label class="block pl-6 sm:max-w-xs">
+      <span class="text-xs text-muted-foreground">{m.income_filing_notices_closure_date()}</span>
+      <input
+        type="date"
+        name="filingNotice-{key}-closureDate"
+        autocomplete="off"
+        bind:value={part.closureDate}
+        class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+      />
+      {#if closureDateInvalid(part)}
+        <span class="block mt-1 text-xs text-destructive">
+          {m.income_filing_notices_closure_date_invalid({ year })}
+        </span>
+      {:else if key === 'business' && businessCloseDateSetting !== '' && part.closureDate !== businessCloseDateSetting}
+        <span class="block mt-1 text-xs text-amber-600">
+          {m.income_filing_notices_closure_differs({ date: businessCloseDateSetting })}
+        </span>
+      {/if}
+    </label>
+  {/if}
+  <div class="flex items-center justify-between pt-2 border-t">
+    <h5 class="text-sm font-semibold">{m.income_filing_notices_methods_title()}</h5>
+    <button
+      type="button"
+      onclick={() => addNoticeApp(part)}
+      class="px-3 py-1 text-sm bg-secondary text-secondary-foreground rounded hover:opacity-90"
+    >
+      {m.income_deductions_dependent_add()}
+    </button>
+  </div>
+  {#each part.apps as app, i (app.id)}
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-2 items-end border-t pt-2">
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_filing_notices_app_kind()}</span>
+        <select
+          bind:value={app.kind}
+          name="filingNotice-{key}-app-{i}-kind"
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        >
+          <option value="notice">{m.income_filing_notices_app_kind_notice()}</option>
+          <option value="change">{m.income_filing_notices_app_kind_change()}</option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_filing_notices_app_asset_type()}
+        </span>
+        <select
+          bind:value={app.assetType}
+          name="filingNotice-{key}-app-{i}-assetType"
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        >
+          <option value="inventory">{m.income_filing_notices_app_asset_type_inventory()}</option>
+          <option value="securities">{m.income_filing_notices_app_asset_type_securities()}</option>
+          <option value="crypto">{m.income_filing_notices_app_asset_type_crypto()}</option>
+          <option value="depreciable">
+            {m.income_filing_notices_app_asset_type_depreciable()}
+          </option>
+        </select>
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_filing_notices_app_business_or_asset_type()}
+        </span>
+        <input
+          type="text"
+          name="filingNotice-{key}-app-{i}-businessOrAssetType"
+          autocomplete="off"
+          bind:value={app.businessOrAssetType}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+        {@render noticeTextError(
+          app.businessOrAssetType,
+          BUSINESS_OR_ASSET_TYPE_MAX,
+          app,
+          'businessOrAssetType',
+        )}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_filing_notices_app_asset_class()}
+        </span>
+        <input
+          type="text"
+          name="filingNotice-{key}-app-{i}-assetClass"
+          autocomplete="off"
+          bind:value={app.assetClass}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+        {@render noticeTextError(app.assetClass, ASSET_CLASS_MAX, app, 'assetClass')}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_filing_notices_app_new_method()}
+        </span>
+        <input
+          type="text"
+          name="filingNotice-{key}-app-{i}-newMethod"
+          autocomplete="off"
+          bind:value={app.newMethod}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+        {@render noticeTextError(app.newMethod, NEW_METHOD_MAX, app, 'newMethod')}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_filing_notices_app_current_method()}
+        </span>
+        <input
+          type="text"
+          name="filingNotice-{key}-app-{i}-currentMethod"
+          autocomplete="off"
+          bind:value={app.currentMethod}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+        {@render noticeTextError(app.currentMethod, CURRENT_METHOD_MAX, app, undefined)}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_filing_notices_app_current_adopted_year()}
+        </span>
+        <input
+          type="number"
+          name="filingNotice-{key}-app-{i}-currentAdoptedYear"
+          autocomplete="off"
+          value={app.currentAdoptedYear}
+          oninput={assignInputNumberOrEmpty((v) => (app.currentAdoptedYear = v))}
+          min={ADOPTED_YEAR_MIN}
+          max={year}
+          step="1"
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+        {#if adoptedYearInvalid(app.currentAdoptedYear)}
+          <span class="block mt-1 text-xs text-destructive">
+            {m.common_integer_invalid({ min: ADOPTED_YEAR_MIN, max: year })}
+          </span>
+        {/if}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_filing_notices_app_memo()}</span>
+        <input
+          type="text"
+          name="filingNotice-{key}-app-{i}-memo"
+          autocomplete="off"
+          bind:value={app.memo}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+        {@render noticeTextError(app.memo, MEMO_MAX, app, undefined)}
+      </label>
+      <button
+        type="button"
+        onclick={() => removeNoticeApp(part, app.id)}
+        class="px-3 py-2 text-sm text-destructive hover:opacity-80"
+      >
+        {m.income_deductions_dependent_remove()}
+      </button>
+    </div>
+  {/each}
 {/snippet}
 
 <div class="space-y-8">
@@ -734,9 +1265,9 @@
         class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
       />
       {#if yearInvalid}
-        <span class="block mt-1 text-xs text-destructive"
-          >{m.common_integer_invalid({ min: PROCESSING_YEAR_MIN, max: PROCESSING_YEAR_MAX })}</span
-        >
+        <span class="block mt-1 text-xs text-destructive">
+          {m.common_integer_invalid({ min: PROCESSING_YEAR_MIN, max: PROCESSING_YEAR_MAX })}
+        </span>
       {/if}
     </label>
     {#if loadError}
@@ -745,20 +1276,24 @@
       </p>
     {/if}
     <p class="text-sm">
-      {m.income_deductions_total_income_label()}：<span class="font-mono"
-        >{formatJPY(businessTotalIncome)}</span
-      >
+      {m.income_deductions_total_income_label()}：<span class="font-mono">
+        {formatJPY(businessTotalIncome)}
+      </span>
     </p>
     <p class="text-sm">
-      {m.income_deductions_combined_total_income_label()}：<span class="font-mono"
-        >{formatJPY(combinedTotalIncome)}</span
+      {m.income_deductions_combined_total_income_label()}：<span
+        class="font-mono"
+        data-testid="legal-total-income"
       >
+        {incomeUnavailable ? m.common_dash() : formatJPY(legalTotalIncome)}
+      </span>
     </p>
+    <p class="text-xs text-muted-foreground">{m.income_deductions_combined_total_income_note()}</p>
     {#if filingTypeCache === 'white' && familyEmployeeDeductionTotal.greaterThan(0)}
       <p class="text-sm">
-        {m.income_deductions_result_family_employee()}：<span class="font-mono"
-          >{formatJPY(familyEmployeeDeductionTotal)}</span
-        >
+        {m.income_deductions_result_family_employee()}：<span class="font-mono">
+          {formatJPY(familyEmployeeDeductionTotal)}
+        </span>
       </p>
     {/if}
   </section>
@@ -773,9 +1308,9 @@
     {#if hasSalaryIncome}
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pl-6">
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_salary_paid_amount()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_salary_paid_amount()}
+          </span>
           <input
             type="text"
             name="salaryPaidAmount"
@@ -787,9 +1322,9 @@
           {@render amountError(salaryPaidAmount)}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_salary_withholding_tax()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_salary_withholding_tax()}
+          </span>
           <input
             type="text"
             name="salaryWithholdingTax"
@@ -832,9 +1367,9 @@
         </div>
         {#if publicPensionMode === 'income'}
           <label class="block sm:max-w-sm">
-            <span class="text-xs text-muted-foreground"
-              >{m.income_deductions_public_pension_amount()}</span
-            >
+            <span class="text-xs text-muted-foreground">
+              {m.income_deductions_public_pension_amount()}
+            </span>
             <input
               type="text"
               name="publicPensionAmount"
@@ -844,9 +1379,9 @@
               class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
             />
             {@render amountError(publicPensionAmount)}
-            <span class="block mt-1 text-xs text-muted-foreground"
-              >{m.income_deductions_public_pension_hint()}</span
-            >
+            <span class="block mt-1 text-xs text-muted-foreground">
+              {m.income_deductions_public_pension_hint()}
+            </span>
           </label>
           {#if year >= PENSION_SALARY_CAP_FIRST_YEAR && hasSalaryIncome}
             <p class="text-xs text-muted-foreground" data-testid="public-pension-salary-cap-hint">
@@ -855,9 +1390,9 @@
           {/if}
         {:else}
           <label class="block sm:max-w-sm">
-            <span class="text-xs text-muted-foreground"
-              >{m.income_deductions_public_pension_revenue()}</span
-            >
+            <span class="text-xs text-muted-foreground">
+              {m.income_deductions_public_pension_revenue()}
+            </span>
             <input
               type="text"
               name="publicPensionRevenue"
@@ -870,16 +1405,18 @@
           </label>
           <label class="flex items-center gap-2 py-2">
             <input type="checkbox" name="publicPensionAge65" bind:checked={publicPensionAge65} />
-            <span class="text-sm"
-              >{m.income_deductions_public_pension_age65({ birthYear: year - 64 })}</span
-            >
+            <span class="text-sm">
+              {m.income_deductions_public_pension_age65({ birthYear: year - 64 })}
+            </span>
           </label>
           {#if publicPension}
             <p class="text-sm">
               {m.income_deductions_public_pension_computed()}：<span
                 class="font-mono"
-                data-testid="public-pension-computed">{formatJPY(publicPension.amount)}</span
+                data-testid="public-pension-computed"
               >
+                {formatJPY(publicPension.amount)}
+              </span>
             </p>
           {/if}
         {/if}
@@ -897,9 +1434,9 @@
         {@render amountError(otherMiscIncomeAmount)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_other_misc_expenses()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_other_misc_expenses()}
+        </span>
         <input
           type="text"
           name="otherMiscKeihi"
@@ -911,9 +1448,9 @@
         {@render amountError(otherMiscExpenses)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_other_withholding_tax()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_other_withholding_tax()}
+        </span>
         <input
           type="text"
           name="otherWithholdingTaxPaid"
@@ -925,6 +1462,275 @@
         {@render amountError(otherWithholdingTaxPaid)}
       </label>
     </div>
+    <h4 class="text-sm font-semibold pt-2 border-t">{m.income_general_title()}</h4>
+    <p class="text-xs text-muted-foreground">{m.income_general_intro()}</p>
+    {#if !fixedAssetTransferCache.ok}
+      <p
+        class="text-sm text-destructive border border-destructive bg-destructive/10 rounded px-3 py-2"
+        role="alert"
+      >
+        {m.income_general_asset_transfer_unavailable({
+          names: fixedAssetTransferCache.names.join('、'),
+        })}
+      </p>
+    {:else if fixedAssetTransferCache.totals.shortCount + fixedAssetTransferCache.totals.longCount > 0}
+      <p class="text-sm" data-testid="asset-transfer-income">
+        {m.income_general_asset_transfer({
+          shortTerm: formatJPY(fixedAssetTransferCache.totals.shortTerm),
+          longTerm: formatJPY(fixedAssetTransferCache.totals.longTerm),
+        })}
+      </p>
+    {/if}
+    {#if separateTransferNames.length > 0}
+      <p class="text-xs text-amber-600" data-testid="separate-transfer-notice">
+        {m.income_general_separate_excluded({ names: separateTransferNames.join('、') })}
+      </p>
+    {/if}
+    {#if generalIncome?.unconfirmed}
+      <p
+        class="text-sm text-destructive border border-destructive bg-destructive/10 rounded px-3 py-2"
+        role="alert"
+      >
+        {m.income_general_unconfirmed()}
+      </p>
+    {/if}
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_general_interest_amount()}</span>
+        <input
+          type="text"
+          name="interestAmount"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={interestAmount}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(interestAmount)}
+        <span class="block mt-1 text-xs text-muted-foreground">
+          {m.income_general_interest_hint()}
+        </span>
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_general_interest_withholding()}</span>
+        <input
+          type="text"
+          name="interestWithholding"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={interestWithholding}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(interestWithholding)}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_general_dividend_revenue()}</span>
+        <input
+          type="text"
+          name="dividendRevenue"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={dividendRevenue}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(dividendRevenue)}
+        <span class="block mt-1 text-xs text-muted-foreground">
+          {m.income_general_dividend_hint()}
+        </span>
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_general_dividend_debt_interest()}
+        </span>
+        <input
+          type="text"
+          name="dividendDebtInterest"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={dividendDebtInterest}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(dividendDebtInterest)}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_general_dividend_withholding()}</span>
+        <input
+          type="text"
+          name="dividendWithholding"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={dividendWithholding}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(dividendWithholding)}
+      </label>
+    </div>
+    <div class="flex items-center justify-between pt-2 border-t">
+      <h4 class="text-sm font-semibold">{m.income_general_transfer_title()}</h4>
+      <button
+        type="button"
+        onclick={addTransferItem}
+        class="px-3 py-1 text-sm bg-secondary text-secondary-foreground rounded hover:opacity-90"
+      >
+        {m.income_general_transfer_add()}
+      </button>
+    </div>
+    <p class="text-xs text-muted-foreground">{m.income_general_transfer_intro()}</p>
+    {#each transferItems as item (item.id)}
+      <div class="grid grid-cols-1 md:grid-cols-5 gap-3 items-end border-t pt-3">
+        <label class="block">
+          <span class="text-xs text-muted-foreground">{m.income_general_transfer_term()}</span>
+          <select
+            value={item.term}
+            onchange={(e) => (item.term = e.currentTarget.value as GeneralTransferItem['term'])}
+            name="transfer-{item.id}-term"
+            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+          >
+            <option value="short">{m.income_general_transfer_term_short()}</option>
+            <option value="long">{m.income_general_transfer_term_long()}</option>
+          </select>
+        </label>
+        <label class="block">
+          <span class="text-xs text-muted-foreground">{m.income_general_transfer_revenue()}</span>
+          <input
+            type="text"
+            name="transfer-{item.id}-revenue"
+            autocomplete="off"
+            inputmode="numeric"
+            bind:value={item.revenue}
+            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+          />
+          {@render amountError(item.revenue)}
+        </label>
+        <label class="block">
+          <span class="text-xs text-muted-foreground">
+            {m.income_general_transfer_acquisition_cost()}
+          </span>
+          <input
+            type="text"
+            name="transfer-{item.id}-acquisitionCost"
+            autocomplete="off"
+            inputmode="numeric"
+            bind:value={item.acquisitionCost}
+            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+          />
+          {@render amountError(item.acquisitionCost)}
+        </label>
+        <label class="block">
+          <span class="text-xs text-muted-foreground">{m.income_general_transfer_expenses()}</span>
+          <input
+            type="text"
+            name="transfer-{item.id}-expenses"
+            autocomplete="off"
+            inputmode="numeric"
+            bind:value={item.expenses}
+            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+          />
+          {@render amountError(item.expenses)}
+        </label>
+        <div class="flex items-center gap-3">
+          <label class="flex items-center gap-1 text-xs py-2">
+            <input
+              type="checkbox"
+              name="transfer-{item.id}-nonEssential"
+              bind:checked={item.nonEssential}
+            />
+            {m.income_general_transfer_non_essential()}
+          </label>
+          <button
+            type="button"
+            onclick={() => removeTransferItem(item.id)}
+            class="px-2 py-1 text-xs bg-destructive text-destructive-foreground rounded hover:opacity-90"
+          >
+            {m.income_general_transfer_remove()}
+          </button>
+        </div>
+      </div>
+    {/each}
+    <h4 class="text-sm font-semibold pt-2 border-t">{m.income_general_occasional_title()}</h4>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_general_occasional_revenue()}</span>
+        <input
+          type="text"
+          name="occasionalRevenue"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={occasionalRevenue}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(occasionalRevenue)}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_general_occasional_expenses()}</span>
+        <input
+          type="text"
+          name="occasionalExpenses"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={occasionalExpenses}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(occasionalExpenses)}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_general_occasional_withholding()}
+        </span>
+        <input
+          type="text"
+          name="occasionalWithholding"
+          autocomplete="off"
+          inputmode="numeric"
+          bind:value={occasionalWithholding}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
+        />
+        {@render amountError(occasionalWithholding)}
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">{m.income_general_occasional_category()}</span>
+        <input
+          type="text"
+          name="occasionalCategory"
+          autocomplete="off"
+          maxlength="10"
+          bind:value={occasionalCategory}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_general_occasional_payer_name()}
+        </span>
+        <input
+          type="text"
+          name="occasionalPayerName"
+          autocomplete="off"
+          bind:value={occasionalPayerName}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+      </label>
+      <label class="block">
+        <span class="text-xs text-muted-foreground">
+          {m.income_general_occasional_payer_address()}
+        </span>
+        <input
+          type="text"
+          name="occasionalPayerAddress"
+          autocomplete="off"
+          maxlength="100"
+          bind:value={occasionalPayerAddress}
+          class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+        />
+      </label>
+    </div>
+    {#if generalIncome && generalIncome.hasOccasional && !incomeUnavailable}
+      <p class="text-sm" data-testid="occasional-result">
+        {m.income_general_occasional_result({
+          income: formatJPY(generalIncome.occasional),
+          included: formatJPY(transferAndOccasionalIncluded),
+        })}
+      </p>
+    {/if}
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <label class="block">
         <span class="text-xs text-muted-foreground">{m.income_prior_prior_business_revenue()}</span>
@@ -939,9 +1745,9 @@
         {@render amountError(priorPriorBusinessRevenue)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_prior_prior_real_estate_revenue()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_prior_prior_real_estate_revenue()}
+        </span>
         <input
           type="text"
           name="priorPriorFudosanRevenue"
@@ -964,18 +1770,18 @@
       <h3 class="text-lg font-semibold">{m.income_deductions_real_estate_title()}</h3>
       <p class="text-xs text-muted-foreground">{m.income_deductions_real_estate_intro()}</p>
       <p class="text-sm">
-        {m.income_deductions_real_estate_pl_label()}：<span class="font-mono"
-          >{formatJPY(realEstateTotalIncome)}</span
-        >
+        {m.income_deductions_real_estate_pl_label()}：<span class="font-mono">
+          {formatJPY(realEstateTotalIncome)}
+        </span>
       </p>
       <label class="flex items-center gap-2 py-2">
         <input type="checkbox" bind:checked={realEstateBusinessScale} />
         <span class="text-sm">{m.income_deductions_real_estate_business_scale()}</span>
       </label>
       <label class="block sm:max-w-xs">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_real_estate_land_loan_interest()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_real_estate_land_loan_interest()}
+        </span>
         <input
           type="text"
           name="landLoanInterest"
@@ -985,9 +1791,9 @@
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
         />
         {@render amountError(realEstateLandLoanInterest)}
-        <span class="block mt-1 text-xs text-muted-foreground"
-          >{m.income_deductions_real_estate_land_loan_interest_hint()}</span
-        >
+        <span class="block mt-1 text-xs text-muted-foreground">
+          {m.income_deductions_real_estate_land_loan_interest_hint()}
+        </span>
       </label>
 
       <div class="flex items-center justify-between pt-2 border-t">
@@ -1270,9 +2076,9 @@
           {@render intError(spouseAge, 0, 120)}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_relative_disability()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_relative_disability()}
+          </span>
           <select
             value={spouseDisability}
             onchange={(e) => (spouseDisability = e.currentTarget.value as RelativeDisability)}
@@ -1327,8 +2133,9 @@
           {@render intError(dep.age, 0, 120)}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground">{m.income_deductions_dependent_income()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_dependent_income()}
+          </span>
           <input
             type="text"
             name="dependent-{dep.id}-totalIncome"
@@ -1340,9 +2147,9 @@
           {@render amountError(dep.totalIncome)}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_relative_disability()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_relative_disability()}
+          </span>
           <select
             value={dep.disability}
             onchange={(e) => (dep.disability = e.currentTarget.value as RelativeDisability)}
@@ -1386,9 +2193,9 @@
     {#each familyEmployees as employee (employee.id)}
       <div class="grid grid-cols-1 md:grid-cols-6 gap-3 items-end border-t pt-3">
         <label class="block sm:col-span-2">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_family_employee_name()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_family_employee_name()}
+          </span>
           <input
             type="text"
             name="familyEmployee-{employee.id}-shimei"
@@ -1398,9 +2205,9 @@
           />
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_family_employee_relation()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_family_employee_relation()}
+          </span>
           <select
             bind:value={employee.relation}
             name="familyEmployee-{employee.id}-relation"
@@ -1411,9 +2218,9 @@
           </select>
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_family_employee_age()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_family_employee_age()}
+          </span>
           <input
             type="number"
             name="familyEmployee-{employee.id}-age"
@@ -1427,9 +2234,9 @@
           {@render intError(employee.age, 0, 120)}
         </label>
         <label class="block">
-          <span class="text-xs text-muted-foreground"
-            >{m.income_deductions_family_employee_months_worked()}</span
-          >
+          <span class="text-xs text-muted-foreground">
+            {m.income_deductions_family_employee_months_worked()}
+          </span>
           <input
             type="number"
             name="familyEmployee-{employee.id}-monthsWorked"
@@ -1444,20 +2251,20 @@
         </label>
         {#if ledger.realEstateIncomeEnabled}
           <label class="block">
-            <span class="text-xs text-muted-foreground"
-              >{m.income_deductions_family_employee_income_type()}</span
-            >
+            <span class="text-xs text-muted-foreground">
+              {m.income_deductions_family_employee_income_type()}
+            </span>
             <select
               bind:value={employee.incomeType}
               name="familyEmployee-{employee.id}-incomeType"
               class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
             >
-              <option value="business"
-                >{m.income_deductions_family_employee_income_type_business()}</option
-              >
-              <option value="realEstate"
-                >{m.income_deductions_family_employee_income_type_real_estate()}</option
-              >
+              <option value="business">
+                {m.income_deductions_family_employee_income_type_business()}
+              </option>
+              <option value="realEstate">
+                {m.income_deductions_family_employee_income_type_real_estate()}
+              </option>
             </select>
           </label>
         {/if}
@@ -1476,9 +2283,9 @@
     <h3 class="text-lg font-semibold">{m.income_deductions_insurance_title()}</h3>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_social_insurance_paid()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_social_insurance_paid()}
+        </span>
         <input
           type="text"
           name="socialInsurancePaid"
@@ -1490,9 +2297,9 @@
         {@render amountError(socialInsurancePaid)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_small_business_mutual_aid_paid()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_small_business_mutual_aid_paid()}
+        </span>
         <input
           type="text"
           name="smallJigyoMutualAidPaid"
@@ -1504,9 +2311,9 @@
         {@render amountError(smallBusinessMutualAidPaid)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_life_insurance_new_general()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_life_insurance_new_general()}
+        </span>
         <input
           type="text"
           name="lifeNewGeneral"
@@ -1518,9 +2325,9 @@
         {@render amountError(lifeNewGeneral)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_life_insurance_old_general()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_life_insurance_old_general()}
+        </span>
         <input
           type="text"
           name="lifeOldGeneral"
@@ -1532,9 +2339,9 @@
         {@render amountError(lifeOldGeneral)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_life_insurance_new_medical()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_life_insurance_new_medical()}
+        </span>
         <input
           type="text"
           name="lifeNewMedical"
@@ -1546,9 +2353,9 @@
         {@render amountError(lifeNewMedical)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_life_insurance_new_pension()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_life_insurance_new_pension()}
+        </span>
         <input
           type="text"
           name="lifeNewPension"
@@ -1560,9 +2367,9 @@
         {@render amountError(lifeNewPension)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_life_insurance_old_pension()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_life_insurance_old_pension()}
+        </span>
         <input
           type="text"
           name="lifeOldPension"
@@ -1574,9 +2381,9 @@
         {@render amountError(lifeOldPension)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_earthquake_insurance_paid()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_earthquake_insurance_paid()}
+        </span>
         <input
           type="text"
           name="earthquakeInsurancePaid"
@@ -1588,9 +2395,9 @@
         {@render amountError(earthquakeInsurancePaid)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_old_long_term_insurance_paid()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_old_long_term_insurance_paid()}
+        </span>
         <input
           type="text"
           name="oldLongTermInsurancePaid"
@@ -1608,9 +2415,9 @@
     <h3 class="text-lg font-semibold">{m.income_deductions_medical_title()}</h3>
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_medical_expense_paid()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_medical_expense_paid()}
+        </span>
         <input
           type="text"
           name="medicalKeihiPaid"
@@ -1622,9 +2429,9 @@
         {@render amountError(medicalExpensePaid)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_medical_insurance_reimbursement()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_medical_insurance_reimbursement()}
+        </span>
         <input
           type="text"
           name="medicalInsuranceReimbursement"
@@ -1648,9 +2455,9 @@
         {@render amountError(donationAmount)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_casualty_loss_deduction()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_casualty_loss_deduction()}
+        </span>
         <input
           type="text"
           name="casualtyLossDeduction"
@@ -1660,9 +2467,9 @@
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
         />
         {@render amountError(casualtyLossDeduction)}
-        <span class="block mt-1 text-xs text-muted-foreground"
-          >{m.income_deductions_casualty_loss_hint()}</span
-        >
+        <span class="block mt-1 text-xs text-muted-foreground">
+          {m.income_deductions_casualty_loss_hint()}
+        </span>
       </label>
     </div>
   </section>
@@ -1686,10 +2493,34 @@
         <input type="checkbox" bind:checked={isWidow} />
         {m.income_deductions_is_widow()}
       </label>
-      <label class="flex items-center gap-2 text-sm py-2">
-        <input type="checkbox" bind:checked={isWorkingStudent} />
-        {m.income_deductions_is_working_student()}
-      </label>
+      <div class="sm:col-span-2 space-y-1">
+        <p class="pl-6 text-xs text-muted-foreground">
+          {m.income_deductions_single_parent_widow_hint()}
+        </p>
+        {#if (isSingleParent || isWidow) && result.singleParentOrWidowDeduction.isZero()}
+          <p class="pl-6 text-xs text-amber-600">
+            {m.income_deductions_single_parent_widow_over_limit({
+              limit: formatJPY(singleParentOrWidowIncomeLimit()),
+            })}
+          </p>
+        {/if}
+      </div>
+      <div class="sm:col-span-2 space-y-1">
+        <label class="flex items-center gap-2 text-sm py-2">
+          <input type="checkbox" bind:checked={isWorkingStudent} />
+          {m.income_deductions_is_working_student()}
+        </label>
+        <p class="pl-6 text-xs text-muted-foreground">
+          {m.income_deductions_working_student_hint()}
+        </p>
+        {#if isWorkingStudent && result.workingStudentDeduction.isZero()}
+          <p class="pl-6 text-xs text-amber-600">
+            {m.income_deductions_working_student_over_limit({
+              limit: formatJPY(workingStudentIncomeLimit(year)),
+            })}
+          </p>
+        {/if}
+      </div>
     </div>
   </section>
 
@@ -1722,9 +2553,9 @@
         {@render amountError(mortgageDeductionAmount)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_political_donation_credit()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_political_donation_credit()}
+        </span>
         <input
           type="text"
           name="politicalDonationCreditAmount"
@@ -1736,9 +2567,9 @@
         {@render amountError(politicalDonationCreditAmount)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground"
-          >{m.income_deductions_housing_renovation_credit()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_housing_renovation_credit()}
+        </span>
         <input
           type="text"
           name="housingRenovationCreditAmount"
@@ -1750,8 +2581,9 @@
         {@render amountError(housingRenovationCreditAmount)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground">{m.income_deductions_foreign_tax_credit()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_foreign_tax_credit()}
+        </span>
         <input
           type="text"
           name="foreignTaxCreditAmount"
@@ -1775,8 +2607,9 @@
         {@render amountError(otherTaxCreditAmount)}
       </label>
       <label class="block">
-        <span class="text-xs text-muted-foreground">{m.income_deductions_disaster_exemption()}</span
-        >
+        <span class="text-xs text-muted-foreground">
+          {m.income_deductions_disaster_exemption()}
+        </span>
         <input
           type="text"
           name="disasterExemptionAmount"
@@ -1790,101 +2623,196 @@
     </div>
   </section>
 
-  {#if loadError === ''}
+  {#if noticesVisible}
+    <section
+      data-section="filing-notices"
+      class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+    >
+      <h3 class="text-lg font-semibold">{m.income_filing_notices_title()}</h3>
+      <p class="text-xs text-muted-foreground">{m.income_filing_notices_intro()}</p>
+      <p class="text-xs text-muted-foreground">{m.income_filing_notices_in_xtx()}</p>
+      <p class="text-xs text-muted-foreground">{m.income_filing_notices_deadline_note()}</p>
+      <div class="space-y-2 pt-2 border-t">
+        <h4 class="text-sm font-semibold">{m.income_filing_notices_withdrawal_title()}</h4>
+        <p class="text-xs text-muted-foreground">{m.income_filing_notices_withdrawal_hint()}</p>
+        <label class="flex items-center gap-2 py-2">
+          <input
+            type="checkbox"
+            name="filingNoticeWithdrawalChecked"
+            checked={withdrawalChecked}
+            onchange={(e) => toggleWithdrawal(e.currentTarget.checked)}
+          />
+          <span class="text-sm">{m.income_filing_notices_withdrawal_checkbox()}</span>
+        </label>
+        {#if withdrawalChecked}
+          <label class="block pl-6 sm:max-w-xs">
+            <span class="text-xs text-muted-foreground">
+              {m.income_filing_notices_withdrawal_year()}
+            </span>
+            <input
+              type="number"
+              name="filingNoticeWithdrawalYear"
+              autocomplete="off"
+              value={withdrawalYear}
+              oninput={assignInputNumberOrEmpty((v) => (withdrawalYear = v))}
+              min={withdrawalRange.min}
+              max={withdrawalRange.max}
+              step="1"
+              class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+            />
+            {#if withdrawalYearInvalid}
+              <span class="block mt-1 text-xs text-destructive">
+                {filingTypeCache === 'white'
+                  ? m.income_filing_notices_withdrawal_year_white({ year })
+                  : m.income_filing_notices_withdrawal_year_blue(withdrawalRange)}
+              </span>
+            {/if}
+          </label>
+        {/if}
+      </div>
+      <div data-filing-notices-part="business" class="space-y-2 pt-2 border-t">
+        <h4 class="text-sm font-semibold">{m.income_filing_notices_business_title()}</h4>
+        {@render noticePartFields(businessNotices, 'business')}
+      </div>
+      {#if ledger.realEstateIncomeEnabled}
+        <div data-filing-notices-part="realEstate" class="space-y-2 pt-2 border-t">
+          <h4 class="text-sm font-semibold">{m.income_filing_notices_real_estate_title()}</h4>
+          {@render noticePartFields(realEstateNotices, 'realEstate')}
+        </div>
+      {/if}
+    </section>
+  {/if}
+
+  {#if loadError === '' && !incomeUnavailable}
     <section class="space-y-2 border rounded-lg p-6 bg-card text-card-foreground">
       <h3 class="text-lg font-semibold">{m.income_deductions_result_title()}</h3>
       <div class="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
         <span class="text-muted-foreground">{m.income_deductions_result_basic()}</span><span
-          class="font-mono text-right">{formatJPY(result.basicDeduction)}</span
+          class="font-mono text-right"
         >
-        <span class="text-muted-foreground">{m.income_deductions_result_social_insurance()}</span
-        ><span class="font-mono text-right">{formatJPY(result.socialInsuranceDeduction)}</span>
-        <span class="text-muted-foreground"
-          >{m.income_deductions_result_small_business_mutual_aid()}</span
-        ><span class="font-mono text-right"
-          >{formatJPY(result.smallBusinessMutualAidDeduction)}</span
-        >
-        <span class="text-muted-foreground">{m.income_deductions_result_life_insurance()}</span
-        ><span class="font-mono text-right">{formatJPY(result.lifeInsuranceDeduction)}</span>
-        <span class="text-muted-foreground"
-          >{m.income_deductions_result_earthquake_insurance()}</span
-        ><span class="font-mono text-right">{formatJPY(result.earthquakeInsuranceDeduction)}</span>
-        <span class="text-muted-foreground">{m.income_deductions_result_medical_expense()}</span
-        ><span class="font-mono text-right">{formatJPY(result.medicalExpenseDeduction)}</span>
+          {formatJPY(result.basicDeduction)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_social_insurance()}
+        </span><span class="font-mono text-right">
+          {formatJPY(result.socialInsuranceDeduction)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_small_business_mutual_aid()}
+        </span><span class="font-mono text-right">
+          {formatJPY(result.smallBusinessMutualAidDeduction)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_life_insurance()}
+        </span><span class="font-mono text-right">{formatJPY(result.lifeInsuranceDeduction)}</span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_earthquake_insurance()}
+        </span><span class="font-mono text-right">
+          {formatJPY(result.earthquakeInsuranceDeduction)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_medical_expense()}
+        </span><span class="font-mono text-right">{formatJPY(result.medicalExpenseDeduction)}</span>
         <span class="text-muted-foreground">{m.income_deductions_result_donation()}</span><span
-          class="font-mono text-right">{formatJPY(result.donationDeduction)}</span
+          class="font-mono text-right"
         >
+          {formatJPY(result.donationDeduction)}
+        </span>
         <span class="text-muted-foreground">{m.income_deductions_result_casualty_loss()}</span><span
-          class="font-mono text-right">{formatJPY(result.casualtyLossDeduction)}</span
+          class="font-mono text-right"
         >
+          {formatJPY(result.casualtyLossDeduction)}
+        </span>
         <span class="text-muted-foreground">{m.income_deductions_result_disability()}</span><span
-          class="font-mono text-right">{formatJPY(result.disabilityDeduction)}</span
+          class="font-mono text-right"
         >
-        <span class="text-muted-foreground"
-          >{m.income_deductions_result_single_parent_or_widow()}</span
-        ><span class="font-mono text-right">{formatJPY(result.singleParentOrWidowDeduction)}</span>
-        <span class="text-muted-foreground">{m.income_deductions_result_working_student()}</span
-        ><span class="font-mono text-right">{formatJPY(result.workingStudentDeduction)}</span>
+          {formatJPY(result.disabilityDeduction)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_single_parent_or_widow()}
+        </span><span class="font-mono text-right">
+          {formatJPY(result.singleParentOrWidowDeduction)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_working_student()}
+        </span><span class="font-mono text-right">{formatJPY(result.workingStudentDeduction)}</span>
         <span class="text-muted-foreground">{m.income_deductions_result_spouse()}</span><span
-          class="font-mono text-right">{formatJPY(result.spouseDeduction)}</span
+          class="font-mono text-right"
         >
+          {formatJPY(result.spouseDeduction)}
+        </span>
         <span class="text-muted-foreground">{m.income_deductions_result_dependent()}</span><span
-          class="font-mono text-right">{formatJPY(result.dependentDeduction)}</span
+          class="font-mono text-right"
         >
-        <span class="text-muted-foreground"
-          >{m.income_deductions_result_specific_relative_special()}</span
-        ><span class="font-mono text-right"
-          >{formatJPY(result.specificRelativeSpecialDeduction)}</span
-        >
+          {formatJPY(result.dependentDeduction)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_specific_relative_special()}
+        </span><span class="font-mono text-right">
+          {formatJPY(result.specificRelativeSpecialDeduction)}
+        </span>
         <span class="font-semibold border-t pt-1">{m.income_deductions_result_total()}</span><span
-          class="font-mono text-right font-semibold border-t pt-1">{formatJPY(result.total)}</span
+          class="font-mono text-right font-semibold border-t pt-1"
         >
-        <span class="text-muted-foreground">{m.income_deductions_result_taxable_income()}</span
-        ><span class="font-mono text-right">{formatJPY(taxableIncome)}</span>
+          {formatJPY(result.total)}
+        </span>
+        <span class="text-muted-foreground">
+          {m.income_deductions_result_taxable_income()}
+        </span><span class="font-mono text-right">{formatJPY(taxableIncome)}</span>
         <span class="text-muted-foreground">{m.income_deductions_result_income_tax()}</span><span
-          class="font-mono text-right">{formatJPY(tax.baseIncomeTax)}</span
+          class="font-mono text-right"
         >
+          {formatJPY(tax.baseIncomeTax)}
+        </span>
         <span class="text-muted-foreground">{m.income_deductions_result_surtax()}</span><span
-          class="font-mono text-right">{formatJPY(tax.reconstructionSurtax)}</span
+          class="font-mono text-right"
         >
+          {formatJPY(tax.reconstructionSurtax)}
+        </span>
         {#if year >= 2027}
-          <span class="text-muted-foreground">{m.income_deductions_result_defense_surtax()}</span
-          ><span class="font-mono text-right">{formatJPY(tax.defenseSurtax)}</span>
+          <span class="text-muted-foreground">
+            {m.income_deductions_result_defense_surtax()}
+          </span><span class="font-mono text-right">{formatJPY(tax.defenseSurtax)}</span>
         {/if}
-        <span class="font-semibold border-t pt-1"
-          >{year >= 2027
+        <span class="font-semibold border-t pt-1">
+          {year >= 2027
             ? m.income_deductions_result_tax_total_with_defense()
-            : m.income_deductions_result_final_tax()}</span
-        ><span class="font-mono text-right font-semibold border-t pt-1"
-          >{formatJPY(tax.taxTotal)}</span
-        >
+            : m.income_deductions_result_final_tax()}
+        </span><span class="font-mono text-right font-semibold border-t pt-1">
+          {formatJPY(tax.taxTotal)}
+        </span>
         {#if foreignTaxCredit.greaterThan(0)}
           <span class="text-muted-foreground">{m.income_deductions_foreign_tax_credit()}</span><span
-            class="font-mono text-right">{formatJPY(foreignTaxCredit)}</span
+            class="font-mono text-right"
           >
+            {formatJPY(foreignTaxCredit)}
+          </span>
         {/if}
         <span class="text-muted-foreground">{m.income_deductions_result_withholding()}</span><span
-          class="font-mono text-right">{formatJPY(withholding)}</span
+          class="font-mono text-right"
         >
-        <span class="font-semibold border-t pt-1">{m.income_deductions_result_net_tax_due()}</span
-        ><span class="font-mono text-right font-semibold border-t pt-1"
-          >{formatJPY(tax.filingTaxDue)}</span
-        >
+          {formatJPY(withholding)}
+        </span>
+        <span class="font-semibold border-t pt-1">
+          {m.income_deductions_result_net_tax_due()}
+        </span><span class="font-mono text-right font-semibold border-t pt-1">
+          {formatJPY(tax.filingTaxDue)}
+        </span>
       </div>
     </section>
   {/if}
 
   <div class="flex items-center gap-3 justify-end">
     {#if yearInvalid}
-      <span class="text-xs text-destructive"
-        >{m.common_integer_invalid({ min: PROCESSING_YEAR_MIN, max: PROCESSING_YEAR_MAX })}</span
-      >
+      <span class="text-xs text-destructive">
+        {m.common_integer_invalid({ min: PROCESSING_YEAR_MIN, max: PROCESSING_YEAR_MAX })}
+      </span>
     {:else if loadError}
       <span class="text-xs text-destructive">{m.income_deductions_load_failed_short()}</span>
     {:else if invalidFieldCount > 0}
-      <span class="text-xs text-destructive"
-        >{m.income_deductions_invalid_count({ count: invalidFieldCount })}</span
-      >
+      <span class="text-xs text-destructive">
+        {m.income_deductions_invalid_count({ count: invalidFieldCount })}
+      </span>
     {:else if saveError}
       <span class="text-xs text-destructive">{saveError}</span>
     {:else if saved && !isDirty}

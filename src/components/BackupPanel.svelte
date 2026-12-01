@@ -18,6 +18,8 @@
     daysSince,
     isFolderBackupActive,
     needsOffsiteBackupWarning,
+    parseBackupRetentionCount,
+    parseBlobRetentionDays,
     shouldShowHomeScreenHint,
   } from '../backup/schedule';
   import type { BackupRetentionCount, BlobRetentionDays } from '../backup/schedule';
@@ -36,8 +38,8 @@
 
   onMount(async () => {
     backupParts = normalizeAutoBackupParts(await getSetting('backupParts'));
-    retentionCount = (await getSetting('backupRetentionCount')) ?? 0;
-    blobRetentionDays = (await getSetting('blobRetentionDays')) ?? 0;
+    retentionCount = parseBackupRetentionCount(await getSetting('backupRetentionCount'));
+    blobRetentionDays = parseBlobRetentionDays(await getSetting('blobRetentionDays'));
   });
 
   async function onChangeBackupParts(next: BackupPartId[]) {

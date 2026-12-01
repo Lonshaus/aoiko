@@ -35,12 +35,24 @@ import { buildXtxBundle, type XtxFilerInfo, type XtxFormInput } from './xtx-docu
 import { todayISO } from '../../lib/date';
 import type { AoiroDeductionKind } from './aoiro-deduction';
 import type { IncomeDeductionInput, TaxCreditInput } from './income-deductions';
+import type { FixedAssetTransfer, GeneralIncomeInput } from './general-income';
 import type { OtherIncomeInput } from './other-income';
 import type { RealEstateIncomeCtx } from './real-estate-income';
 import type { XtxDetailOverflowRow } from './xtx-mapping-shared';
 import {
+  buildFilingNoticeValues,
+  filingNoticeRows,
+  KOA110_FILING_NOTICE_TAGS,
+  KOA130_FILING_NOTICE_TAGS,
+  KOA210_FILING_NOTICE_TAGS,
+  KOA220_FILING_NOTICE_TAGS,
+  type XtxFilingNoticeOutput,
+  type XtxFilingNotices,
+} from './xtx-filing-notices';
+import {
   koa020DetailOverflow,
   mapKoa020LeafValues,
+  mapKoa020RawValues,
   mapKoa020RepeatedValues,
   mapKoa020Values,
 } from './xtx-mapping-koa020';
@@ -90,12 +102,17 @@ export class IncomeTaxXtxYearUnsupportedError extends Error {
     this.year = year;
   }
 }
+// 納税地の区分。住所地（所得税法15条）・居所（同15条2号）・事業所等（同16条2項）
+export type TaxPlaceKind = 'domicile' | 'abode' | 'businessPlace';
 // 申告者情報（e-Tax 提出用）。IT部の定義側の必須・任意項目に対応する。
 export interface XtxFiler {
   riyoshaId: string; // 利用者識別番号（16桁）
   name: string; // 氏名・名称
   zip: string; // 郵便番号（7桁・ハイフン無し）
-  address: string; // 住所
+  address: string; // 納税地
+  taxPlaceKind?: TaxPlaceKind; // 納税地の区分。未指定は住所地
+  domicileAddress?: string; // 住所（納税地が住所地以外のとき）
+  businessPlaceAddress?: string; // 事業所所在地
   zeimushoCode: string; // 提出先税務署コード（5桁）
   zeimushoName: string; // 提出先税務署名
 }
@@ -124,10 +141,13 @@ export interface XtxContext {
   businessCloseDate?: string;
   /** 不動産所得のPL（incomeType: 'realEstate' の仕訳から buildPL で算出）。無ければ不動産所得なし */
   realEstatePl?: PLReport;
-  /** 所得控除・税額控除・給与/雑所得の入力（totalIncome は ctx.pl から導出するため含めない）。未入力なら KOA020 側は出力しない */
-  personalDeductions?: Omit<IncomeDeductionInput, 'totalIncome'> &
+  /** 当年に処分した固定資産の総合譲渡所得（resolveFixedAssetTransfer の結果）。未指定は当年の処分なし */
+  fixedAssetTransfer?: FixedAssetTransfer;
+  /** 所得控除・税額控除・給与/雑所得の入力（合計所得金額・総所得金額等は ctx から導出するため含めない）。未入力なら KOA020 側は出力しない */
+  personalDeductions?: Omit<IncomeDeductionInput, 'legalTotalIncome' | 'totalIncomeEtc'> &
     TaxCreditInput &
-    OtherIncomeInput & {
+    OtherIncomeInput &
+    GeneralIncomeInput & {
       realEstateIncome?: RealEstateIncomeCtx;
       familyEmployees?: PersonalDeductionFamilyEmployee[];
       /** 前々年分の事業所得に係る総収入金額（措法25条の2第2項、令和9年分以後） */
@@ -137,6 +157,8 @@ export interface XtxContext {
       /** 家内労働者等の必要経費の特例（措法27条）の適用を受けるか */
       homeWorker?: boolean;
     };
+  /** 届出事項の内容。business は KOA110／KOA210、realEstate は KOA130／KOA220 に対応する */
+  filingNotices?: { business?: XtxFilingNotices; realEstate?: XtxFilingNotices };
 }
 
 const KOA020_SCHEMA = koa020 as XtxSchema;
@@ -144,6 +166,29 @@ const KOA210_SCHEMA = koa210 as XtxSchema;
 const KOA110_SCHEMA = koa110 as XtxSchema;
 const KOA220_SCHEMA = koa220 as XtxSchema;
 const KOA130_SCHEMA = koa130 as XtxSchema;
+function businessNoticeOutput(ctx: XtxContext): XtxFilingNoticeOutput {
+  return ctx.filingType === 'white'
+    ? buildFilingNoticeValues(ctx.filingNotices?.business, KOA110_SCHEMA, KOA110_FILING_NOTICE_TAGS)
+    : buildFilingNoticeValues(
+        ctx.filingNotices?.business,
+        KOA210_SCHEMA,
+        KOA210_FILING_NOTICE_TAGS,
+      );
+}
+
+function realEstateNoticeOutput(ctx: XtxContext): XtxFilingNoticeOutput {
+  return ctx.filingType === 'white'
+    ? buildFilingNoticeValues(
+        ctx.filingNotices?.realEstate,
+        KOA130_SCHEMA,
+        KOA130_FILING_NOTICE_TAGS,
+      )
+    : buildFilingNoticeValues(
+        ctx.filingNotices?.realEstate,
+        KOA220_SCHEMA,
+        KOA220_FILING_NOTICE_TAGS,
+      );
+}
 // フォーム入力の生文字列がそのまま保存されているため、読めない値・負の値は例外を投げず 0 扱いにする。
 function toDec(s: string): Decimal {
   return parseAmountInput(s) ?? D(0);
@@ -340,6 +385,46 @@ export function personalDeductionsToCtx(
       ? { priorPriorRealEstateRevenue: toDec(stored.priorPriorRealEstateRevenue) }
       : {}),
     ...(stored.homeWorker !== undefined ? { homeWorker: stored.homeWorker } : {}),
+    ...(stored.interestIncome
+      ? {
+          interestIncome: {
+            amount: toDec(stored.interestIncome.amount),
+            withholdingTax: toDec(stored.interestIncome.withholdingTax ?? ''),
+          },
+        }
+      : {}),
+    ...(stored.dividendIncome
+      ? {
+          dividendIncome: {
+            revenue: toDec(stored.dividendIncome.revenue),
+            debtInterest: toDec(stored.dividendIncome.debtInterest ?? ''),
+            withholdingTax: toDec(stored.dividendIncome.withholdingTax ?? ''),
+          },
+        }
+      : {}),
+    ...(stored.generalTransferIncome
+      ? {
+          generalTransferIncome: stored.generalTransferIncome.map((i) => ({
+            term: i.term,
+            revenue: toDec(i.revenue),
+            acquisitionCost: toDec(i.acquisitionCost ?? ''),
+            expenses: toDec(i.expenses ?? ''),
+            nonEssential: i.nonEssential ?? false,
+          })),
+        }
+      : {}),
+    ...(stored.occasionalIncome
+      ? {
+          occasionalIncome: {
+            revenue: toDec(stored.occasionalIncome.revenue),
+            expenses: toDec(stored.occasionalIncome.expenses ?? ''),
+            withholdingTax: toDec(stored.occasionalIncome.withholdingTax ?? ''),
+            category: stored.occasionalIncome.category ?? '',
+            payerName: stored.occasionalIncome.payerName ?? '',
+            payerAddress: stored.occasionalIncome.payerAddress ?? '',
+          },
+        }
+      : {}),
   };
 }
 
@@ -383,17 +468,28 @@ export function xtxDetailOverflow(ctx: XtxContext): XtxDetailOverflowItem[] {
     formId: XtxDetailOverflowItem['formId'],
     rows: XtxDetailOverflowRow[],
   ): XtxDetailOverflowItem[] => rows.map((row) => ({ formId, ...row }));
+  const realEstateNotices = ctx.filingNotices?.realEstate;
   if (ctx.filingType === 'white') {
     return [
       ...withForm('KOA020', koa020DetailOverflow(ctx)),
       ...withForm('KOA110', koa110DetailOverflow(ctx)),
+      ...withForm('KOA110', businessNoticeOutput(ctx).overflow),
       ...(ctx.realEstatePl ? withForm('KOA130', koa130DetailOverflow(ctx)) : []),
+      ...(ctx.realEstatePl ? withForm('KOA130', realEstateNoticeOutput(ctx).overflow) : []),
+      ...(realEstateNotices && !ctx.realEstatePl
+        ? withForm('KOA130', filingNoticeRows(realEstateNotices))
+        : []),
     ];
   }
   return [
     ...withForm('KOA020', koa020DetailOverflow(ctx)),
     ...withForm('KOA210', koa210DetailOverflow(ctx)),
+    ...withForm('KOA210', businessNoticeOutput(ctx).overflow),
     ...(ctx.realEstatePl ? withForm('KOA220', koa220DetailOverflow(ctx)) : []),
+    ...(ctx.realEstatePl ? withForm('KOA220', realEstateNoticeOutput(ctx).overflow) : []),
+    ...(realEstateNotices && !ctx.realEstatePl
+      ? withForm('KOA220', filingNoticeRows(realEstateNotices))
+      : []),
   ];
 }
 
@@ -404,37 +500,47 @@ export function buildXtx2026(ctx: XtxContext): string {
   const creatorName = ctx.businessName.replace(/[\n\r\t]+/g, ' ').trim() || 'aoiko';
   // 事業用の決算書・収支内訳書は常に載る。不動産所得用（KOA220/KOA130）は
   // ctx.realEstatePl がある場合のみ追加で載せる（B7 part2、両方同時申告に対応）。
+  const businessNotices = businessNoticeOutput(ctx);
   const businessStatementForm: XtxFormInput =
     ctx.filingType === 'white'
       ? {
           schema: KOA110_SCHEMA,
           values: {},
-          leafValues: mapKoa110Values(ctx),
-          repeats: mapKoa110RepeatedValues(ctx),
+          leafValues: { ...mapKoa110Values(ctx), ...businessNotices.leafValues },
+          repeats: { ...mapKoa110RepeatedValues(ctx), ...businessNotices.repeats },
+          raw: businessNotices.raw,
+          repeatsRaw: businessNotices.repeatsRaw,
         }
       : {
           schema: KOA210_SCHEMA,
           values: {},
-          leafValues: mapKoa210Values(ctx),
-          repeats: mapKoa210RepeatedValues(ctx),
+          leafValues: { ...mapKoa210Values(ctx), ...businessNotices.leafValues },
+          repeats: { ...mapKoa210RepeatedValues(ctx), ...businessNotices.repeats },
+          raw: businessNotices.raw,
+          repeatsRaw: businessNotices.repeatsRaw,
         };
   if (ctx.realEstatePl && !ctx.personalDeductions?.realEstateIncome) {
     throw new RealEstateIncomeInputMissingError();
   }
-  const realEstateStatementForm: XtxFormInput | undefined = !ctx.realEstatePl
+  const realEstateNotices = ctx.realEstatePl ? realEstateNoticeOutput(ctx) : undefined;
+  const realEstateStatementForm: XtxFormInput | undefined = !realEstateNotices
     ? undefined
     : ctx.filingType === 'white'
       ? {
           schema: KOA130_SCHEMA,
           values: {},
-          leafValues: mapKoa130Values(ctx),
-          repeats: mapKoa130RepeatedValues(ctx),
+          leafValues: { ...mapKoa130Values(ctx), ...realEstateNotices.leafValues },
+          repeats: { ...mapKoa130RepeatedValues(ctx), ...realEstateNotices.repeats },
+          raw: realEstateNotices.raw,
+          repeatsRaw: realEstateNotices.repeatsRaw,
         }
       : {
           schema: KOA220_SCHEMA,
           values: {},
-          leafValues: mapKoa220Values(ctx),
-          repeats: mapKoa220RepeatedValues(ctx),
+          leafValues: { ...mapKoa220Values(ctx), ...realEstateNotices.leafValues },
+          repeats: { ...mapKoa220RepeatedValues(ctx), ...realEstateNotices.repeats },
+          raw: realEstateNotices.raw,
+          repeatsRaw: realEstateNotices.repeatsRaw,
         };
   return buildXtxBundle(
     [
@@ -443,6 +549,7 @@ export function buildXtx2026(ctx: XtxContext): string {
         values: mapKoa020Values(ctx),
         leafValues: mapKoa020LeafValues(ctx),
         repeats: mapKoa020RepeatedValues(ctx),
+        raw: mapKoa020RawValues(ctx),
       },
       businessStatementForm,
       ...(realEstateStatementForm ? [realEstateStatementForm] : []),
