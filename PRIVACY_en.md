@@ -16,7 +16,7 @@ The developer / distributor **collects none of the following** from users:
 - Cookies, local-storage trackers
 <!-- only:native -->
 
-In-app purchases (the supporter feature) are processed by the store (App Store / Microsoft Store etc.) itself — payment details such as card numbers never reach aoiko. All that is stored on your device is one stamp per purchase (its design, the purchase date, and a purchase time used for ordering) and the supporter-badge purchase date; none of it identifies you personally.
+In-app purchases (the supporter feature) are processed by the store (App Store / Microsoft Store etc.) itself — payment details such as card numbers never reach aoiko. The only item sold now is the supporter badge. All that is stored on your device is the supporter-badge purchase date and the stamps you previously purchased (each with its design, the purchase date, and a purchase time used for ordering); none of it identifies you personally.
 <!-- /only -->
 <!-- only:apple -->
 
@@ -47,7 +47,7 @@ The following is stored in the app's managed storage (database `aoiko`):
 | Simple inventory item master | IndexedDB | Not sent |
 | Budgets | IndexedDB | Not sent |
 | Receivables and payables | IndexedDB | Not sent |
-| Income and tax deduction inputs (names, ages, and income of dependents and family employees; the spouse's income and age; disability, single-parent, and similar statuses; salary, pension, and other income; medical expenses and insurance premiums; names and addresses of real-estate payees; filing notices [closure date, year of withdrawal from blue-return filing, contents of valuation and depreciation method notices], etc.) | IndexedDB | Not sent (in backups, part of "Bookkeeping data": always in automatic backups, and left out of a manual export only when you deselect "Bookkeeping data") |
+| Income and tax deduction inputs (names, ages, and income of dependents and family employees; the spouse's income and age; disability, single-parent, and similar statuses; salary, pension, and other income; medical expenses and insurance premiums; names and addresses of real-estate payees; interest, dividends, capital gains taxed together with other income, and occasional income [including the type, payer name, and payer address]; filing notices [closure date, year of withdrawal from blue-return filing, contents of valuation and depreciation method notices], etc.) | IndexedDB | Not sent (in backups, part of "Bookkeeping data": always in automatic backups, and left out of a manual export only when you deselect "Bookkeeping data") |
 | CSV-import classification rules | IndexedDB | Not sent |
 | Filed-year snapshots | IndexedDB | Not sent |
 <!-- only:native -->

@@ -169,7 +169,8 @@ export type SettingsMap = {
 // 出る内容なので両方を 8 に揃える。次に片側だけの改訂が来たらまた分岐へ戻す。
 // v10: 送信内容（注文取込・CSV）・バックアップ・保存先などの記述を実態へ修正。どちらの本文にも出る内容なので両方を 10 に揃える。
 // v12: 送信前確認を省く設定は端末ごとで復元しても変わらない旨と、バックアップの項目選択に合わせた PRIVACY・SECURITY の記述を反映。11 は別の配布形態で使ったため飛ばし、両方を 12 に揃える。
-export const DISCLAIMER_VERSION = 12;
+// v13: .xtx の XSD の出どころ、申告書・決算書に入る内容、同意画面の .xtx の説明、PRIVACY の申告者情報・所得控除の入力・スタンプと支援者バッジの記述、各文書の URL を実態へ修正。どの形態の本文にも関わるので、全形態を 13 に揃える。
+export const DISCLAIMER_VERSION = 13;
 
 export async function getSetting<K extends keyof SettingsMap>(
   key: K,
