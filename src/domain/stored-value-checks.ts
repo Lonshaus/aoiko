@@ -206,6 +206,35 @@ export function isFilingNoticeTextTooLong(v: unknown, max: number): boolean {
   return typeof v !== 'string' || [...v].length > max;
 }
 
+export function isFilingNoticeTextMissing(v: unknown): boolean {
+  return typeof v !== 'string' || v.trim() === '';
+}
+
+export type FilingNoticeRequiredField = 'businessOrAssetType' | 'assetClass' | 'newMethod';
+
+// 資産の区分は有価証券・暗号資産の届出書に欄がないため、棚卸資産と減価償却資産でだけ必須にする
+export function missingFilingNoticeFields(app: {
+  assetType?: unknown;
+  businessOrAssetType?: unknown;
+  assetClass?: unknown;
+  newMethod?: unknown;
+}): FilingNoticeRequiredField[] {
+  const missing: FilingNoticeRequiredField[] = [];
+  if (isFilingNoticeTextMissing(app.businessOrAssetType)) {
+    missing.push('businessOrAssetType');
+  }
+  if (
+    (app.assetType === 'inventory' || app.assetType === 'depreciable') &&
+    isFilingNoticeTextMissing(app.assetClass)
+  ) {
+    missing.push('assetClass');
+  }
+  if (isFilingNoticeTextMissing(app.newMethod)) {
+    missing.push('newMethod');
+  }
+  return missing;
+}
+
 const METHOD_APPLICATION_KINDS: readonly unknown[] = ['notice', 'change'];
 const METHOD_APPLICATION_ASSET_TYPES: readonly unknown[] = [
   'inventory',
@@ -226,6 +255,7 @@ function isMethodApplicationInvalid(v: unknown): boolean {
     isFilingNoticeTextTooLong(v.businessOrAssetType, BUSINESS_OR_ASSET_TYPE_MAX) ||
     isFilingNoticeTextTooLong(v.assetClass, ASSET_CLASS_MAX) ||
     isFilingNoticeTextTooLong(v.newMethod, NEW_METHOD_MAX) ||
+    missingFilingNoticeFields(v).length > 0 ||
     optionalText(v.currentMethod, CURRENT_METHOD_MAX) ||
     optionalText(v.memo, MEMO_MAX) ||
     (v.currentAdoptedYear !== undefined && isAdoptedYearInvalid(v.currentAdoptedYear))

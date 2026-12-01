@@ -7,6 +7,10 @@ import {
 } from './xtx-document';
 import { maxOccursOf, type XtxDetailOverflowRow } from './xtx-mapping-shared';
 import type { XtxSchema } from './xtx-schema';
+import {
+  missingFilingNoticeFields,
+  type FilingNoticeRequiredField,
+} from '../../domain/stored-value-checks';
 import { m } from '../../paraglide/messages';
 
 export type XtxMethodApplicationKind = 'notice' | 'change';
@@ -103,6 +107,15 @@ export class XtxFilingNoticeTextTooLongError extends Error {
   }
 }
 
+export class XtxFilingNoticeTextMissingError extends Error {
+  readonly tag: string;
+  constructor(tag: string) {
+    super(`filing notice text missing: ${tag}`);
+    this.name = 'XtxFilingNoticeTextMissingError';
+    this.tag = tag;
+  }
+}
+
 const NUMBER_LABELS: (() => string)[] = [
   () => m.xtx_filing_notice_number_1(),
   () => m.xtx_filing_notice_number_2(),
@@ -193,8 +206,17 @@ export function buildFilingNoticeValues(
   }
   const detailMax = maxOccursOf(schema, tags.detailBlock);
   const writtenApps = notices.methodApplications.slice(0, detailMax);
+  const requiredFieldTags: Record<FilingNoticeRequiredField, string> = {
+    businessOrAssetType: tags.detailBusinessOrAssetType,
+    assetClass: tags.detailAssetClass,
+    newMethod: tags.detailNewMethod,
+  };
   if (writtenApps.length > 0) {
     out.repeats[tags.detailBlock] = writtenApps.map((app) => {
+      const missing = missingFilingNoticeFields(app)[0];
+      if (missing !== undefined) {
+        throw new XtxFilingNoticeTextMissingError(requiredFieldTags[missing]);
+      }
       assertLength(
         app.businessOrAssetType,
         tags.detailBusinessOrAssetType,

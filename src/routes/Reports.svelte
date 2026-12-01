@@ -98,6 +98,7 @@
   } from '../tax-schema/2026/xtx-mapping-koa020';
   import { resolveFixedAssetTransfer } from '../tax-schema/2026/general-income';
   import {
+    XtxFilingNoticeTextMissingError,
     XtxFilingNoticeTextTooLongError,
     type XtxFilingNotices,
   } from '../tax-schema/2026/xtx-filing-notices';
@@ -1525,6 +1526,10 @@
       }
       if (e instanceof XtxFilingNoticeTextTooLongError) {
         lockError = m.reports_xtx_filing_notice_too_long({ tag: e.tag, max: e.max });
+        return;
+      }
+      if (e instanceof XtxFilingNoticeTextMissingError) {
+        lockError = m.reports_xtx_filing_notice_missing({ tag: e.tag });
         return;
       }
       lockError =

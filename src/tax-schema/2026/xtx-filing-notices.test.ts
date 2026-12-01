@@ -6,6 +6,7 @@ import {
   KOA130_FILING_NOTICE_TAGS,
   KOA210_FILING_NOTICE_TAGS,
   KOA220_FILING_NOTICE_TAGS,
+  XtxFilingNoticeTextMissingError,
   XtxFilingNoticeTextTooLongError,
   type XtxFilingNotices,
   type XtxFilingNoticeTags,
@@ -337,6 +338,45 @@ describe('buildFilingNoticeValues: 文字数の上限', () => {
   test('上限を超えて書かれない要素は文字数を検査しない', () => {
     const out = build({
       methodApplications: [...distinctApps(DETAIL_MAX), app({ memo: long(41) })],
+    });
+    expect(out.overflow).toHaveLength(1);
+  });
+});
+
+describe('buildFilingNoticeValues: 必須の欄', () => {
+  test.each([
+    ['AMM00030', { businessOrAssetType: '' }],
+    ['AMM00040', { assetClass: '' }],
+    ['AMM00050', { newMethod: '' }],
+    ['AMM00030', { businessOrAssetType: '  ' }],
+    ['AMM00040', { assetType: 'depreciable', assetClass: '\u3000' }],
+    ['AMM00050', { newMethod: '  ' }],
+  ] as [string, Partial<XtxMethodApplication>][])(
+    '%s が空のとき、そのタグで投げる',
+    (tag, overrides) => {
+      const notices = { methodApplications: [app(overrides)] };
+      expect(() => build(notices)).toThrow(XtxFilingNoticeTextMissingError);
+      try {
+        build(notices);
+      } catch (e) {
+        expect(e).toMatchObject({ tag });
+      }
+    },
+  );
+
+  test('有価証券と暗号資産は assetClass が空でも投げない', () => {
+    for (const assetType of ['securities', 'crypto'] as const) {
+      const out = build({ methodApplications: [app({ assetType, assetClass: '' })] });
+      expect(out.repeats.AMM00000?.[0]?.AMM00040).toBe('');
+    }
+  });
+
+  test('上限を超えて書かれない要素は必須の欄を検査しない', () => {
+    const out = build({
+      methodApplications: [
+        ...distinctApps(DETAIL_MAX),
+        app({ businessOrAssetType: '', assetClass: '', newMethod: '' }),
+      ],
     });
     expect(out.overflow).toHaveLength(1);
   });

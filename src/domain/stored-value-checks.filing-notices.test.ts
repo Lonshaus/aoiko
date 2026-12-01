@@ -166,3 +166,42 @@ describe('届出事項の保存値の検査', () => {
     ).toEqual([closureLabel, methodsLabel]);
   });
 });
+
+describe('届出事項の必須の欄の検査', () => {
+  const ASSET_TYPES = ['inventory', 'securities', 'crypto', 'depreciable'];
+
+  test.each(
+    ASSET_TYPES.flatMap((assetType) =>
+      ['businessOrAssetType', 'newMethod'].flatMap((key) =>
+        ['', '   ', '　'].map((value) => [assetType, key, value]),
+      ),
+    ),
+  )('%s: 事業の種類と新たな方法が空か空白だけなら見つける', (assetType, key, value) => {
+    expect(
+      validatePersonalDeductions(deductions(business({}, [app({ assetType, [key!]: value })]))),
+    ).toEqual([methodsLabel]);
+  });
+
+  test.each([
+    ['inventory', true],
+    ['depreciable', true],
+    ['securities', false],
+    ['crypto', false],
+  ])('%s で資産の区分が空のとき見つけるか: %s', (assetType, invalid) => {
+    for (const assetClass of ['', '  ']) {
+      expect(
+        validatePersonalDeductions(deductions(business({}, [app({ assetType, assetClass })]))),
+      ).toEqual(invalid ? [methodsLabel] : []);
+    }
+  });
+
+  test('任意の欄が空でも見つけない', () => {
+    expect(
+      validatePersonalDeductions(
+        deductions(
+          business({}, [app({ currentMethod: '', memo: '', currentAdoptedYear: undefined })]),
+        ),
+      ),
+    ).toEqual([]);
+  });
+});
