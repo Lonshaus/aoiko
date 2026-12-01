@@ -64,8 +64,10 @@
   import {
     ADOPTED_YEAR_MIN,
     FILING_NOTICE_YEAR_MAX,
+    type FilingNoticeRequiredField,
     isFilingNoticeDate,
     isFilingNoticeTextTooLong,
+    missingFilingNoticeFields,
     validatePersonalDeductions,
   } from '../domain/stored-value-checks';
   import {
@@ -839,6 +841,7 @@
       (n, a) =>
         n +
         NOTICE_TEXT_FIELDS.filter(([k, max]) => isFilingNoticeTextTooLong(a[k], max)).length +
+        missingFilingNoticeFields(a).length +
         Number(adoptedYearInvalid(a.currentAdoptedYear)),
       0,
     );
@@ -1044,11 +1047,18 @@
   </option>
 {/snippet}
 
-{#snippet noticeTextError(value: string, max: number)}
+{#snippet noticeTextError(
+  value: string,
+  max: number,
+  app: NoticeAppDraft,
+  field: FilingNoticeRequiredField | undefined,
+)}
   {#if isFilingNoticeTextTooLong(value, max)}
     <span class="block mt-1 text-xs text-destructive">
       {m.income_filing_notices_text_too_long({ max })}
     </span>
+  {:else if field !== undefined && missingFilingNoticeFields(app).includes(field)}
+    <span class="block mt-1 text-xs text-destructive">{m.income_filing_notices_required()}</span>
   {/if}
 {/snippet}
 
@@ -1134,7 +1144,12 @@
           bind:value={app.businessOrAssetType}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
-        {@render noticeTextError(app.businessOrAssetType, BUSINESS_OR_ASSET_TYPE_MAX)}
+        {@render noticeTextError(
+          app.businessOrAssetType,
+          BUSINESS_OR_ASSET_TYPE_MAX,
+          app,
+          'businessOrAssetType',
+        )}
       </label>
       <label class="block">
         <span class="text-xs text-muted-foreground">
@@ -1147,7 +1162,7 @@
           bind:value={app.assetClass}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
-        {@render noticeTextError(app.assetClass, ASSET_CLASS_MAX)}
+        {@render noticeTextError(app.assetClass, ASSET_CLASS_MAX, app, 'assetClass')}
       </label>
       <label class="block">
         <span class="text-xs text-muted-foreground">
@@ -1160,7 +1175,7 @@
           bind:value={app.newMethod}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
-        {@render noticeTextError(app.newMethod, NEW_METHOD_MAX)}
+        {@render noticeTextError(app.newMethod, NEW_METHOD_MAX, app, 'newMethod')}
       </label>
       <label class="block">
         <span class="text-xs text-muted-foreground">
@@ -1173,7 +1188,7 @@
           bind:value={app.currentMethod}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
-        {@render noticeTextError(app.currentMethod, CURRENT_METHOD_MAX)}
+        {@render noticeTextError(app.currentMethod, CURRENT_METHOD_MAX, app, undefined)}
       </label>
       <label class="block">
         <span class="text-xs text-muted-foreground">
@@ -1205,7 +1220,7 @@
           bind:value={app.memo}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         />
-        {@render noticeTextError(app.memo, MEMO_MAX)}
+        {@render noticeTextError(app.memo, MEMO_MAX, app, undefined)}
       </label>
       <button
         type="button"

@@ -99,6 +99,13 @@ function addApp(el: HTMLElement, key: 'business' | 'realEstate'): void {
   flushSync();
 }
 
+function fillRequired(el: HTMLElement, key: 'business' | 'realEstate', index: number): void {
+  const prefix = `filingNotice-${key}-app-${index}`;
+  fill(el, `${prefix}-businessOrAssetType`, '小売業');
+  fill(el, `${prefix}-assetClass`, '商品');
+  fill(el, `${prefix}-newMethod`, '先入先出法');
+}
+
 async function save(el: HTMLElement): Promise<void> {
   await waitFor(() => !saveButton(el).disabled);
   saveButton(el).click();
@@ -208,6 +215,7 @@ describe('届出事項の保存・再読込', () => {
     fill(el, 'filingNotice-business-app-0-memo', '令和8年分から');
     fill(el, 'filingNotice-business-app-1-newMethod', '削除する行');
     fill(el, 'filingNotice-business-app-2-assetType', 'crypto');
+    fill(el, 'filingNotice-business-app-2-businessOrAssetType', '暗号資産');
     fill(el, 'filingNotice-business-app-2-newMethod', '移動平均法');
     const part = el.querySelector('[data-filing-notices-part="business"]')!;
     const removeButtons = Array.from(part.querySelectorAll('button')).filter(
@@ -234,7 +242,7 @@ describe('届出事項の保存・再読込', () => {
           {
             kind: 'notice',
             assetType: 'crypto',
-            businessOrAssetType: '',
+            businessOrAssetType: '暗号資産',
             assetClass: '',
             newMethod: '移動平均法',
           },
@@ -260,7 +268,7 @@ describe('届出事項の保存・再読込', () => {
   test('事業用だけのときは realEstate を書かない', async () => {
     const el = await render(2026);
     addApp(el, 'business');
-    fill(el, 'filingNotice-business-app-0-newMethod', '先入先出法');
+    fillRequired(el, 'business', 0);
     await save(el);
     const stored = (await db.personalDeductions.get(2026))?.filingNotices;
     expect(stored).toBeDefined();
@@ -322,6 +330,7 @@ describe('年分を切り替えたときの届出欄', () => {
     check(el, 'filingNotice-business-closureChecked');
     fill(el, 'filingNotice-business-closureDate', '2026-06-30');
     addApp(el, 'business');
+    fillRequired(el, 'business', 0);
     fill(el, 'filingNotice-business-app-0-newMethod', '定額法');
     await save(el);
     expect((await db.personalDeductions.get(2026))?.filingNotices).toBeDefined();
@@ -468,6 +477,7 @@ describe('評価方法・償却方法の入力検査', () => {
   ])('採用した年 %s を入れたとき保存できるか: %s', async (value, ok) => {
     const el = await render(2026);
     addApp(el, 'business');
+    fillRequired(el, 'business', 0);
     fill(el, 'filingNotice-business-app-0-currentAdoptedYear', value);
     if (ok) {
       await save(el);
@@ -490,6 +500,7 @@ describe('評価方法・償却方法の入力検査', () => {
   ])('%s は %i 文字までで、超えると保存できない', async (key, max) => {
     const el = await render(2026);
     addApp(el, 'business');
+    fillRequired(el, 'business', 0);
     const name = `filingNotice-business-app-0-${key}`;
     fill(el, name, 'あ'.repeat(max));
     await save(el);
@@ -499,6 +510,75 @@ describe('評価方法・償却方法の入力検査', () => {
     expect(el.textContent).toContain(m.income_filing_notices_text_too_long({ max }));
     await waitFor(() => saveButton(el).disabled);
     expect(saveButton(el).disabled).toBe(true);
+  });
+});
+
+describe('評価方法・償却方法の必須の欄', () => {
+  const requiredFields = ['businessOrAssetType', 'assetClass', 'newMethod'];
+  const message = m.income_filing_notices_required();
+  const hasRequiredMessage = (el: HTMLElement, name: string, index = 0): boolean =>
+    (
+      field(el, `filingNotice-business-app-${index}-${name}`).closest('label')!.textContent ?? ''
+    ).includes(message);
+
+  test('追加したまま入力しない行は保存できず、必須の欄の下に案内を出す', async () => {
+    const el = await render(2026);
+    addApp(el, 'business');
+    for (const name of requiredFields) {
+      expect(hasRequiredMessage(el, name)).toBe(true);
+    }
+    expect(hasRequiredMessage(el, 'currentMethod')).toBe(false);
+    expect(hasRequiredMessage(el, 'memo')).toBe(false);
+    await expectSaveBlocked(el);
+    expect(await db.personalDeductions.get(2026)).toBeUndefined();
+  });
+
+  test('必須の欄を入力すると保存できる', async () => {
+    const el = await render(2026);
+    addApp(el, 'business');
+    fillRequired(el, 'business', 0);
+    for (const name of requiredFields) {
+      expect(hasRequiredMessage(el, name)).toBe(false);
+    }
+    await save(el);
+    expect(
+      (await db.personalDeductions.get(2026))?.filingNotices?.business?.methodApplications,
+    ).toEqual([
+      {
+        kind: 'notice',
+        assetType: 'inventory',
+        businessOrAssetType: '小売業',
+        assetClass: '商品',
+        newMethod: '先入先出法',
+      },
+    ]);
+  });
+
+  test('有価証券では資産の区分が空でも保存でき、案内も出ない', async () => {
+    const el = await render(2026);
+    addApp(el, 'business');
+    addApp(el, 'business');
+    fill(el, 'filingNotice-business-app-0-businessOrAssetType', '上場株式');
+    fill(el, 'filingNotice-business-app-0-newMethod', '移動平均法');
+    fill(el, 'filingNotice-business-app-1-businessOrAssetType', '建物');
+    fill(el, 'filingNotice-business-app-1-newMethod', '定額法');
+    expect(hasRequiredMessage(el, 'assetClass')).toBe(true);
+    expect(hasRequiredMessage(el, 'assetClass', 1)).toBe(true);
+
+    fill(el, 'filingNotice-business-app-0-assetType', 'securities');
+    expect(hasRequiredMessage(el, 'assetClass')).toBe(false);
+    fill(el, 'filingNotice-business-app-1-assetType', 'depreciable');
+    expect(hasRequiredMessage(el, 'assetClass', 1)).toBe(true);
+    await expectSaveBlocked(el);
+
+    fill(el, 'filingNotice-business-app-1-assetClass', '建物');
+    await save(el);
+    expect(
+      (await db.personalDeductions.get(2026))?.filingNotices?.business?.methodApplications,
+    ).toMatchObject([
+      { assetType: 'securities', assetClass: '' },
+      { assetType: 'depreciable', assetClass: '建物' },
+    ]);
   });
 });
 
