@@ -24,7 +24,10 @@ test('設定から同意取消後は再びモーダル表示', async ({ page }) 
   await page.goto('/');
   await acceptDisclaimer(page);
   await page.goto('/settings');
-  await page.getByRole('button', { name: /同意を取り消す/ }).click();
   // 取消はリロードを伴う実装
+  await Promise.all([
+    page.waitForEvent('load'),
+    page.getByRole('button', { name: /同意を取り消す/ }).click(),
+  ]);
   await expect(page.getByRole('dialog', { name: 'aoiko へようこそ' })).toBeVisible();
 });
