@@ -1,4 +1,5 @@
 import { fileToBase64, type ReceiptExtracted } from '../domain/ocr';
+import { initialTaxRows, type TaxRow } from '../domain/receipt-tax-rows';
 import { describeLlmError, isAbortError, type LlmImageInput } from '../domain/llm';
 import { downscaleForUpload } from '../lib/image-downscale';
 import { createReceiptExtractor, type ReceiptExtractor } from '../lib/receipt-extractor';
@@ -19,6 +20,7 @@ class ReceiptDraft {
   file = $state.raw<File | null>(null);
   preview = $state<string | null>(null);
   extracted = $state<ReceiptExtracted | null>(null);
+  taxRows = $state<TaxRow[]>([]);
   counterpartAccount = $state('5910'); // 既定は雑費
   knownAccount = $state('1110'); // 既定は現金
   lastEngine = $state<ReceiptExtractor['engine'] | null>(null);
@@ -40,6 +42,7 @@ class ReceiptDraft {
     }
     this.file = f;
     this.extracted = null;
+    this.taxRows = [];
     this.error = '';
     this.success = '';
     if (this.preview) {
@@ -91,6 +94,7 @@ class ReceiptDraft {
       });
       // 取消し後・画像の差し替え後に戻った結果は、別の画像のものとして書かない。
       if (!analysis.isCancelled(job) && prepared.file === this.file) {
+        this.taxRows = initialTaxRows(result);
         this.extracted = result;
         this.lastEngine = prepared.extractor.engine;
         outcome = 'done';
@@ -112,6 +116,16 @@ class ReceiptDraft {
     this.clear();
   }
 
+  addTaxRow(): void {
+    const used = new Set(this.taxRows.map((r) => r.rate));
+    const rate = [0.1, 0.08, 0].find((r) => !used.has(r)) ?? 0.1;
+    this.taxRows.push({ rate, amount: '' });
+  }
+
+  removeTaxRow(index: number): void {
+    this.taxRows.splice(index, 1);
+  }
+
   reset(): void {
     if (analysis.isRunning('receipt')) {
       analysis.cancel();
@@ -124,6 +138,7 @@ class ReceiptDraft {
 
   private clear(): void {
     this.extracted = null;
+    this.taxRows = [];
     this.file = null;
     if (this.preview) {
       URL.revokeObjectURL(this.preview);

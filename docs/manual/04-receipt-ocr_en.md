@@ -150,6 +150,7 @@ When done, **"2. Extracted result (editable)"** expands below:
 | Transaction date | Receipt date, `YYYY-MM-DD` |
 | Vendor | The store or vendor name (editable) |
 | Total amount (¥) | Tax-inclusive total (editable, integer) |
+| Amount by tax rate (tax included) | One row per tax rate (editable, see below) |
 | Invoice registration number | Shown only when a T+13 number is recognized (informational) |
 | Line items | Collapsible list if any (informational; not reflected in the entry) |
 <!-- only:browser -->
@@ -165,6 +166,16 @@ When done, **"2. Extracted result (editable)"** expands below:
 > - The OS's built-in text recognition, the other sub-engine, also extracts the **vendor** and **line items** on top of that. It returns the position and size of every word, so the line printed largest at the top of the receipt is taken as the vendor name, and rows between the top of the receipt and the total with a name on the left and an amount on the right are taken as items
 > - For both paths, raw OCR text is only held in memory as internal extraction data until you save the entry: it is not shown on any screen and not saved to the journal entry (description or memo)
 <!-- /only -->
+
+#### Amounts by tax rate
+
+Below the total, the **"Amount by tax rate (tax included)"** rows are listed. Each row holds the tax-inclusive amount for one rate, and saving creates one debit line per row.
+
+- Rows are filled in automatically only when the built-in rule engine reads per-rate amounts printed on the receipt, such as "8%対象 ¥540" and "10%対象 ¥1,100", and they add up to the total amount (Standard 10% first, then Reduced 8%). The AI engines do not fill them in
+- Otherwise a single row starts with the extracted tax rate, or "Out of scope" when no rate was read. Change its rate, or use "Add row", to match the receipt
+- Each row's rate can be "Standard 10%", "Reduced 8%" or "Out of scope". Use "Out of scope" for amounts that carry no consumption tax. Rows marked out of scope are not counted as input tax
+- While there is only one row, editing the total amount updates that row's amount too
+- If the row amounts do not add up to the total, two rows share a rate, or an amount is not an integer, an error is shown and "Save entry" stays disabled
 
 #### Built-in rule engine warning banner
 
@@ -193,7 +204,7 @@ For card payment, change **"Payment source"** to `2120 未払金` (Other payable
 
 ### 2-5. Save
 
-Click **"Save entry"** to confirm. A two-line entry (debit = expense / credit = payment source) is created and shown in the Home recent list.
+Click **"Save entry"** to confirm. An entry (debit = expense, one line per tax-rate row / credit = payment source) is created and shown in the Home recent list.
 
 > If an **invoice registration number** was extracted, the line is saved with its `invoiceCompliant` flag set to `true` (shown as "Qualified"; eligible for input tax credit under general taxation).
 
