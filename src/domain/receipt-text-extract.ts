@@ -1,4 +1,6 @@
 import type { ReceiptExtracted, ReceiptItem } from './ocr';
+import { extractAmountsByRate } from './receipt-tax-rows';
+import { closedTotal, decideTotal } from './receipt-total-check';
 // Tesseract（完全ローカル OCR）が吐く生テキストから領収書の構造化情報を
 // ルールベースで取り出す純関数。ブラウザ非依存・Vitest で網羅可能。
 //
@@ -115,8 +117,25 @@ const TOTAL_KEYWORDS_EXCLUDE = [
   'ポイント',
   '還元',
 ];
-
+// 全行を読んで確かめられた合計だけを、抽出した合計の代わりに採る。
 export function extractFromOcrText(text: string): ReceiptExtracted {
+  const result = extractFromOcrTextReleased(text);
+  return finalize(result, text.split('\n'));
+}
+// 税率ごとの金額も、全行から確かめた合計と一致するときだけ付ける。
+function finalize(result: ReceiptExtracted, lines: string[]): ReceiptExtracted {
+  const totalAmount = decideTotal(result.totalAmount, lines);
+  const final: ReceiptExtracted = { ...result, totalAmount };
+  const closed = closedTotal(lines);
+  if (closed !== undefined && String(closed.total) === totalAmount) {
+    const amountsByRate = extractAmountsByRate(lines, totalAmount);
+    if (amountsByRate !== undefined) {
+      final.amountsByRate = amountsByRate;
+    }
+  }
+  return final;
+}
+function extractFromOcrTextReleased(text: string): ReceiptExtracted {
   const lines = text.split(/\r?\n/);
   const result: ReceiptExtracted = {
     date: extractDate(text),
@@ -379,8 +398,15 @@ function detectSeparator(layout: OcrLayout): string {
 }
 
 export function extractFromOcrLayout(input: OcrLayout): ReceiptExtracted {
+  const result = extractFromOcrLayoutReleased(input);
+  return finalize(
+    result,
+    input.lines.map((line) => line.text),
+  );
+}
+function extractFromOcrLayoutReleased(input: OcrLayout): ReceiptExtracted {
   const layout = regroupWithSkew(input);
-  const result = extractFromOcrText(layout.text);
+  const result = extractFromOcrTextReleased(layout.text);
   const rows = layout.lines;
   const header = headerEnd(rows);
   const totalRow = findTotalRow(rows);

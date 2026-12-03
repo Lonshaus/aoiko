@@ -291,6 +291,89 @@ describe('端末内のエンジンの結果の検査', () => {
     await expect(extractor.extract(IMAGE)).rejects.toThrow(m.runner_invalid_result());
   });
 
+  describe('税率ごとの金額', () => {
+    const rates = [
+      { rate: 0.1, amount: '1100' },
+      { rate: 0.08, amount: '540' },
+    ];
+    const withRates = { ...base, totalAmount: '1640', amountsByRate: rates };
+
+    test('合計と一致する税率ごとの金額は組み直して通す', () => {
+      const out = localReceiptFromRunner(withRates);
+      expect(out).toEqual(withRates);
+      expect(out?.amountsByRate).not.toBe(rates);
+      expect(out?.amountsByRate?.[0]).not.toBe(rates[0]);
+    });
+
+    test('規則の読み取り結果は税率ごとの金額も含めてそのまま通す', () => {
+      const value = extractFromOcrText(
+        [
+          'テスト商店',
+          '2026年5月1日',
+          'パン 軽 ¥540',
+          '文具 ¥1,100',
+          '合計 ¥1,640',
+          '8%対象 ¥540',
+          '10%対象 ¥1,100',
+        ].join('\n'),
+      );
+      expect(value.amountsByRate).toHaveLength(2);
+      expect(localReceiptFromRunner(JSON.parse(JSON.stringify(value)))).toEqual(value);
+    });
+
+    test('合計と一致しなければ項目ごと落として通す', () => {
+      const out = localReceiptFromRunner({ ...withRates, totalAmount: '1000' });
+      expect(out).toEqual({ ...base, totalAmount: '1000' });
+      expect(out).not.toHaveProperty('amountsByRate');
+    });
+
+    test('税率が重複していれば項目ごと落として通す', () => {
+      const out = localReceiptFromRunner({
+        ...base,
+        totalAmount: '200',
+        amountsByRate: [
+          { rate: 0.1, amount: '100' },
+          { rate: 0.1, amount: '100' },
+        ],
+      });
+      expect(out).not.toHaveProperty('amountsByRate');
+    });
+
+    test('項目が無ければ従来と同じ組み直しになる', () => {
+      expect(localReceiptFromRunner({ ...base, totalAmount: '1640' })).toEqual({
+        ...base,
+        totalAmount: '1640',
+      });
+    });
+
+    test.each([
+      ['配列でない', { ...withRates, amountsByRate: { rate: 0.1, amount: '1640' } }],
+      ['行が配列でない', { ...withRates, amountsByRate: [[0.1, '1640']] }],
+      ['null', { ...withRates, amountsByRate: null }],
+      [
+        '行の余分な項目',
+        { ...withRates, totalAmount: '1100', amountsByRate: [{ rate: 0.1, amount: '1100', x: 1 }] },
+      ],
+      [
+        '行の項目が足りない',
+        { ...withRates, totalAmount: '1100', amountsByRate: [{ amount: '1100' }] },
+      ],
+      [
+        '文字列の税率',
+        { ...withRates, totalAmount: '1100', amountsByRate: [{ rate: '0.1', amount: '1100' }] },
+      ],
+      [
+        '数値の金額',
+        { ...withRates, totalAmount: '1100', amountsByRate: [{ rate: 0.1, amount: 1100 }] },
+      ],
+    ])('%s は invalid-result', async (_, value) => {
+      expect(localReceiptFromRunner(value)).toBeNull();
+      installBridge(async () => {}, { outcome: 'done', result: value });
+      const extractor = await createReceiptExtractor('rule', 'native');
+      await expect(extractor.extract(IMAGE)).rejects.toThrow(m.runner_invalid_result());
+    });
+  });
+
   test('受け取った値は使わず、新しいオブジェクトに組み直す', () => {
     const value = { ...base, items: [{ description: 'a', amount: '1' }] };
     const out = localReceiptFromRunner(value);

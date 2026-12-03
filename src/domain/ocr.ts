@@ -9,6 +9,12 @@ export interface ReceiptItem {
   amount: string;
 }
 
+export interface AmountByRate {
+  rate: 0.1 | 0.08;
+  /** その税率の税込合計、整数文字列 */
+  amount: string;
+}
+
 export interface ReceiptExtracted {
   /** YYYY-MM-DD、判別不能なら今日 */
   date: string;
@@ -22,6 +28,8 @@ export interface ReceiptExtracted {
   taxAmount?: string;
   /** 税率（0.08 / 0.1 等、推測値） */
   taxRate?: number;
+  /** 税率ごとの税込合計。合計と一致するときだけ入る */
+  amountsByRate?: AmountByRate[];
   /** 適格請求書発行事業者の登録番号（任意） */
   invoiceNumber?: string;
   /** その他のメモ */
