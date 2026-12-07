@@ -5,10 +5,16 @@ import {
   computeFileHash,
   DuplicateImportError,
   findOverlappingRows,
+  ImportAccountMissingError,
+  ImportFormatChangedError,
   type ImportRow,
 } from './import';
 import { reverseEntry } from './reverse';
 import type { ParsedTransaction } from '../parsers/types';
+import type { Account } from '../db/types';
+import { setSetting } from '../lib/settings';
+import { BUILTIN_DEFINITIONS } from '../parsers';
+import type { FormatFingerprint } from '../parsers/_declarative/resolve';
 
 const KNOWN_INFO = {
   parserName: 'sbi-hybrid',
@@ -300,5 +306,200 @@ describe('findOverlappingRows の金額の書き方（R8）', () => {
       KNOWN_INFO.knownAccountCode,
     );
     expect(flagged.has(0)).toBe(true);
+  });
+});
+
+describe('commitImport の expectedFormat', () => {
+  const BUILTIN: FormatFingerprint = {
+    name: 'sbi-hybrid',
+    origin: 'builtin',
+    recordId: null,
+    updatedAt: 0,
+    accountCode: '1130',
+    enabled: false,
+  };
+  const EDITED: FormatFingerprint = {
+    name: 'paypay',
+    origin: 'edited',
+    recordId: 'builtin:paypay',
+    updatedAt: 20,
+    accountCode: '1130',
+    enabled: true,
+  };
+  const EDITED_INFO = { ...KNOWN_INFO, parserName: 'paypay' };
+
+  function account(code: string, year: number): Account {
+    return { code, year, name: code, category: 'asset', displayOrder: 1 };
+  }
+
+  function rows(...dates: string[]): ImportRow[] {
+    return dates.map((date) => ({ transaction: tx({ date }), counterpartAccountCode: '5130' }));
+  }
+
+  async function seedEdited(): Promise<void> {
+    await db.csvFormats.add({
+      id: 'builtin:paypay',
+      builtinName: 'paypay',
+      definition: { ...structuredClone(BUILTIN_DEFINITIONS.get('paypay')!), accountCode: '1130' },
+      createdAt: 10,
+      updatedAt: 20,
+    });
+    await setSetting('customCsvFormatsEnabled', true);
+  }
+
+  async function expectNothingWritten(): Promise<void> {
+    expect(await db.journalEntries.count()).toBe(0);
+    expect(await db.journalLines.count()).toBe(0);
+    expect(await db.importBatches.count()).toBe(0);
+  }
+
+  beforeEach(async () => {
+    await db.accounts.bulkAdd([account('1130', 2026), account('5130', 2026)]);
+  });
+
+  const builtinChanges: [string, Partial<FormatFingerprint>][] = [
+    ['name', { name: 'mufg' }],
+    ['origin（edited）', { origin: 'edited' }],
+    ['origin（custom）', { origin: 'custom' }],
+    ['recordId', { recordId: 'builtin:sbi-hybrid' }],
+    ['updatedAt', { updatedAt: 1 }],
+    ['accountCode', { accountCode: '1140' }],
+    ['enabled', { enabled: true }],
+  ];
+
+  test.each(builtinChanges)('組み込み：%s が違えば書かずに断る', async (_label, change) => {
+    await expect(
+      commitImport({ ...KNOWN_INFO, fileHash: 'h' }, rows('2026-05-01'), {
+        expectedFormat: { ...BUILTIN, ...change },
+      }),
+    ).rejects.toThrow(ImportFormatChangedError);
+    await expectNothingWritten();
+  });
+
+  const editedChanges: [string, Partial<FormatFingerprint>][] = [
+    ['name', { name: 'smbc' }],
+    ['origin（組み込みに戻した）', { origin: 'builtin', recordId: null, updatedAt: 0 }],
+    ['recordId', { recordId: 'builtin:smbc' }],
+    ['updatedAt', { updatedAt: 21 }],
+    ['accountCode', { accountCode: '1140' }],
+    ['enabled', { enabled: false }],
+  ];
+
+  test.each(editedChanges)('編集した組み込み：%s が違えば書かずに断る', async (_label, change) => {
+    await seedEdited();
+    await expect(
+      commitImport({ ...EDITED_INFO, fileHash: 'h' }, rows('2026-05-01'), {
+        expectedFormat: { ...EDITED, ...change },
+      }),
+    ).rejects.toThrow(ImportFormatChangedError);
+    await expectNothingWritten();
+  });
+
+  test('DB の側が変わっていれば書かずに断る（編集・組み込みに戻す・設定 off・科目コード）', async () => {
+    const changes: (() => Promise<unknown>)[] = [
+      () => db.csvFormats.update('builtin:paypay', { updatedAt: 21 }),
+      () => db.csvFormats.delete('builtin:paypay'),
+      () => setSetting('customCsvFormatsEnabled', false),
+      async () => {
+        const row = await db.csvFormats.get('builtin:paypay');
+        await db.csvFormats.put({
+          ...row!,
+          definition: { ...row!.definition, accountCode: '1140' },
+        });
+      },
+    ];
+    for (const change of changes) {
+      await db.csvFormats.clear();
+      await seedEdited();
+      await change();
+      await expect(
+        commitImport({ ...EDITED_INFO, fileHash: 'h' }, rows('2026-05-01'), {
+          expectedFormat: EDITED,
+        }),
+      ).rejects.toThrow(ImportFormatChangedError);
+      await expectNothingWritten();
+    }
+  });
+
+  test('組み込みのまま設定を on にして編集した行ができていれば断る', async () => {
+    await setSetting('customCsvFormatsEnabled', true);
+    await db.csvFormats.add({
+      id: 'builtin:sbi-hybrid',
+      builtinName: 'sbi-hybrid',
+      definition: { ...structuredClone(BUILTIN_DEFINITIONS.get('paypay')!), accountCode: '1130' },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await expect(
+      commitImport({ ...KNOWN_INFO, fileHash: 'h' }, rows('2026-05-01'), {
+        expectedFormat: { ...BUILTIN, enabled: true },
+      }),
+    ).rejects.toThrow(ImportFormatChangedError);
+    await expectNothingWritten();
+  });
+
+  test.each([
+    ['parserName', { parserName: 'mufg' }],
+    ['knownAccountCode', { knownAccountCode: '1140' }],
+  ])('info の %s が記録した形式と違えば断る', async (_label, change) => {
+    await expect(
+      commitImport({ ...KNOWN_INFO, ...change, fileHash: 'h' }, rows('2026-05-01'), {
+        expectedFormat: BUILTIN,
+      }),
+    ).rejects.toThrow(ImportFormatChangedError);
+    await expectNothingWritten();
+  });
+
+  test('書く年度のどれかに科目コードが無ければ書かずに断る', async () => {
+    await db.accounts.add(account('5130', 2027));
+    const error = await commitImport(
+      { ...KNOWN_INFO, fileHash: 'h' },
+      rows('2026-05-01', '2027-01-10'),
+      { expectedFormat: BUILTIN },
+    ).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ImportAccountMissingError);
+    expect((error as ImportAccountMissingError).years).toEqual([2027]);
+    expect((error as ImportAccountMissingError).accountCode).toBe('1130');
+    await expectNothingWritten();
+  });
+
+  test('自年度に科目が無い年度は近い年度の科目で判定し、今と同じく書く', async () => {
+    const result = await commitImport(
+      { ...KNOWN_INFO, fileHash: 'h' },
+      rows('2026-05-01', '2027-01-10'),
+      { expectedFormat: BUILTIN },
+    );
+    expect(result.entryCount).toBe(2);
+  });
+
+  test('スキップする行の年度は確かめない', async () => {
+    await db.accounts.add(account('5130', 2027));
+    const [row2026, row2027] = rows('2026-05-01', '2027-01-10');
+    const result = await commitImport(
+      { ...KNOWN_INFO, fileHash: 'h' },
+      [row2026!, { ...row2027!, skip: true }],
+      { expectedFormat: BUILTIN },
+    );
+    expect(result.entryCount).toBe(1);
+  });
+
+  test('今の形式なら、編集した組み込みは組み込みの名前でバッチに記録する', async () => {
+    await seedEdited();
+    const result = await commitImport({ ...EDITED_INFO, fileHash: 'h' }, rows('2026-05-01'), {
+      expectedFormat: EDITED,
+    });
+    expect(result.entryCount).toBe(1);
+    const batches = await db.importBatches.toArray();
+    expect(batches.map((b) => b.parserName)).toEqual(['paypay']);
+    const lines = await db.journalLines.toArray();
+    expect(lines.filter((l) => l.side === 'debit').map((l) => l.accountCode)).toEqual(['1130']);
+  });
+
+  test('組み込みで設定が無いときは今と同じく書く', async () => {
+    const result = await commitImport({ ...KNOWN_INFO, fileHash: 'h' }, rows('2026-05-01'), {
+      expectedFormat: BUILTIN,
+    });
+    expect(result.entryCount).toBe(1);
+    expect((await db.importBatches.toArray()).map((b) => b.parserName)).toEqual(['sbi-hybrid']);
   });
 });

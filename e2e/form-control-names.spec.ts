@@ -100,6 +100,15 @@ async function addRowUnder(page: Page, heading: string): Promise<void> {
     .getByRole('button', { name: '＋追加' })
     .click();
 }
+// 復元した架空データには CSV 形式の設定が無いため、設定画面のチェックで有効にする。
+// 一覧が出るのは設定が保存された後なので、そこまで待ってから検査の再読み込みに進む。
+async function enableCustomCsvFormats(page: Page): Promise<void> {
+  await page.goto('/settings');
+  await waitForSettingsLoaded(page);
+  await page.locator('[name=customCsvFormatsEnabled]').check();
+  await page.locator('a[href="/csv-formats"]').click();
+  await expect(page.locator('#csvFormatBuiltinList')).toBeVisible();
+}
 const MOCK_GEMINI_MODEL = 'gemini-2.5-flash';
 // 設定の読み込みは入力欄を後から上書きするため、鍵より後に読む課税区分が反映されるのを待ってから入力する。
 async function waitForSettingsLoaded(page: Page): Promise<void> {
@@ -452,6 +461,49 @@ const CONDITIONAL_STATES: ReadonlyArray<{
       await expect(page.locator('[name=interimInstallment]')).toBeVisible();
       await page.getByRole('button', { name: '申告済みとしてロック' }).click();
       await expect(page.locator('[name=lockMethod]')).toBeVisible();
+    },
+  },
+  {
+    name: 'CSV 形式：設定で自作・編集した形式を有効にし、一覧を出す',
+    path: '/csv-formats',
+    before: enableCustomCsvFormats,
+    drive: async (page) => {
+      await expect(page.locator('#csvFormatBuiltinList > li')).toHaveCount(13);
+      await expect(page.locator('[name=csvFormatNewBase]')).toBeVisible();
+    },
+  },
+  {
+    name: 'CSV 形式：新規作成のフォームを開き、行を増やす欄をすべて 2 行以上にする',
+    path: '/csv-formats',
+    before: enableCustomCsvFormats,
+    drive: async (page, observe) => {
+      await page.locator('button[name=csvFormatNew]').click();
+      await expect(page.locator('[name=csvFormatDisplayName]')).toBeVisible();
+      await page.locator('button[name=csvFormatMemoPartAdd]').click();
+      await page.locator('button[name=csvFormatMemoPartAdd]').click();
+      for (const name of [
+        'csvFormatRequiredColumnAdd',
+        'csvFormatEmptyValueAdd',
+        'csvFormatEmptyValueAdd',
+        'csvFormatDescriptionAdd',
+        'csvFormatAmountSourceAdd',
+        'csvFormatMemo-0-excludeAdd',
+        'csvFormatMemo-0-excludeAdd',
+        'csvFormatMemo-1-excludeAdd',
+        'csvFormatMemo-1-excludeAdd',
+      ]) {
+        await page.locator(`button[name="${name}"]`).click();
+      }
+      await expect(page.locator('[name="csvFormatMemo-1-exclude-1"]')).toBeVisible();
+      await expect(page.locator('[name="csvFormatAmountSource-1-column"]')).toBeVisible();
+      await observe();
+      await page.locator('[name=csvFormatHeaderMode]').selectOption('none');
+      await page.locator('button[name=csvFormatColumnNameAdd]').click();
+      await expect(page.locator('[name="csvFormatColumnName-1"]')).toBeVisible();
+      await page.locator('[name=csvFormatAmountMode]').selectOption('split');
+      await page.locator('[name=csvFormatInOnlyWhenEnabled]').check();
+      await page.locator('button[name=csvFormatInOnlyWhenKeywordAdd]').click();
+      await expect(page.locator('[name="csvFormatInOnlyWhenKeyword-1"]')).toBeVisible();
     },
   },
 ];

@@ -17,6 +17,42 @@ describe('restore-notice', () => {
     stashRestoreNotice({ tables: 12, rows: 3400, missingBlobCount: 2 });
     expect(takeRestoreNotice()).toEqual({ tables: 12, rows: 3400, missingBlobCount: 2 });
   });
+  test('CSV 形式の件数も預けて取り出せる', () => {
+    const notice = {
+      tables: 3,
+      rows: 40,
+      missingBlobCount: 0,
+      csvFormatsSkipped: 2,
+      csvFormatsConverted: 1,
+    };
+    stashRestoreNotice(notice);
+    expect(takeRestoreNotice()).toEqual(notice);
+  });
+  // CSV 形式の件数を持たないバージョンが預けた通知も読む。
+  test('CSV 形式の件数が無い通知もそのまま読める', () => {
+    sessionStorage.setItem(KEY, JSON.stringify({ tables: 2, rows: 5, missingBlobCount: 1 }));
+    expect(takeRestoreNotice()).toEqual({ tables: 2, rows: 5, missingBlobCount: 1 });
+  });
+
+  test('CSV 形式の件数が数値でなければその欄だけ捨てる', () => {
+    sessionStorage.setItem(
+      KEY,
+      JSON.stringify({
+        tables: 2,
+        rows: 5,
+        missingBlobCount: 0,
+        csvFormatsSkipped: '3',
+        csvFormatsConverted: 4,
+        extra: true,
+      }),
+    );
+    expect(takeRestoreNotice()).toEqual({
+      tables: 2,
+      rows: 5,
+      missingBlobCount: 0,
+      csvFormatsConverted: 4,
+    });
+  });
   // 残したままだと、以後の再読み込みのたびに同じ復元完了メッセージが出続ける。
   test('一度取り出したら消える', () => {
     stashRestoreNotice({ tables: 1, rows: 1, missingBlobCount: 0 });

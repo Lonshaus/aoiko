@@ -53,29 +53,6 @@ export function buildRawRow(header: string[], row: string[]): Record<string, str
   }
   return result;
 }
-// 必須列のインデックスを取得。1 つでも欠けたら早期に投げる。
-export function requireColumns(
-  header: string[],
-  names: readonly string[],
-  parserDisplayName: string,
-): Record<string, number> {
-  const indices: Record<string, number> = {};
-  const missing: string[] = [];
-  for (const name of names) {
-    const idx = header.indexOf(name);
-    if (idx < 0) {
-      missing.push(name);
-    } else {
-      indices[name] = idx;
-    }
-  }
-  if (missing.length > 0) {
-    throw new Error(
-      `${parserDisplayName} の CSV ヘッダー形式と一致しません（不足列：${missing.join(', ')}）`,
-    );
-  }
-  return indices;
-}
 // オプショナル列のインデックス。無ければ -1。
 export function optionalColumn(header: string[], name: string): number {
   return header.indexOf(name);
@@ -90,8 +67,8 @@ export function findHeaderRow(
 ): number {
   const limit = Math.min(rows.length, searchLimit);
   for (let i = 0; i < limit; i++) {
-    const cells = (rows[i] ?? []).map((c) => c.trim());
-    if (required.every((name) => cells.includes(name))) {
+    const cells = new Set((rows[i] ?? []).map((c) => c.trim()));
+    if (required.every((name) => cells.has(name))) {
       return i;
     }
   }

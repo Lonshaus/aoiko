@@ -2,6 +2,7 @@ import type { BackupPayload } from '../backup';
 import {
   ATTACHMENT_TABLES,
   BOOK_TABLES,
+  BOOK_TABLES_ADDED_LATER,
   DEVICE_ONLY_TABLES,
   FULL_PAYLOAD_VERSION,
   hasFullPayloadParts,
@@ -11,9 +12,19 @@ import {
   sortBackupParts,
   type BackupPartId,
 } from '../backup/parts';
+import type { CsvFormatRecord } from '../db/types';
 import type { Decimal } from '../lib/decimal';
 import { parseLegacyLineAmount } from '../lib/amount-input';
+import { newId } from '../lib/id';
 import { m } from '../paraglide/messages';
+import { BUILTIN_DEFINITIONS } from '../parsers';
+import {
+  BUILTIN_FORMAT_ID,
+  BUILTIN_PREFIX,
+  CUSTOM_FORMAT_ID,
+  MAX_CSV_FORMATS,
+} from '../parsers/_declarative/record';
+import { validateParserDefinition } from '../parsers/_declarative/validate';
 import { checkRow, clip, describeValue, upgradeLegacyRow } from './restore-schema';
 // 復元前のスキーマ検証。全消去の前に呼び、不正なバックアップで既存データを失うのを防ぐ。
 // 既知の表は列の仕様（restore-schema.ts）で型まで確かめ、settings は復元する区分のキーだけを
@@ -54,6 +65,7 @@ export const PRIMARY_KEY: Readonly<Record<string, string | readonly string[]>> =
   budgets: ['year', 'month'],
   arApEntries: 'id',
   invoices: 'id',
+  csvFormats: 'id',
 };
 // 意図的に復元しないテーブル。PRIMARY_KEY に載せないことで「無視される」を利用している。
 // 載せてしまうと、手で書き換えたバックアップから別端末のスタンプを持ち込めてしまう。
@@ -298,9 +310,99 @@ function assertPrimaryKey(
     fail(table, i, problem);
   }
 }
+export { MAX_CSV_FORMATS };
+
+export interface CsvFormatRestoreReport {
+  skipped: number;
+  converted: number;
+}
+// checkRow を通った行の id と builtinName の対応を確かめる。
+function csvFormatRowProblem(r: Record<string, unknown>): string | null {
+  const id = r.id as string;
+  const builtinName = Object.hasOwn(r, 'builtinName') ? r.builtinName : undefined;
+  if (BUILTIN_FORMAT_ID.test(id)) {
+    return builtinName === id.slice(BUILTIN_PREFIX.length)
+      ? null
+      : `builtinName が id と一致しません：${describeValue(builtinName)}`;
+  }
+  if (!CUSTOM_FORMAT_ID.test(id)) {
+    return `id の形式が不正：${describeValue(id)}`;
+  }
+  return builtinName === undefined ? null : 'builtinName は builtin: の id にしか付けられません';
+}
+/**
+ * 形の崩れた行はバックアップごと断る。形は正しくてもこのバージョンで読めない定義
+ * （新しい schemaVersion を含む）は、帳簿の復元を止めずに飛ばして数える。
+ * 残す行は確かめた欄だけで組み直し、余分な欄は書き込まない。組み込みに無い builtin: 行は
+ * finishCsvFormats で自作の形式に移す。
+ */
+function acceptCsvFormat(
+  r: Record<string, unknown>,
+  i: number,
+  report: CsvFormatRestoreReport,
+): CsvFormatRecord | null {
+  const problem = csvFormatRowProblem(r);
+  if (problem !== null) {
+    fail('csvFormats', i, problem);
+  }
+  const checked = validateParserDefinition(r.definition);
+  if (!checked.ok) {
+    report.skipped += 1;
+    return null;
+  }
+  const base = {
+    definition: checked.definition,
+    createdAt: r.createdAt as number,
+    updatedAt: r.updatedAt as number,
+  };
+  const builtinName = typeof r.builtinName === 'string' ? r.builtinName : undefined;
+  if (builtinName === undefined) {
+    return { id: r.id as string, ...base };
+  }
+  return { id: r.id as string, builtinName, ...base };
+}
+/**
+ * 読めた行は同じ id なら後の行だけを残し、残った行のうち上限を超えた分をバックアップの順に
+ * 飛ばして数える。重複を先に除くので、同じ id の行が上限の枠を使わない。
+ */
+function finishCsvFormats(
+  accepted: readonly CsvFormatRecord[],
+  report: CsvFormatRestoreReport,
+): CsvFormatRecord[] {
+  const byId = new Map<string, CsvFormatRecord>();
+  for (const format of accepted) {
+    if (byId.delete(format.id)) {
+      report.skipped += 1;
+    }
+    byId.set(format.id, format);
+  }
+  const survivors = [...byId.values()];
+  if (survivors.length > MAX_CSV_FORMATS) {
+    report.skipped += survivors.length - MAX_CSV_FORMATS;
+  }
+  return survivors.slice(0, MAX_CSV_FORMATS).map((format) => {
+    // このバージョンに無い組み込み形式を編集したものは、自作の形式として残す。
+    if (format.builtinName === undefined || BUILTIN_DEFINITIONS.has(format.builtinName)) {
+      return format;
+    }
+    report.converted += 1;
+    return {
+      id: `custom-${newId()}`,
+      definition: format.definition,
+      createdAt: format.createdAt,
+      updatedAt: format.updatedAt,
+    };
+  });
+}
 // 1 表分を確かめ、旧形式を直した行の配列を返す。
-function validateRows(name: string, key: string | readonly string[], rows: unknown[]): unknown[] {
+function validateRows(
+  name: string,
+  key: string | readonly string[],
+  rows: unknown[],
+  report: CsvFormatRestoreReport,
+): unknown[] {
   const kept: unknown[] = [];
+  const formats: CsvFormatRecord[] = [];
   rows.forEach((r, i) => {
     assertPrimaryKey(name, key, r, i);
     if (name === 'journalEntries') {
@@ -320,8 +422,18 @@ function validateRows(name: string, key: string | readonly string[], rows: unkno
     if (detail !== null) {
       fail(name, i, detail);
     }
+    if (name === 'csvFormats') {
+      const format = acceptCsvFormat(r, i, report);
+      if (format !== null) {
+        formats.push(format);
+      }
+      return;
+    }
     kept.push(r);
   });
+  if (name === 'csvFormats') {
+    return finishCsvFormats(formats, report);
+  }
   return kept;
 }
 /**
@@ -329,6 +441,17 @@ function validateRows(name: string, key: string | readonly string[], rows: unkno
  * （呼出元は全消去の前に呼び、以降は返した複製だけを読む）。
  */
 export function validateBackupPayload(payload: BackupPayload): BackupPayload {
+  return validateBackupPayloadWithReport(payload).copy;
+}
+/**
+ * validateBackupPayload と同じ検証をし、飛ばした CSV 形式と自作の形式へ移した CSV 形式の
+ * 件数も返す。移した行の id は呼ぶたびに作り直す。
+ */
+export function validateBackupPayloadWithReport(payload: BackupPayload): {
+  copy: BackupPayload;
+  csvFormats: CsvFormatRestoreReport;
+} {
+  const report: CsvFormatRestoreReport = { skipped: 0, converted: 0 };
   assertPlainTree(payload);
   if (!Object.hasOwn(payload, 'tables') || !isObject(payload.tables)) {
     throw new BackupValidationError(m.error_backup_tables_not_object());
@@ -344,14 +467,14 @@ export function validateBackupPayload(payload: BackupPayload): BackupPayload {
     if (key === undefined) {
       continue;
     }
-    tables[name] = validateRows(name, key, rows);
+    tables[name] = validateRows(name, key, rows, report);
   }
   const entries = Object.hasOwn(tables, 'journalEntries') ? tables.journalEntries : undefined;
   const lines = Object.hasOwn(tables, 'journalLines') ? tables.journalLines : undefined;
   if (Array.isArray(entries) && Array.isArray(lines)) {
     validateLineReferences(entries, lines);
   }
-  return copy;
+  return { copy, csvFormats: report };
 }
 
 function failParts(): never {
@@ -385,8 +508,12 @@ export function resolveBackupParts(copy: BackupPayload): BackupPartId[] {
     if (copy.version === FULL_PAYLOAD_VERSION && !hasFullPayloadParts(parts)) {
       failParts();
     }
-    // 名乗った区分の表が欠けていると、その区分を消したまま書き戻せない。
-    if (parts.has('books') && !BOOK_TABLES.every((name) => hasTable(tables, name))) {
+    // 名乗った区分の表が欠けていると、その区分を消したまま書き戻せない。後から加えた表は
+    // それより前のバックアップに無いので問わない。
+    if (
+      parts.has('books') &&
+      !BOOK_TABLES.every((name) => BOOK_TABLES_ADDED_LATER.has(name) || hasTable(tables, name))
+    ) {
       failParts();
     }
     if (parts.has('attachments') && !ATTACHMENT_TABLES.every((name) => hasTable(tables, name))) {

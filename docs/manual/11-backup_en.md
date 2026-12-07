@@ -158,7 +158,7 @@ Under **Settings > Backup > "Items to include in backups"**, choose what automat
 
 | Item | Contents | Default |
 |---|---|---|
-| **Bookkeeping data** | Journal entries, accounts, vendors, fixed assets, deductions, budgets, receivables and payables, invoices, import rules, and more | Always on (cannot be unchecked) |
+| **Bookkeeping data** | Journal entries, accounts, vendors, fixed assets, deductions, budgets, receivables and payables, invoices, import rules, CSV formats, and more | Always on (cannot be unchecked) |
 | **Receipt photos** | Available only together with bookkeeping data | Included |
 | **Business and filing settings** | Working year, filing method, consumption tax, business details, home-office ratios, and more | Included |
 | **AI and external sending settings** | AI engine, endpoint, models, and receipt reading method | Included |
@@ -252,6 +252,7 @@ If a backup folder is already configured, click **"Restore from backup folder"**
 - **Backups without item information**: for a backup written by an earlier version, the contained items are worked out from its contents. "Bookkeeping data", "Business and filing settings", and "AI and external sending settings" are always listed, "Receipt photos" when it has a receipts table, and "API keys" and "Filer info" when it has those setting values. So selecting "AI and external sending settings" from a backup that has no AI settings returns the AI engine and endpoint to their defaults
 - **Receipt photos in a legacy (plain-JSON) backup**: a legacy plain-JSON backup does not contain the photo files themselves. If it holds only the photo records, "Receipt photos" is selected from the start, and restoring as is replaces this device's photos with empty ones. Uncheck "Receipt photos" to keep this device's photos. The ledger data itself — entries, amounts, etc. — restores normally
 - **Device-specific settings do not move**: the disclaimer consent, confirmations you turned off with "Don't ask again" and similar, the backup folder and the choice of items to include in backups, the "Got it" of the stored data check, and the like are not in backups, and restoring leaves this device's values unchanged
+- **CSV formats**: custom and edited CSV formats are restored together with "Bookkeeping data", and this device's CSV formats are replaced by the backup's. The following are not restored, and their total count is shown on the Settings screen after the restore: formats this version cannot read, all but the last readable copy when the same format appears more than once, and formats beyond the limit of 200. Edited versions of built-in formats this version does not have are restored as custom formats, and that count is shown too. Neither count is shown when it is 0. The on/off setting **"Use custom and edited CSV formats"** is restored together with "Business and filing settings"
 - **Always export manually first** if work is in progress
 - After restoring, do the BS consistency check ([06. § 4-1](06-reports_en.md#4-1-mismatch-warning))
 - If the restored data has an amount of ¥100 trillion or more, or an unreadable amount, the stored data check ([§ 5-5](#5-5-stored-data-check)) lists the items concerned after the app reloads

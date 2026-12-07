@@ -34,9 +34,13 @@ const { parserA, parserB, adapterRef } = vi.hoisted(() => {
   };
 });
 
-vi.mock('../parsers', () => ({
-  PARSERS: [parserA, parserB],
-  findParser: (name: string) => [parserA, parserB].find((p) => p.name === name) ?? null,
+vi.mock('./csv-formats.svelte', async () => {
+  const { FakeCsvFormatsStore } = await import('./csv-formats.test-helper');
+  return { csvFormats: new FakeCsvFormatsStore([parserA, parserB]) };
+});
+vi.mock('../db/year-accounts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../db/year-accounts')>()),
+  findYearsMissingAccount: async () => [],
 }));
 
 vi.mock('../lib/llm-adapter', () => {
