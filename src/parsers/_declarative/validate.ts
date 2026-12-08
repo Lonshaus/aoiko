@@ -54,7 +54,7 @@ const SIGNED_KEYS = ['mode', 'sources'];
 const SPLIT_KEYS = ['mode', 'outColumn', 'inColumn', 'precedence', 'inOnlyWhen'];
 const SPLIT_REQUIRED = ['mode', 'outColumn', 'inColumn', 'precedence'];
 const PLACEHOLDER = '{value}';
-// 表示名と科目コードでは、見えない文字と空白に見える文字を弾く。異体字セレクタは絵文字や IVS で使うので許す。
+// 表示名・科目コード・列名では、見えない文字と空白に見える文字を弾く。異体字セレクタは絵文字や IVS で使うので許す。
 const INVISIBLE_CHAR =
   /[\p{Cf}\p{Zl}\p{Zp}\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0]/u;
 const BAD_SPACING = /^\s|\s$|\s\s/u;
@@ -169,12 +169,24 @@ function readText(
   return input;
 }
 
+function readColumnName(c: Collector, input: unknown, path: string): string | null {
+  const t = readText(c, input, path, 1, L.textMax);
+  if (t === null) {
+    return null;
+  }
+  if (INVISIBLE_CHAR.test(t)) {
+    return c.add(path, 'invisible_char');
+  }
+  return t;
+}
+
 function readTextList(
   c: Collector,
   input: unknown,
   path: string,
   min: number,
   max: number,
+  columnNames = false,
 ): string[] | null {
   const list = readList(c, input, path, min, max);
   if (!list) {
@@ -183,7 +195,8 @@ function readTextList(
   const out: string[] = [];
   let bad = false;
   list.forEach((v, i) => {
-    const t = readText(c, v, `${path}[${i}]`, 1, L.textMax);
+    const item = `${path}[${i}]`;
+    const t = columnNames ? readColumnName(c, v, item) : readText(c, v, item, 1, L.textMax);
     if (t === null) {
       bad = true;
     } else {
@@ -224,7 +237,7 @@ function readRef(c: Collector, input: unknown, path: string, kind: RefKind): Col
     if (typeof input !== 'string') {
       return c.add(path, 'column_ref_type');
     }
-    return readText(c, input, path, 1, L.textMax);
+    return readColumnName(c, input, path);
   }
   if (kind.kind === 'index') {
     if (typeof input !== 'number') {
@@ -239,7 +252,7 @@ function readRef(c: Collector, input: unknown, path: string, kind: RefKind): Col
     return input;
   }
   if (typeof input === 'string') {
-    return readText(c, input, path, 1, L.textMax);
+    return readColumnName(c, input, path);
   }
   if (typeof input === 'number' && Number.isInteger(input) && input >= 0) {
     return input;
@@ -261,7 +274,14 @@ function readHeader(
   if (mode === 'firstRow' || mode === 'search') {
     const o = readObject(c, input, 'header', NAMED_HEADER_KEYS, NAMED_HEADER_KEYS);
     const required = o
-      ? readTextList(c, o.get('requiredColumns'), 'header.requiredColumns', 1, L.requiredColumnsMax)
+      ? readTextList(
+          c,
+          o.get('requiredColumns'),
+          'header.requiredColumns',
+          1,
+          L.requiredColumnsMax,
+          true,
+        )
       : null;
     return {
       header: required ? { mode, requiredColumns: required } : null,
@@ -280,6 +300,7 @@ function readHeader(
       'header.columnNames',
       minColumns ?? 1,
       L.columnsMax,
+      true,
     );
     const flag = o.get('firstRowMustNotBeDate');
     if (typeof flag !== 'boolean') {

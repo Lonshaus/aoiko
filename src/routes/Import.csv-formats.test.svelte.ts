@@ -167,23 +167,42 @@ async function expectNothingWritten(): Promise<void> {
   expect(await db.importBatches.count()).toBe(0);
 }
 
-function customRecord(): CsvFormatRecord {
-  return { id: CUSTOM_ID, definition: CUSTOM_DEFINITION, createdAt: 1, updatedAt: 10 };
+function customRecord(definition: ParserDefinition = CUSTOM_DEFINITION): CsvFormatRecord {
+  return { id: CUSTOM_ID, definition, createdAt: 1, updatedAt: 10 };
 }
 // 本物の Dexie に自作の形式と設定を置き、それと同じ一覧を差し替えの一覧に流す。
-async function useCustomFormat(): Promise<void> {
-  await db.csvFormats.add(customRecord());
+async function useCustomFormat(definition: ParserDefinition = CUSTOM_DEFINITION): Promise<void> {
+  await db.csvFormats.add(customRecord(definition));
   await setSetting('customCsvFormatsEnabled', true);
   csvFormats.emit({
     enabled: true,
     available: [
       ...builtinEntries([parserA, parserB]),
-      ...resolveFormats(new Map(), [customRecord()], true),
+      ...resolveFormats(new Map(), [customRecord(definition)], true),
     ],
   });
   flushSync();
   changeParser(CUSTOM_ID);
   expect(importDraft.selectedParserName).toBe(CUSTOM_ID);
+}
+
+// happy-dom は file input の value 代入を常に '' に固定し呼び出し自体を記録しないため、プロトタイプの setter に委譲するインスタンス直下の accessor で呼び出しを記録する。
+function spyOnValueSetter(input: HTMLInputElement): string[] {
+  const proto = Object.getPrototypeOf(input) as object;
+  const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (!desc?.get || !desc.set) {
+    throw new Error('value のプロパティ記述子が取得できない');
+  }
+  const calls: string[] = [];
+  Object.defineProperty(input, 'value', {
+    configurable: true,
+    get: () => desc.get!.call(input),
+    set: (v: string) => {
+      calls.push(v);
+      desc.set!.call(input, v);
+    },
+  });
+  return calls;
 }
 
 async function seedRule(): Promise<void> {
@@ -357,5 +376,75 @@ describe('読み込んだときの形式でしか書かない', () => {
         ],
       });
     });
+  });
+});
+
+describe('読み込みに失敗したとき', () => {
+  test('形式と合わない CSV はエラーを読み上げ対象で出し、input を空にして同じファイルを選び直せる', async () => {
+    await useCustomFormat();
+    const input = c().querySelector('input[type="file"]') as HTMLInputElement;
+    const calls = spyOnValueSetter(input);
+    const file = new File(['年月日,内容,金額\n2026/05/01,店,100'], 'a.csv', { type: 'text/csv' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => importDraft.error !== '');
+    flushSync();
+
+    const message = m.error_csv_header_mismatch({ name: '自作の銀行', columns: '日付' });
+    expect(importDraft.error).toBe(message);
+    const alert = c().querySelector('[role="alert"]');
+    expect(alert?.textContent?.trim()).toBe(message);
+    expect(calls).toEqual(['']);
+  });
+});
+
+describe('ヘッダーに無い列', () => {
+  const definition: ParserDefinition = {
+    ...CUSTOM_DEFINITION,
+    description: ['摘要', '内容'],
+    amount: {
+      mode: 'signed',
+      sources: [
+        { column: '金額', defaultSide: 'credit' },
+        { column: '払戻', defaultSide: 'debit' },
+      ],
+    },
+    balance: '残高',
+    memo: { parts: [{ column: 'メモ', exclude: [] }], separator: ' / ' },
+  };
+
+  test('摘要・金額の列で CSV に無いものを通知し、メモと残高は挙げない。破棄すると消える', async () => {
+    await useCustomFormat(definition);
+    await loadFile(CUSTOM_CSV);
+
+    const notice = c().querySelector('[data-testid="import-missing-columns"]');
+    expect(notice?.textContent?.trim()).toBe(
+      `⚠ ${m.import_missing_columns_notice({ columns: '摘要, 払戻' })}`,
+    );
+    expect(m.import_missing_columns_notice({ columns: '摘要, 払戻' })).toBe(
+      'この CSV には次の列がないため、その値は読み込まれていません：摘要, 払戻',
+    );
+    expect(rowDates()).toEqual(['2026-05-01', '2026-05-02']);
+
+    importDraft.reset();
+    flushSync();
+    expect(c().querySelector('[data-testid="import-missing-columns"]')).toBeNull();
+  });
+
+  test('列名は文字として出し、長い名前は先頭 40 文字に縮める', async () => {
+    const long = `<b>${'長'.repeat(50)}`;
+    await useCustomFormat({ ...definition, description: [long, '内容'] });
+    await loadFile(['日付,内容,金額,払戻', '2026/05/01,店,1000,']);
+
+    const notice = c().querySelector('[data-testid="import-missing-columns"]')!;
+    expect(notice.querySelector('b')).toBeNull();
+    expect(notice.textContent).toContain(`<b>${'長'.repeat(37)}…`);
+    expect(notice.textContent).not.toContain('長'.repeat(38));
+  });
+
+  test('すべての列があれば通知しない', async () => {
+    await useCustomFormat(definition);
+    await loadFile(['日付,内容,金額,摘要,払戻', '2026/05/01,店,1000,a,']);
+    expect(c().querySelector('[data-testid="import-missing-columns"]')).toBeNull();
   });
 });

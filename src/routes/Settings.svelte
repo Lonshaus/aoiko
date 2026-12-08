@@ -40,7 +40,7 @@
   import { nativeBridge } from '../lib/native-bridge';
   import { readPreviewPlatform, writePreviewPlatform } from '../lib/doc-preview';
   import { isPlatform, PLATFORMS, type Platform } from '../lib/build-only';
-  import { formatBytes } from '../lib/file-limit';
+  import { formatBytesOverLimit } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
   import { describeLlmError } from '../domain/llm';
   import {
@@ -2509,10 +2509,7 @@
       restoreApplyButton?.scrollIntoView({ block: 'center' });
     } catch (err) {
       if (err instanceof BackupTooLargeError) {
-        restoreError = m.common_file_too_large({
-          size: formatBytes(err.fileSize),
-          limit: formatBytes(err.limit),
-        });
+        restoreError = m.common_file_too_large(formatBytesOverLimit(err.fileSize, err.limit));
         input.value = '';
       } else if (err instanceof BackupCorruptError) {
         restoreError = m.settings_restore_corrupt({ count: err.entryNames.length });

@@ -387,6 +387,7 @@
     {#if draft.error}
       <div
         class="border border-destructive bg-destructive/10 text-destructive rounded-lg px-4 py-2 text-sm"
+        role="alert"
       >
         {draft.error}
       </div>
@@ -451,6 +452,16 @@
         })}
       </div>
     {/if}
+    {#if draft.missingColumns.length > 0}
+      <div
+        class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm"
+        data-testid="import-missing-columns"
+      >
+        ⚠ {m.import_missing_columns_notice({
+          columns: draft.missingColumns.map((c) => shortPattern(c)).join(', '),
+        })}
+      </div>
+    {/if}
     {#if draft.parserChangedNotice}
       <div
         class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm"
@@ -499,13 +510,13 @@
       </div>
 
       <ScrollX>
-        <table class="w-full min-w-[916px] table-fixed text-sm">
+        <table class="w-full min-w-[1028px] table-fixed text-sm">
           <thead>
             <tr class="text-xs text-muted-foreground">
               <th class="text-left font-normal px-3 py-2 w-[6.5rem]">{m.journal_th_date()}</th>
               <th class="text-left font-normal px-3 py-2">{m.journal_th_description()}</th>
               <th class="text-right font-normal px-3 py-2 w-[7.5rem]">{m.journal_th_amount()}</th>
-              <th class="text-left font-normal px-3 py-2 w-64">{m.import_th_counterpart()}</th>
+              <th class="text-left font-normal px-3 py-2 w-[23rem]">{m.import_th_counterpart()}</th>
               <th class="text-left font-normal px-3 py-2 w-36">{m.import_th_tax()}</th>
               <th class="text-center font-normal px-3 py-2 w-[3.5rem]">{m.import_th_skip()}</th>
             </tr>
@@ -554,7 +565,7 @@
                       ariaLabel={m.import_th_counterpart()}
                       onchange={() => onCounterpartAccountChange(row)}
                       disabled={row.skip}
-                      class="w-48 shrink-0 px-2 py-1 bg-background border rounded text-foreground text-sm disabled:opacity-50"
+                      class="w-72 shrink-0 px-2 py-1 bg-background border rounded text-foreground text-sm disabled:opacity-50"
                     />
                     {#if row.matchedRuleId}
                       <span

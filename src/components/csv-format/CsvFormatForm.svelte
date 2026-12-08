@@ -8,7 +8,7 @@
   import { m } from '../../paraglide/messages';
   import { parseCsv } from '../../lib/csv';
   import { decodeCsv } from '../../lib/encoding';
-  import { formatBytes, MAX_CSV_BYTES } from '../../lib/file-limit';
+  import { formatBytesOverLimit, MAX_CSV_BYTES } from '../../lib/file-limit';
   import { collidesWithBuiltin } from '../../domain/csv-formats-file';
   import { definitionParser } from '../../parsers/_declarative/engine';
   import type { ParserDefinition, Side } from '../../parsers/_declarative/types';
@@ -23,7 +23,6 @@
     fromFormModel,
     switchHeaderMode,
     toFormModel,
-    type FormModel,
     type HeaderMode,
   } from './form-model';
   import { problemText } from './problem-text';
@@ -54,9 +53,25 @@
   const dirty = $derived(JSON.stringify(snapshot) !== startJson);
   const collides = $derived(custom && collidesWithBuiltin(model.displayName, builtinDisplayNames));
   const named = $derived(model.headerMode !== 'none');
+  const selectedAccount = $derived(ledger.accounts.find((a) => a.code === model.accountCode));
 
   function problemsAt(path: string): string[] {
     return problems.filter((p) => p.path === path).map((p) => problemText(p, snapshot));
+  }
+  // 場所は固定の書き方から作るので、記号を _ に置き換えてもフォーム内で重ならない
+  function problemId(path: string, index: number): string {
+    return `csvFormatProblem-${path.replace(/[^A-Za-z0-9]/g, '_')}-${index}`;
+  }
+
+  function describedBy(path: string): string | undefined {
+    const count = problemsAt(path).length;
+    return count === 0
+      ? undefined
+      : Array.from({ length: count }, (_, j) => problemId(path, j)).join(' ');
+  }
+
+  function invalid(path: string): 'true' | undefined {
+    return problemsAt(path).length === 0 ? undefined : 'true';
   }
 
   const guardOwner = {};
@@ -92,7 +107,7 @@
   type Preview =
     | { kind: 'none' }
     | { kind: 'blocked' }
-    | { kind: 'rows'; rows: ParsedTransaction[] }
+    | { kind: 'rows'; rows: ParsedTransaction[]; missing: string[] }
     | { kind: 'error'; message: string };
   let preview = $state.raw<Preview>({ kind: 'none' });
   let previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -113,8 +128,11 @@
       return;
     }
     try {
-      const rows = definitionParser('preview', validation.definition).parse(current.text);
-      preview = { kind: 'rows', rows: rows.slice(0, PREVIEW_ROWS) };
+      const parser = definitionParser('preview', validation.definition);
+      const { transactions: rows, missingColumns: missing } = parser.parseWithReport?.(
+        current.text,
+      ) ?? { transactions: parser.parse(current.text), missingColumns: [] };
+      preview = { kind: 'rows', rows: rows.slice(0, PREVIEW_ROWS), missing };
     } catch (e) {
       preview = { kind: 'error', message: e instanceof Error ? e.message : String(e) };
     }
@@ -133,18 +151,22 @@
       return;
     }
     if (file.size > MAX_CSV_BYTES) {
-      sampleError = m.common_file_too_large({
-        size: formatBytes(file.size),
-        limit: formatBytes(MAX_CSV_BYTES),
-      });
+      sampleError = m.common_file_too_large(formatBytesOverLimit(file.size, MAX_CSV_BYTES));
       return;
     }
     sampleBytes = new Uint8Array(await file.arrayBuffer());
     schedulePreview();
   }
 
-  function onHeaderModeChange(e: Event & { currentTarget: HTMLSelectElement }) {
-    switchHeaderMode(model, e.currentTarget.value as HeaderMode);
+  const HEADER_MODES: { value: HeaderMode; label: () => string }[] = [
+    { value: 'firstRow', label: m.csv_format_header_first_row },
+    { value: 'search', label: m.csv_format_header_search },
+    { value: 'none', label: m.csv_format_header_none },
+  ];
+  // 取込画面の正規表現ルールの警告と同じく、長い列名は先頭 40 文字だけ見せる
+  function shortName(name: string): string {
+    const head = Array.from(name.slice(0, 81));
+    return head.length > 40 ? `${head.slice(0, 40).join('')}…` : name;
   }
 
   function addSource() {
@@ -190,13 +212,16 @@
   const captionClass = 'text-xs text-muted-foreground';
   const fieldsetClass = 'min-w-0 space-y-3 border rounded-lg p-4';
   const legendClass = 'px-1 text-sm font-semibold';
+  const choiceGroupClass = 'min-w-0 space-y-1';
+  const choiceClass = 'flex items-start gap-2 text-sm';
+  const radioClass = 'mt-0.5 shrink-0';
   const smallButtonClass =
     'px-3 py-1 border rounded hover:bg-accent text-xs disabled:opacity-50 disabled:cursor-not-allowed';
 </script>
 
 {#snippet problemList(path: string)}
   {#each problemsAt(path) as text, j (j)}
-    <p class="text-xs text-destructive">{text}</p>
+    <p id={problemId(path, j)} class="text-xs text-destructive">{text}</p>
   {/each}
 {/snippet}
 
@@ -223,6 +248,8 @@
         <input
           type="text"
           name="csvFormatDisplayName"
+          aria-invalid={invalid('displayName')}
+          aria-describedby={describedBy('displayName')}
           autocomplete="off"
           bind:value={model.displayName}
           class={inputClass}
@@ -242,8 +269,21 @@
           placeholder={m.csv_format_account_placeholder()}
           name="csvFormatAccountCode"
           ariaLabel={m.csv_format_field_account()}
+          ariaInvalid={invalid('accountCode')}
+          ariaDescribedby={describedBy('accountCode')}
           class={selectClass}
         />
+        {#if selectedAccount}
+          <!-- 狭い画面では select に科目名が収まらないため、全文を下に出す。値は select が読み上げる。 -->
+          <p
+            class="{captionClass} break-words sm:hidden"
+            aria-hidden="true"
+            data-testid="csv-format-account-full"
+          >
+            {selectedAccount.code}
+            {selectedAccount.name}
+          </p>
+        {/if}
         <p class={captionClass}>{m.csv_format_account_hint()}</p>
         {#if model.accountCode !== '' && !ledger.accounts.some((a) => a.code === model.accountCode)}
           <p class="text-xs text-amber-700 dark:text-amber-400">
@@ -270,19 +310,22 @@
 
     <fieldset class={fieldsetClass}>
       <legend class={legendClass}>{m.csv_format_section_header()}</legend>
-      <label class={labelClass}>
-        <span class={captionClass}>{m.csv_format_field_header_mode()}</span>
-        <select
-          name="csvFormatHeaderMode"
-          value={model.headerMode}
-          onchange={onHeaderModeChange}
-          class={selectClass}
-        >
-          <option value="firstRow">{m.csv_format_header_first_row()}</option>
-          <option value="search">{m.csv_format_header_search()}</option>
-          <option value="none">{m.csv_format_header_none()}</option>
-        </select>
-      </label>
+      <fieldset class={choiceGroupClass}>
+        <legend class={captionClass}>{m.csv_format_field_header_mode()}</legend>
+        {#each HEADER_MODES as mode (mode.value)}
+          <label class={choiceClass}>
+            <input
+              type="radio"
+              name="csvFormatHeaderMode"
+              value={mode.value}
+              checked={model.headerMode === mode.value}
+              onchange={() => switchHeaderMode(model, mode.value)}
+              class={radioClass}
+            />
+            <span>{mode.label()}</span>
+          </label>
+        {/each}
+      </fieldset>
       {#if named}
         <ListField
           label={m.csv_format_field_required_columns()}
@@ -292,6 +335,8 @@
           max={L.requiredColumnsMax}
           path="header.requiredColumns"
           {problemsAt}
+          {problemId}
+          {describedBy}
           onedit={schedulePreview}
         />
       {:else}
@@ -303,6 +348,8 @@
           max={L.columnsMax}
           path="header.columnNames"
           {problemsAt}
+          {problemId}
+          {describedBy}
           onedit={schedulePreview}
         />
         <label class={labelClass}>
@@ -311,6 +358,8 @@
             type="text"
             inputmode="numeric"
             name="csvFormatMinColumns"
+            aria-invalid={invalid('header.minColumns')}
+            aria-describedby={describedBy('header.minColumns')}
             autocomplete="off"
             bind:value={model.minColumns}
             class={inputClass}
@@ -334,6 +383,8 @@
         max={L.emptyValuesMax}
         path="emptyValues"
         {problemsAt}
+        {problemId}
+        {describedBy}
         onedit={schedulePreview}
       />
     </fieldset>
@@ -345,6 +396,8 @@
         <input
           type="text"
           name="csvFormatDate"
+          aria-invalid={invalid('date')}
+          aria-describedby={describedBy('date')}
           autocomplete="off"
           inputmode={named ? undefined : 'numeric'}
           list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -353,20 +406,29 @@
         />
       </label>
       {@render problemList('date')}
-      <label class={labelClass}>
-        <span class={captionClass}>{m.csv_format_field_row_filter()}</span>
-        <select
-          name="csvFormatRowFilter"
-          value={model.rowFilter}
-          onchange={(e) => {
-            model.rowFilter = e.currentTarget.value as FormModel['rowFilter'];
-          }}
-          class={selectClass}
-        >
-          <option value="dateNotEmpty">{m.csv_format_row_filter_not_empty()}</option>
-          <option value="dateLike">{m.csv_format_row_filter_date_like()}</option>
-        </select>
-      </label>
+      <fieldset class={choiceGroupClass}>
+        <legend class={captionClass}>{m.csv_format_field_row_filter()}</legend>
+        <label class={choiceClass}>
+          <input
+            type="radio"
+            name="csvFormatRowFilter"
+            value="dateNotEmpty"
+            bind:group={model.rowFilter}
+            class={radioClass}
+          />
+          <span>{m.csv_format_row_filter_not_empty()}</span>
+        </label>
+        <label class={choiceClass}>
+          <input
+            type="radio"
+            name="csvFormatRowFilter"
+            value="dateLike"
+            bind:group={model.rowFilter}
+            class={radioClass}
+          />
+          <span>{m.csv_format_row_filter_date_like()}</span>
+        </label>
+      </fieldset>
       <ListField
         label={m.csv_format_field_description()}
         name="csvFormatDescription"
@@ -375,6 +437,8 @@
         max={L.descriptionMax}
         path="description"
         {problemsAt}
+        {problemId}
+        {describedBy}
         onedit={schedulePreview}
         numeric={!named}
         list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -383,28 +447,44 @@
 
     <fieldset class={fieldsetClass}>
       <legend class={legendClass}>{m.csv_format_section_amount()}</legend>
-      <label class={labelClass}>
-        <span class={captionClass}>{m.csv_format_field_amount_mode()}</span>
-        <select
-          name="csvFormatAmountMode"
-          value={model.amountMode}
-          onchange={(e) => {
-            model.amountMode = e.currentTarget.value as FormModel['amountMode'];
-          }}
-          class={selectClass}
-        >
-          <option value="signed">{m.csv_format_amount_signed()}</option>
-          <option value="split">{m.csv_format_amount_split()}</option>
-        </select>
-      </label>
+      <fieldset class={choiceGroupClass}>
+        <legend class={captionClass}>{m.csv_format_field_amount_mode()}</legend>
+        <label class={choiceClass}>
+          <input
+            type="radio"
+            name="csvFormatAmountMode"
+            value="signed"
+            bind:group={model.amountMode}
+            class={radioClass}
+          />
+          <span>{m.csv_format_amount_signed()}</span>
+        </label>
+        <label class={choiceClass}>
+          <input
+            type="radio"
+            name="csvFormatAmountMode"
+            value="split"
+            bind:group={model.amountMode}
+            class={radioClass}
+          />
+          <span>{m.csv_format_amount_split()}</span>
+        </label>
+      </fieldset>
       {#if model.amountMode === 'signed'}
-        <div role="group" aria-label={m.csv_format_field_sources()} class="space-y-1">
+        <div
+          role="group"
+          aria-label={m.csv_format_field_sources()}
+          aria-describedby={describedBy('amount.sources')}
+          class="space-y-1"
+        >
           <span class={captionClass}>{m.csv_format_field_sources()}</span>
           {#each model.sources as source, i (i)}
             <div class="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 name="csvFormatAmountSource-{i}-column"
+                aria-invalid={invalid(`amount.sources[${i}].column`)}
+                aria-describedby={describedBy(`amount.sources[${i}].column`)}
                 autocomplete="off"
                 inputmode={named ? undefined : 'numeric'}
                 list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -419,7 +499,7 @@
                 onchange={(e) => {
                   source.defaultSide = e.currentTarget.value as Side;
                 }}
-                class="px-2 h-10 bg-background border rounded text-foreground text-sm"
+                class="min-w-[6rem] px-2 h-10 bg-background border rounded text-foreground text-sm"
               >
                 <option value="credit">{m.csv_format_side_credit()}</option>
                 <option value="debit">{m.csv_format_side_debit()}</option>
@@ -459,6 +539,8 @@
           <input
             type="text"
             name="csvFormatAmountOut"
+            aria-invalid={invalid('amount.outColumn')}
+            aria-describedby={describedBy('amount.outColumn')}
             autocomplete="off"
             inputmode={named ? undefined : 'numeric'}
             list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -472,6 +554,8 @@
           <input
             type="text"
             name="csvFormatAmountIn"
+            aria-invalid={invalid('amount.inColumn')}
+            aria-describedby={describedBy('amount.inColumn')}
             autocomplete="off"
             inputmode={named ? undefined : 'numeric'}
             list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -480,20 +564,29 @@
           />
         </label>
         {@render problemList('amount.inColumn')}
-        <label class={labelClass}>
-          <span class={captionClass}>{m.csv_format_field_precedence()}</span>
-          <select
-            name="csvFormatAmountPrecedence"
-            value={model.precedence}
-            onchange={(e) => {
-              model.precedence = e.currentTarget.value as FormModel['precedence'];
-            }}
-            class={selectClass}
-          >
-            <option value="exclusive">{m.csv_format_precedence_exclusive()}</option>
-            <option value="outFirst">{m.csv_format_precedence_out_first()}</option>
-          </select>
-        </label>
+        <fieldset class={choiceGroupClass}>
+          <legend class={captionClass}>{m.csv_format_field_precedence()}</legend>
+          <label class={choiceClass}>
+            <input
+              type="radio"
+              name="csvFormatAmountPrecedence"
+              value="exclusive"
+              bind:group={model.precedence}
+              class={radioClass}
+            />
+            <span>{m.csv_format_precedence_exclusive()}</span>
+          </label>
+          <label class={choiceClass}>
+            <input
+              type="radio"
+              name="csvFormatAmountPrecedence"
+              value="outFirst"
+              bind:group={model.precedence}
+              class={radioClass}
+            />
+            <span>{m.csv_format_precedence_out_first()}</span>
+          </label>
+        </fieldset>
         <label class="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
@@ -508,6 +601,8 @@
             <input
               type="text"
               name="csvFormatInOnlyWhenColumn"
+              aria-invalid={invalid('amount.inOnlyWhen.column')}
+              aria-describedby={describedBy('amount.inOnlyWhen.column')}
               autocomplete="off"
               inputmode={named ? undefined : 'numeric'}
               list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -524,6 +619,8 @@
             max={L.containsAnyMax}
             path="amount.inOnlyWhen.containsAny"
             {problemsAt}
+            {problemId}
+            {describedBy}
             onedit={schedulePreview}
           />
         {/if}
@@ -533,6 +630,8 @@
         <input
           type="text"
           name="csvFormatBalance"
+          aria-invalid={invalid('balance')}
+          aria-describedby={describedBy('balance')}
           autocomplete="off"
           inputmode={named ? undefined : 'numeric'}
           list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -543,7 +642,7 @@
       {@render problemList('balance')}
     </fieldset>
 
-    <fieldset class={fieldsetClass}>
+    <fieldset class={fieldsetClass} aria-describedby={describedBy('memo.parts')}>
       <legend class={legendClass}>{m.csv_format_section_memo()}</legend>
       {#each model.memoParts as part, i (i)}
         <div
@@ -568,6 +667,8 @@
             <input
               type="text"
               name="csvFormatMemo-{i}-column"
+              aria-invalid={invalid(`memo.parts[${i}].column`)}
+              aria-describedby={describedBy(`memo.parts[${i}].column`)}
               autocomplete="off"
               inputmode={named ? undefined : 'numeric'}
               list={named ? COLUMN_OPTIONS_ID : undefined}
@@ -584,6 +685,8 @@
             max={L.excludeMax}
             path="memo.parts[{i}].exclude"
             {problemsAt}
+            {problemId}
+            {describedBy}
             onedit={schedulePreview}
           />
           <label class={labelClass}>
@@ -593,6 +696,8 @@
             <input
               type="text"
               name="csvFormatMemo-{i}-template"
+              aria-invalid={invalid(`memo.parts[${i}].template`)}
+              aria-describedby={describedBy(`memo.parts[${i}].template`)}
               autocomplete="off"
               bind:value={part.template}
               class={inputClass}
@@ -616,6 +721,8 @@
         <input
           type="text"
           name="csvFormatMemoSeparator"
+          aria-invalid={invalid('memo.separator')}
+          aria-describedby={describedBy('memo.separator')}
           autocomplete="off"
           bind:value={model.separator}
           class={inputClass}
@@ -674,6 +781,16 @@
       {:else if preview.kind === 'rows'}
         <div class="space-y-1">
           <span class={captionClass}>{m.csv_format_preview_title({ count: PREVIEW_ROWS })}</span>
+          {#if preview.missing.length > 0}
+            <p
+              class="text-xs text-amber-700 dark:text-amber-400"
+              data-testid="csv-format-preview-missing"
+            >
+              {m.import_missing_columns_notice({
+                columns: preview.missing.map((c) => shortName(c)).join(', '),
+              })}
+            </p>
+          {/if}
           {#if preview.rows.length === 0}
             <p class={captionClass}>{m.csv_format_preview_empty()}</p>
           {:else}

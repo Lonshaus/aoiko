@@ -877,6 +877,47 @@ describe('見えない文字と空白の並び', () => {
     },
   );
 
+  const columnFields: [string, () => ParserDefinition][] = [
+    ['header.requiredColumns.1', named],
+    ['header.columnNames.0', positional],
+    ['date', named],
+    ['description.0', named],
+    ['amount.outColumn', named],
+    ['amount.inColumn', named],
+    ['amount.inOnlyWhen.column', named],
+    ['amount.sources.0.column', searchSigned],
+    ['balance', named],
+    ['memo.parts.0.column', named],
+  ];
+  test.each(columnFields)(
+    '列名・列の指定 %s の見えない文字は invisible_char で弾く',
+    (path, make) => {
+      for (const c of invisible) {
+        expectProblem(edit(make(), path, `列${c}名`), path, 'invisible_char');
+      }
+    },
+  );
+
+  test('ヘッダーの形が決まらないときの列名の指定でも弾く', () => {
+    const input = edit(edit(named(), 'header.mode', 'other'), 'description.0', '摘\u200b要');
+    expectProblem(input, 'description.0', 'invisible_char');
+  });
+
+  const valueFields: [string, () => ParserDefinition, (c: string) => string][] = [
+    ['emptyValues.0', named, (c) => `-${c}`],
+    ['amount.inOnlyWhen.containsAny.0', named, (c) => `返${c}金`],
+    ['memo.parts.0.exclude.0', named, (c) => `な${c}し`],
+    ['memo.parts.1.template', named, (c) => `{value}${c}回`],
+    ['memo.separator', named, (c) => ` ${c} `],
+  ];
+  test.each(valueFields)('値の欄 %s の見えない文字は従来どおり通す', (path, make, value) => {
+    for (const c of invisible) {
+      const definition = expectOk(edit(make(), path, value(c)));
+      const saved = path.split('.').reduce<unknown>((n, k) => (n as Node)[k], definition);
+      expect(saved).toBe(value(c));
+    }
+  });
+
   test.each([
     '三菱UFJ 銀行',
     'au PAY カード',

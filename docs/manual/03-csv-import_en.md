@@ -63,6 +63,8 @@ Click the **"2. CSV file"** field to choose a file.
 
 aoiko reads it automatically and shows a preview.
 
+If a column that the CSV format names for the description or amount is not in the CSV, that column is read as empty and a notice listing the missing column names is shown.
+
 #### Duplicate detection
 
 aoiko records a **file hash** (fingerprint of file contents). If you try to import the same file again, a red banner appears:
@@ -233,7 +235,7 @@ On the editing screen, under **"New format"**, choose a format in **"Start from"
 
 If something in the form has a problem, the reason is shown near that field, and **"Save"** stays disabled until you fix it.
 
-A **"Display name"** cannot contain invisible characters, spaces at the start or end, or two or more spaces in a row. If the **"Display name"** of a custom format is the same as a built-in format's (ignoring differences such as full-width versus half-width characters, spaces and invisible characters, and upper- versus lower-case), a warning is shown. You can still save, but a different name avoids mix-ups.
+A **"Display name"** cannot contain invisible characters, spaces at the start or end, or two or more spaces in a row. Invisible characters are not allowed in fields where you enter a column name, either. If the **"Display name"** of a custom format is the same as a built-in format's (ignoring differences such as full-width versus half-width characters, spaces and invisible characters, and upper- versus lower-case), a warning is shown. You can still save, but a different name avoids mix-ups.
 
 To change a custom format, press **"Edit"** in the **"Custom formats"** list to open the form, make your changes, and press **"Save"**. Saving overwrites that format.
 
@@ -296,6 +298,8 @@ When you choose a sample CSV, the parsed result appears as a table of date, desc
 - Does the number of transactions match the CSV?
 - Are the dates and amounts correct?
 - Is the side correct as a debit or credit of the bank or card account?
+
+If a column name you entered for the description or amount is not in the sample CSV, that column is read as empty and a notice listing those column names appears with the parsed result.
 
 If the CSV cannot be read, the reason (a required column is not found, a date cannot be read, and so on) is shown as an error. While the form has problems, no parsed result is shown. You can save a format without a sample CSV, but it is a good idea to check it against a sample at least once before saving.
 

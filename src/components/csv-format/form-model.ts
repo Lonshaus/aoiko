@@ -15,6 +15,17 @@ export interface FormMemoPart {
   template: string;
 }
 
+type RefKind = 'name' | 'index';
+interface ClearedRef {
+  text: string;
+  kind: RefKind;
+  list?: string[];
+}
+// 読み替えで空になった列の指定。ヘッダーの有無を元に戻したときに復元する（定義には含めない）
+export type ClearedRefs = Record<string, ClearedRef>;
+// 行を持つ欄（金額の列・メモ）は、行の増減や並べ替えに付いていけるよう行そのものに結び付ける
+const clearedRowRefs = new WeakMap<object, ClearedRef>();
+
 export interface FormModel {
   displayName: string;
   accountCode: string;
@@ -39,6 +50,7 @@ export interface FormModel {
   balance: string;
   memoParts: FormMemoPart[];
   separator: string;
+  clearedRefs: ClearedRefs;
 }
 
 const INDEX = /^\d+$/;
@@ -73,6 +85,7 @@ export function blankFormModel(): FormModel {
     balance: '',
     memoParts: [],
     separator: ' / ',
+    clearedRefs: {},
   };
 }
 
@@ -180,20 +193,103 @@ export function fromFormModel(model: FormModel): unknown {
   };
 }
 
-function eachRef(model: FormModel, convert: (text: string) => string): void {
-  model.date = convert(model.date);
-  model.description = model.description.map(convert);
-  for (const s of model.sources) {
-    s.column = convert(s.column);
+interface RefSlot {
+  key: string;
+  text: string;
+  set: (text: string) => void;
+  recall: () => ClearedRef | undefined;
+  remember: (ref: ClearedRef | undefined) => void;
+}
+
+function refSlots(model: FormModel): RefSlot[] {
+  const field = (key: string, text: string, set: (t: string) => void): RefSlot => ({
+    key,
+    text,
+    set,
+    recall: () => model.clearedRefs[key],
+    remember: (ref) => {
+      if (ref) {
+        model.clearedRefs[key] = ref;
+      } else {
+        delete model.clearedRefs[key];
+      }
+    },
+  });
+  const row = (key: string, owner: object, text: string, set: (t: string) => void): RefSlot => ({
+    key,
+    text,
+    set,
+    recall: () => clearedRowRefs.get(owner),
+    remember: (ref) => {
+      if (ref) {
+        clearedRowRefs.set(owner, ref);
+      } else {
+        clearedRowRefs.delete(owner);
+      }
+    },
+  });
+  return [
+    field('date', model.date, (t) => (model.date = t)),
+    ...model.description.map((text, i) =>
+      field(`description:${i}`, text, (t) => (model.description[i] = t)),
+    ),
+    ...model.sources.map((s, i) => row(`sources:${i}`, s, s.column, (t) => (s.column = t))),
+    field('out', model.outColumn, (t) => (model.outColumn = t)),
+    field('in', model.inColumn, (t) => (model.inColumn = t)),
+    field('inOnlyWhen', model.inOnlyWhenColumn, (t) => (model.inOnlyWhenColumn = t)),
+    field('balance', model.balance, (t) => (model.balance = t)),
+    ...model.memoParts.map((p, i) => row(`memo:${i}`, p, p.column, (t) => (p.column = t))),
+  ];
+}
+// 文字列だけの並びは行を見分けられない。読み替えの直後から長さと、空にならなかった行の中身が変わっていなければ同じ並びとみなす
+function sameDescriptionList(current: readonly string[], ref: ClearedRef): boolean {
+  const list = ref.list;
+  return (
+    list !== undefined &&
+    list.length === current.length &&
+    list.every((text, i) => text === '' || text === current[i])
+  );
+}
+// 読み替えで空になった指定は覚え、元の種類に戻したときに空のままの欄へ書き戻す
+function convertRefs(model: FormModel, from: RefKind, convert: (text: string) => string): void {
+  const into: RefKind = from === 'name' ? 'index' : 'name';
+  const descriptionBefore = [...model.description];
+  const cleared: RefSlot[] = [];
+  const slots = refSlots(model);
+  for (const key of Object.keys(model.clearedRefs)) {
+    if (!slots.some((slot) => slot.key === key)) {
+      delete model.clearedRefs[key];
+    }
   }
-  model.outColumn = convert(model.outColumn);
-  model.inColumn = convert(model.inColumn);
-  model.inOnlyWhenColumn = convert(model.inOnlyWhenColumn);
-  if (model.balance !== '') {
-    model.balance = convert(model.balance);
+  for (const slot of slots) {
+    const isDescription = slot.key.startsWith('description:');
+    const found = slot.recall();
+    const remembered =
+      found && (!isDescription || sameDescriptionList(descriptionBefore, found))
+        ? found
+        : undefined;
+    slot.remember(undefined);
+    if (slot.text === '' && remembered?.kind === into) {
+      slot.set(remembered.text);
+      continue;
+    }
+    if (slot.text === '' && slot.key === 'balance') {
+      continue;
+    }
+    const converted = convert(slot.text);
+    slot.set(converted);
+    if (converted === '' && slot.text !== '') {
+      slot.remember({ text: slot.text, kind: from });
+      if (isDescription) {
+        cleared.push(slot);
+      }
+    }
   }
-  for (const p of model.memoParts) {
-    p.column = convert(p.column);
+  for (const slot of cleared) {
+    const ref = slot.recall();
+    if (ref) {
+      ref.list = [...model.description];
+    }
   }
 }
 // ヘッダーの有無を切り替えたら、列名と列番号を列の名前の並びで読み替える。
@@ -213,13 +309,13 @@ export function switchHeaderMode(model: FormModel, next: HeaderMode): void {
       model.minColumns = String(model.columnNames.length);
     }
     const names = model.columnNames;
-    eachRef(model, (text) => {
+    convertRefs(model, 'name', (text) => {
       const i = names.indexOf(text);
       return i < 0 ? '' : String(i);
     });
   } else {
     const names = model.columnNames;
-    eachRef(model, (text) => (INDEX.test(text) ? (names[Number(text)] ?? '') : ''));
+    convertRefs(model, 'index', (text) => (INDEX.test(text) ? (names[Number(text)] ?? '') : ''));
     if (model.requiredColumns.every((n) => n === '') && model.date !== '') {
       model.requiredColumns = [model.date];
     }

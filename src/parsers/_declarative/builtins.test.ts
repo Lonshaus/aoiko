@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { readSample } from '../fixtures/_read';
 import { BUILTIN_DEFINITIONS, PARSERS } from '../index';
 import { validateParserDefinition } from './validate';
 
@@ -36,6 +37,19 @@ describe('組み込み形式の定義', () => {
     expect(parser.displayName).toBe(def.displayName);
     expect(parser.accountCode).toBe(def.accountCode);
     expect(parser.encoding).toBe(def.encoding);
+  });
+
+  test.each(KNOWN_NAMES)('%s は自分の見本 CSV で、列名で指定した列を欠かさない', (name) => {
+    const parser = PARSERS.find((p) => p.name === name)!;
+    const path =
+      name === 'aupay-card'
+        ? 'src/parsers/aupay-card/aupay-card-sample.csv'
+        : `src/parsers/fixtures/${name}-sample.csv`;
+    const text = readSample(path, parser.encoding);
+    const report = parser.parseWithReport!(text);
+    expect(report.transactions.length).toBeGreaterThan(0);
+    expect(report.transactions).toEqual(parser.parse(text));
+    expect(report.missingColumns).toEqual([]);
   });
 
   test('組み込みの名前は custom- で始まらず、: を含まない', () => {

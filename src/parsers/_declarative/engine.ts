@@ -66,11 +66,14 @@ function columnIndex(names: readonly string[], ref: ColumnRef): number {
   return names.indexOf(ref);
 }
 
-export function parseWithDefinition(def: ParserDefinition, text: string): ParsedTransaction[] {
+function parseWithReport(
+  def: ParserDefinition,
+  text: string,
+): { transactions: ParsedTransaction[]; missingColumns: string[] } {
   const rows = parseCsv(text);
   const layout = resolveLayout(def, rows);
   if (!layout) {
-    return [];
+    return { transactions: [], missingColumns: [] };
   }
   const { names } = layout;
   const at = (ref: ColumnRef) => columnIndex(names, ref);
@@ -144,7 +147,7 @@ export function parseWithDefinition(def: ParserDefinition, text: string): Parsed
     // ヘッダーの無い形式は位置で列を読むため、先頭が日付なら別形式の誤選択とみなす
     const first = rows.find((r) => r.some((c) => c.trim() !== ''));
     if (first && isDateLike(read(first, dateIdx))) {
-      throw shapeMismatch(def, m.error_csv_detail_no_member_row());
+      throw shapeMismatch(def, m.error_csv_detail_first_row_date());
     }
   }
 
@@ -197,7 +200,35 @@ export function parseWithDefinition(def: ParserDefinition, text: string): Parsed
     }
     result.push(transaction);
   }
-  return result;
+  return { transactions: result, missingColumns: missingNamedColumns(def, layout) };
+}
+
+export function parseWithDefinition(def: ParserDefinition, text: string): ParsedTransaction[] {
+  return parseWithReport(def, text).transactions;
+}
+
+function amountRefs(amount: ParserDefinition['amount']): ColumnRef[] {
+  if (amount.mode === 'signed') {
+    return amount.sources.map((s) => s.column);
+  }
+  const refs = [amount.outColumn, amount.inColumn];
+  if (amount.inOnlyWhen) {
+    refs.push(amount.inOnlyWhen.column);
+  }
+  return refs;
+}
+// メモと残高は金額に関わらず、組み込みの形式でも CSV に無いことがあるので数えない
+function missingNamedColumns(def: ParserDefinition, layout: Layout): string[] {
+  if (def.header.mode === 'none') {
+    return [];
+  }
+  const missing: string[] = [];
+  for (const ref of [...def.description, ...amountRefs(def.amount)]) {
+    if (typeof ref === 'string' && layout.names.indexOf(ref) < 0 && !missing.includes(ref)) {
+      missing.push(ref);
+    }
+  }
+  return missing;
 }
 
 export function definitionParser(name: string, def: ParserDefinition): CsvParser {
@@ -207,5 +238,6 @@ export function definitionParser(name: string, def: ParserDefinition): CsvParser
     accountCode: def.accountCode,
     encoding: def.encoding,
     parse: (text: string) => parseWithDefinition(def, text),
+    parseWithReport: (text: string) => parseWithReport(def, text),
   };
 }

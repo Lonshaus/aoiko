@@ -82,4 +82,159 @@ describe('ヘッダーの有無の切り替え', () => {
     expect(model.requiredColumns).toEqual(['利用日']);
     expect(validateParserDefinition(fromFormModel(model)).ok).toBe(true);
   });
+
+  describe('切り替えて元に戻す', () => {
+    for (const [name, def] of BUILTIN_DEFINITIONS) {
+      test(`${name}：反対の種類へ切り替えて戻すと、同じ定義で検証も通る`, () => {
+        const model = toFormModel(def);
+        switchHeaderMode(model, def.header.mode === 'none' ? 'firstRow' : 'none');
+        switchHeaderMode(model, def.header.mode);
+        expect(fromFormModel(model)).toEqual(fromFormModel(toFormModel(def)));
+        expect(validateParserDefinition(fromFormModel(model)).ok).toBe(true);
+      });
+    }
+
+    test('列名のあるもの同士を挟んでも戻る', () => {
+      const model = toFormModel(BUILTIN_DEFINITIONS.get('paypay')!);
+      switchHeaderMode(model, 'none');
+      switchHeaderMode(model, 'search');
+      expect(model.inColumn).toBe('入金金額（円）');
+      expect(validateParserDefinition(fromFormModel(model)).ok).toBe(true);
+    });
+
+    test('途中で利用者が入れた値は戻すときに上書きしない', () => {
+      const model = toFormModel(BUILTIN_DEFINITIONS.get('paypay')!);
+      switchHeaderMode(model, 'none');
+      expect(model.inColumn).toBe('');
+      model.inColumn = '1';
+      switchHeaderMode(model, 'firstRow');
+      expect(model.inColumn).toBe('出金金額（円）');
+    });
+
+    test('消された覚えは戻したあと残らない', () => {
+      const model = toFormModel(BUILTIN_DEFINITIONS.get('paypay')!);
+      switchHeaderMode(model, 'none');
+      switchHeaderMode(model, 'firstRow');
+      expect(model.clearedRefs).toEqual({});
+      model.inColumn = '';
+      switchHeaderMode(model, 'none');
+      expect(model.inColumn).toBe('');
+    });
+
+    test('残高も戻る', () => {
+      const def = { ...BUILTIN_DEFINITIONS.get('paypay')!, balance: '残高' };
+      const model = toFormModel(def);
+      switchHeaderMode(model, 'none');
+      expect(model.balance).toBe('');
+      switchHeaderMode(model, 'firstRow');
+      expect(model.balance).toBe('残高');
+    });
+
+    test('列番号が範囲外のヘッダーなしの形式も戻る', () => {
+      const def = BUILTIN_DEFINITIONS.get('smbc-card')!;
+      const model = toFormModel(def);
+      model.columnNames = model.columnNames.slice(0, 2);
+      model.balance = '9';
+      switchHeaderMode(model, 'firstRow');
+      expect(model.balance).toBe('');
+      switchHeaderMode(model, 'none');
+      expect(model.balance).toBe('9');
+    });
+
+    describe('行を増減してから戻す', () => {
+      const base = (): ParserDefinition => ({
+        schemaVersion: 1,
+        displayName: '見本',
+        accountCode: '1130',
+        encoding: 'utf-8',
+        header: { mode: 'firstRow', requiredColumns: ['日付', '内容', '金額'] },
+        emptyValues: [],
+        date: '日付',
+        rowFilter: 'dateNotEmpty',
+        description: ['内容'],
+        amount: { mode: 'signed', sources: [{ column: '金額', defaultSide: 'credit' }] },
+        memo: { parts: [], separator: ' / ' },
+      });
+
+      test('メモの先頭の行を消しても、残った行は自分の列と設定が戻る', () => {
+        const model = toFormModel({
+          ...base(),
+          memo: {
+            parts: [
+              { column: 'メモ1', exclude: ['x'], template: 'A{value}' },
+              { column: 'メモ2', exclude: ['y'], template: 'B{value}' },
+            ],
+            separator: ' / ',
+          },
+        });
+        switchHeaderMode(model, 'none');
+        expect(model.memoParts.map((p) => p.column)).toEqual(['', '']);
+        model.memoParts.splice(0, 1);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.memoParts).toEqual([
+          { column: 'メモ2', exclude: ['y'], template: 'B{value}' },
+        ]);
+        expect(model.clearedRefs).toEqual({});
+      });
+
+      test('金額の列の先頭の行を消しても、残った行は自分の列と向きが戻る', () => {
+        const model = toFormModel({
+          ...base(),
+          amount: {
+            mode: 'signed',
+            sources: [
+              { column: '金額', defaultSide: 'credit' },
+              { column: '払戻', defaultSide: 'debit' },
+            ],
+          },
+        });
+        switchHeaderMode(model, 'none');
+        expect(model.sources.map((s) => s.column)).toEqual(['2', '']);
+        model.sources.splice(0, 1);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.sources).toEqual([{ column: '払戻', defaultSide: 'debit' }]);
+      });
+
+      test('消した行の覚えは、あとから足した行に移らない', () => {
+        const model = toFormModel({
+          ...base(),
+          memo: {
+            parts: [{ column: 'メモ1', exclude: [], template: '' }],
+            separator: ' / ',
+          },
+        });
+        switchHeaderMode(model, 'none');
+        model.memoParts.splice(0, 1);
+        model.memoParts.push({ column: '', exclude: [], template: '' });
+        switchHeaderMode(model, 'firstRow');
+        expect(model.memoParts.map((p) => p.column)).toEqual(['']);
+      });
+
+      test('摘要の行数が変わったら、摘要の覚えは捨てる', () => {
+        const model = toFormModel({ ...base(), description: ['詳細', '備考'] });
+        switchHeaderMode(model, 'none');
+        expect(model.description).toEqual(['', '']);
+        model.description.splice(0, 1);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['']);
+        expect(model.clearedRefs).toEqual({});
+      });
+
+      test('摘要の行が同じ並びなら戻す', () => {
+        const model = toFormModel({ ...base(), description: ['詳細', '内容'] });
+        switchHeaderMode(model, 'none');
+        expect(model.description).toEqual(['', '1']);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['詳細', '内容']);
+      });
+
+      test('摘要の並びを入れ替えたら、摘要の覚えは捨てる', () => {
+        const model = toFormModel({ ...base(), description: ['詳細', '内容'] });
+        switchHeaderMode(model, 'none');
+        model.description.reverse();
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['内容', '']);
+      });
+    });
+  });
 });

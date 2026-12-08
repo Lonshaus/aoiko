@@ -9,7 +9,7 @@
   import type { ResolvedFormat } from '../parsers/_declarative/resolve';
   import type { ParserDefinition } from '../parsers/_declarative/types';
   import { todayISO } from '../lib/date';
-  import { formatBytes } from '../lib/file-limit';
+  import { formatBytesOverLimit } from '../lib/file-limit';
   import { saveTextFile } from '../lib/save-file';
   import FilePicker from '../components/FilePicker.svelte';
   import CsvFormatForm from '../components/csv-format/CsvFormatForm.svelte';
@@ -281,10 +281,9 @@
   function importProblemText(problem: CsvFormatsFileProblem): string {
     switch (problem.code) {
       case 'too_large':
-        return m.csv_formats_import_too_large({
-          size: formatBytes(problem.size),
-          limit: formatBytes(CSV_FORMATS_FILE_MAX_BYTES),
-        });
+        return m.csv_formats_import_too_large(
+          formatBytesOverLimit(problem.size, CSV_FORMATS_FILE_MAX_BYTES),
+        );
       case 'unreadable':
         return m.csv_formats_import_unreadable();
       case 'invalid_json':
@@ -293,11 +292,14 @@
         return m.csv_formats_import_wrong_version();
       case 'entry_count':
         return m.csv_formats_import_entry_count({ max: CSV_FORMATS_FILE_MAX_ENTRIES });
-      case 'invalid_entry':
-        return m.csv_formats_import_invalid_entry({
-          index: problem.index + 1,
-          path: problem.problems[0]?.path ?? '',
-        });
+      case 'invalid_entry': {
+        // 未知のキーの場所はファイルの文字そのものなので、画面には出さない
+        const first = problem.problems[0];
+        if (first === undefined || first.path === '' || first.code === 'unknown_key') {
+          return m.csv_formats_import_invalid_entry_shape({ index: problem.index + 1 });
+        }
+        return m.csv_formats_import_invalid_entry({ index: problem.index + 1, path: first.path });
+      }
       default:
         return m.csv_formats_import_wrong_file();
     }

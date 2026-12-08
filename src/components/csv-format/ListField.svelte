@@ -9,6 +9,8 @@
     max: number;
     path: string;
     problemsAt: (path: string) => string[];
+    problemId: (path: string, index: number) => string;
+    describedBy: (path: string) => string | undefined;
     numeric?: boolean;
     list?: string | undefined;
     onedit?: () => void;
@@ -22,15 +24,19 @@
     max,
     path,
     problemsAt,
+    problemId,
+    describedBy,
     numeric = false,
     list,
     onedit,
   }: Props = $props();
 </script>
 
-<div role="group" aria-label={label} class="space-y-1">
+<div role="group" aria-label={label} aria-describedby={describedBy(path)} class="space-y-1">
   <span class="text-xs text-muted-foreground">{label}</span>
   {#each values as _, i (i)}
+    {@const itemPath = `${path}[${i}]`}
+    {@const itemDescribedBy = describedBy(itemPath)}
     <div class="flex items-center gap-2">
       <input
         type="text"
@@ -38,6 +44,8 @@
         autocomplete="off"
         inputmode={numeric ? 'numeric' : undefined}
         aria-label="{label} {i + 1}"
+        aria-invalid={itemDescribedBy === undefined ? undefined : 'true'}
+        aria-describedby={itemDescribedBy}
         {list}
         bind:value={values[i]}
         class="min-w-0 flex-1 px-3 h-10 bg-background border rounded text-foreground"
@@ -57,8 +65,8 @@
         ✕
       </button>
     </div>
-    {#each problemsAt(`${path}[${i}]`) as text, j (j)}
-      <p class="text-xs text-destructive">{text}</p>
+    {#each problemsAt(itemPath) as text, j (j)}
+      <p id={problemId(itemPath, j)} class="text-xs text-destructive">{text}</p>
     {/each}
   {/each}
   <button
@@ -75,6 +83,6 @@
     + {m.csv_format_add_row()}
   </button>
   {#each problemsAt(path) as text, j (j)}
-    <p class="text-xs text-destructive">{text}</p>
+    <p id={problemId(path, j)} class="text-xs text-destructive">{text}</p>
   {/each}
 </div>

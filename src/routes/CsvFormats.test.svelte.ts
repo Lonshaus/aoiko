@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
 import type { CsvFormatRecord } from '../db/types';
+import { formatBytesOverLimit } from '../lib/file-limit';
 import { setSetting } from '../lib/settings';
 import { hasUnsavedChanges } from '../router.svelte';
 import { m } from '../paraglide/messages';
@@ -42,6 +43,8 @@ const { ledger } = await import('../stores/ledger.svelte');
 const CUSTOM_ID = 'custom-00000000-0000-4000-8000-000000000001';
 const ORPHAN_ID = 'builtin:old-bank';
 const XSS = '<img src=x onerror=alert(1)>';
+// 右から左への上書き文字。リテラルで書くと Svelte が警告するため文字コードから作る
+const RLO = String.fromCharCode(0x202e);
 
 const SIMPLE: ParserDefinition = {
   schemaVersion: 1,
@@ -299,7 +302,7 @@ describe('作成・編集・戻す・複製・削除', () => {
     await waitFor(() => q('[name="csvFormatSave"]') !== null);
     expect(q<HTMLInputElement>('[name="csvFormatDisplayName"]')!.value).toBe(paypay().displayName);
     expect(q<HTMLInputElement>('[name="csvFormatRequiredColumn-1"]')!.value).toBe('出金金額（円）');
-    expect(q<HTMLSelectElement>('[name="csvFormatAmountMode"]')!.value).toBe('split');
+    expect(q<HTMLInputElement>('[name="csvFormatAmountMode"]:checked')!.value).toBe('split');
     setValue('csvFormatDisplayName', 'PayPay の写し');
     await save();
     const rows = await db.csvFormats.toArray();
@@ -406,6 +409,45 @@ describe('JSON の読み込み', () => {
     expect(text).not.toHaveBeenCalled();
     expect(dialog()).toBeNull();
     expect(await db.csvFormats.count()).toBe(0);
+    const sizes = formatBytesOverLimit(CSV_FORMATS_FILE_MAX_BYTES + 1, CSV_FORMATS_FILE_MAX_BYTES);
+    expect(sizes.size).not.toBe(sizes.limit);
+    expect(q('[role="alert"]')!.textContent).toBe(m.csv_formats_import_too_large(sizes));
+  });
+
+  test.each([
+    ['定義の形をしていない項目', [42]],
+    ['項目に未知のキーがある', [{ definition: SIMPLE, [`note${RLO}`]: 1 }]],
+    ['定義の最上位に未知のキーがある', [{ definition: { ...SIMPLE, [`evil${RLO}KEY`]: 1 } }]],
+    [
+      '定義の中の header に未知のキーがある',
+      [{ definition: { ...SIMPLE, header: { ...SIMPLE.header, [`evil${RLO}KEY`]: 1 } } }],
+    ],
+    ['2 件目の定義が配列', [{ definition: SIMPLE }, { definition: [] }]],
+  ])('%s：ファイルの文字を出さず、空の括弧も付けずに断る', async (_, formats) => {
+    await mountRoute();
+    dispatchFile('#csvFormatImport', jsonFile(formats));
+    await waitFor(() => q('[role="alert"]') !== null);
+    const index = formats.length;
+    const message = q('[role="alert"]')!.textContent ?? '';
+    expect(message).toBe(m.csv_formats_import_invalid_entry_shape({ index }));
+    expect(message).not.toContain('evil');
+    expect(message).not.toContain('note');
+    expect(message).not.toContain(RLO);
+    expect(message).not.toContain('（）');
+    expect(dialog()).toBeNull();
+    expect(await db.csvFormats.count()).toBe(0);
+  });
+
+  test('欄の問題は従来どおりその場所を出す', async () => {
+    await mountRoute();
+    dispatchFile('#csvFormatImport', jsonFile([{ definition: { ...SIMPLE, displayName: '' } }]));
+    await waitFor(() => q('[role="alert"]') !== null);
+    expect(q('[role="alert"]')!.textContent).toBe(
+      m.csv_formats_import_invalid_entry({ index: 1, path: 'displayName' }),
+    );
+    expect(m.csv_formats_import_invalid_entry_shape({ index: 3 })).toBe(
+      '3 件目は CSV 形式の定義ではないため、何も読み込みませんでした。',
+    );
   });
 
   test('確認に表示名・勘定科目（無ければその旨）・文字コードを出し、取り消せば足さず、確定で足す', async () => {

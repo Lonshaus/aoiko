@@ -1,12 +1,15 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../db/db';
 import type { Account } from '../db/types';
+import { computeFileHash } from '../domain/import';
 import type { LlmCallOptions } from '../domain/llm';
+import { parseCsv } from '../lib/csv';
+import { definitionParser } from '../parsers/_declarative/engine';
 import type { CsvParser } from '../parsers/types';
 import { m } from '../paraglide/messages';
 import type { FakeCsvFormatsStore } from './csv-formats.test-helper';
 // 取込の下書きが CSV 形式の一覧（csvFormats）に追従すること。一覧は差し替え、科目は本物の year-accounts で引く。
-const { parserA, parserB, hooks, adapterRef } = vi.hoisted(() => {
+const { parserA, parserB, reportMissing, hooks, adapterRef } = vi.hoisted(() => {
   const hooks = { duringParse: null as null | (() => void) };
   const parse = (text: string) => {
     hooks.duringParse?.();
@@ -21,17 +24,23 @@ const { parserA, parserB, hooks, adapterRef } = vi.hoisted(() => {
       };
     });
   };
+  const reportMissing = vi.fn((_text: string): string[] => []);
   const parserA: CsvParser = {
     name: 'parser-a',
     displayName: 'パーサーA',
     accountCode: '1130',
     encoding: 'utf-8',
     parse: vi.fn(parse),
+    parseWithReport: vi.fn((text: string) => ({
+      transactions: parserA.parse(text),
+      missingColumns: reportMissing(text),
+    })),
   };
   const parserB: CsvParser = { ...parserA, name: 'parser-b', displayName: 'パーサーB' };
   return {
     parserA,
     parserB,
+    reportMissing,
     hooks,
     adapterRef: {
       generateJson: null as unknown as (
@@ -67,6 +76,11 @@ vi.mock('../lib/llm-adapter', () => {
       },
     }),
   };
+});
+
+vi.mock('../lib/csv', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/csv')>();
+  return { ...actual, parseCsv: vi.fn(actual.parseCsv) };
 });
 
 const { importDraft } = await import('./import-draft.svelte');
@@ -123,6 +137,8 @@ beforeEach(async () => {
   await db.open();
   vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(LEDGER_ACCOUNTS);
   vi.mocked(parserA.parse).mockClear();
+  reportMissing.mockReset();
+  reportMissing.mockReturnValue([]);
   adapterRef.generateJson = async () => ({
     classifications: [
       { ref: '0', accountCode: '5200', confidence: 'high', reason: '' },
@@ -318,5 +334,149 @@ describe('形式が変わったら読み込んだ行を捨てる', () => {
     };
     expect(await importDraft.loadFile(csv(['2026:a']))).toBe('clear-input');
     expectDiscarded();
+  });
+});
+
+describe('読み込みに失敗したときの input', () => {
+  test('形式の読み取りで投げたら、エラーを出して input を空にする（同じファイルを選び直せる）', async () => {
+    vi.mocked(parserA.parse).mockImplementationOnce(() => {
+      throw new Error('この CSV は読めません');
+    });
+
+    expect(await importDraft.loadFile(csv(['2026:a']))).toBe('clear-input');
+
+    expect(importDraft.error).toBe('この CSV は読めません');
+    expect(importDraft.rows).toEqual([]);
+  });
+
+  test('読み取りで投げても、次の読み込みが始まっていれば input はそちらのものなので keep-input', async () => {
+    let second: Promise<unknown> | null = null;
+    hooks.duringParse = () => {
+      hooks.duringParse = null;
+      second = importDraft.loadFile(csv(['2026:b']));
+      throw new Error('この CSV は読めません');
+    };
+
+    expect(await importDraft.loadFile(csv(['2026:a']))).toBe('keep-input');
+    expect(await second).toBe('clear-input');
+    expect(importDraft.error).toBe('');
+    expect(importDraft.rows.map((r) => r.description)).toEqual(['b']);
+  });
+
+  test('取込済みのファイルは keep-input', async () => {
+    const text = '2026:a';
+    await db.importBatches.add({
+      id: 'b1',
+      parserName: 'parser-a',
+      fileName: 'old.csv',
+      fileHash: await computeFileHash(text),
+      importedAt: Date.UTC(2026, 0, 2),
+      rowCount: 1,
+    });
+
+    expect(await importDraft.loadFile(csv([text]))).toBe('keep-input');
+    expect(importDraft.error).toContain('old.csv');
+  });
+
+  test('選んでいる形式が一覧に無ければ keep-input', async () => {
+    csvFormats.emit({ available: builtinEntries([parserB]) });
+    importDraft.selectedParserName = 'parser-a';
+
+    expect(await importDraft.loadFile(csv(['2026:a']))).toBe('keep-input');
+    expect(parserA.parse).not.toHaveBeenCalled();
+  });
+});
+
+describe('ヘッダーに無い列の通知', () => {
+  test('形式が挙げた列を持ち、reset() で消す', async () => {
+    reportMissing.mockReturnValue(['詳細', '払戻']);
+
+    await importDraft.loadFile(csv(['2026:a']));
+
+    expect(reportMissing).toHaveBeenCalledWith('2026:a');
+    expect(importDraft.missingColumns).toEqual(['詳細', '払戻']);
+    importDraft.reset();
+    expect(importDraft.missingColumns).toEqual([]);
+  });
+
+  test('次の読み込みで消し、その読み込みで無ければ出さない', async () => {
+    reportMissing.mockReturnValueOnce(['詳細']);
+    await importDraft.loadFile(csv(['2026:a']));
+    expect(importDraft.missingColumns).toEqual(['詳細']);
+
+    await importDraft.loadFile(csv(['2026:b']));
+
+    expect(importDraft.rows.map((r) => r.description)).toEqual(['b']);
+    expect(importDraft.missingColumns).toEqual([]);
+  });
+
+  test('次の読み込みが失敗しても、前の通知は残さない', async () => {
+    reportMissing.mockReturnValueOnce(['詳細']);
+    await importDraft.loadFile(csv(['2026:a']));
+    vi.mocked(parserA.parse).mockImplementationOnce(() => {
+      throw new Error('この CSV は読めません');
+    });
+
+    await importDraft.loadFile(csv(['2026:b']));
+
+    expect(importDraft.missingColumns).toEqual([]);
+  });
+
+  test('打ち切られた読み込みは通知を出さない', async () => {
+    reportMissing.mockReturnValueOnce(['詳細']);
+    await importDraft.loadFile(csv(['2026:a']));
+    reportMissing.mockReturnValue(['払戻']);
+    hooks.duringParse = () => {
+      importDraft.reset();
+    };
+
+    expect(await importDraft.loadFile(csv(['2026:b']))).toBe('clear-input');
+
+    expect(reportMissing).toHaveBeenCalledWith('2026:b');
+    expect(importDraft.rows).toEqual([]);
+    expect(importDraft.missingColumns).toEqual([]);
+  });
+});
+
+describe('CSV の解析回数', () => {
+  test('parseWithReport のある形式は、1 ファイルにつき CSV を 1 回だけ解析する', async () => {
+    const real = definitionParser('real', {
+      schemaVersion: 1,
+      displayName: '本物の形式',
+      accountCode: '1130',
+      encoding: 'utf-8',
+      header: { mode: 'firstRow', requiredColumns: ['日付'] },
+      emptyValues: [],
+      date: '日付',
+      rowFilter: 'dateNotEmpty',
+      description: ['詳細', '摘要'],
+      amount: { mode: 'split', outColumn: '出金', inColumn: '入金', precedence: 'exclusive' },
+      memo: { parts: [], separator: ' / ' },
+    });
+    csvFormats.emit({ available: builtinEntries([real]) });
+    importDraft.selectedParserName = 'real';
+    vi.mocked(parseCsv).mockClear();
+
+    const file = new File(['日付,摘要,出金,入金\n2026/05/01,店,100,'], 'a.csv', {
+      type: 'text/csv',
+    });
+    await importDraft.loadFile(file);
+
+    expect(vi.mocked(parseCsv)).toHaveBeenCalledTimes(1);
+    expect(importDraft.rows).toHaveLength(1);
+    expect(importDraft.missingColumns).toEqual(['詳細']);
+  });
+
+  test('parseWithReport の無い形式は parse だけを呼び、通知は出さない', async () => {
+    const { parseWithReport: _omit, ...rest } = parserA;
+    const plain: CsvParser = { ...rest, name: 'plain' };
+    csvFormats.emit({ available: builtinEntries([plain]) });
+    importDraft.selectedParserName = 'plain';
+    vi.mocked(parserA.parse).mockClear();
+
+    await importDraft.loadFile(csv(['2026:a']));
+
+    expect(parserA.parse).toHaveBeenCalledTimes(1);
+    expect(importDraft.missingColumns).toEqual([]);
   });
 });

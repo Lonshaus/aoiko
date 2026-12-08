@@ -28,7 +28,7 @@ import {
   type RunnerConfig,
   type RunnerSuggestion,
 } from '../lib/native-runner-client';
-import { formatBytes, MAX_CSV_BYTES } from '../lib/file-limit';
+import { formatBytesOverLimit, MAX_CSV_BYTES } from '../lib/file-limit';
 import { CsvEncodingError, decodeCsv } from '../lib/encoding';
 import { taxRateForCategory } from '../lib/tax-category';
 import type { ParsedTransaction } from '../parsers/types';
@@ -157,6 +157,8 @@ class ImportDraft {
   ruleTimeouts = $state.raw<RuleTimeout[]>([]);
   regexUnavailable = $state(false);
   invalidRegexPatterns = $state.raw<string[]>([]);
+  // 形式が列名で指定したのに CSV のヘッダーに無かった列。値は空として読んでいる。
+  missingColumns = $state.raw<string[]>([]);
   regexRunnerFactory: RegexRunnerFactory = createDefaultRegexRunner;
   private loadSeq = 0;
   private activeLoad: number | null = null;
@@ -271,6 +273,7 @@ class ImportDraft {
     this.page = 0;
     this.loadedFormat = null;
     this.missingAccount = null;
+    this.missingColumns = [];
     this.clearRegexNotices();
     this.still(token, await csvFormats.whenReady());
     if (csvFormats.error !== null) {
@@ -284,10 +287,7 @@ class ImportDraft {
     const parser = entry.parser;
     const fingerprint = fingerprintOf(entry, csvFormats.enabled);
     if (file.size > MAX_CSV_BYTES) {
-      this.error = m.common_file_too_large({
-        size: formatBytes(file.size),
-        limit: formatBytes(MAX_CSV_BYTES),
-      });
+      this.error = m.common_file_too_large(formatBytesOverLimit(file.size, MAX_CSV_BYTES));
       return 'clear-input';
     }
     this.fileName = file.name;
@@ -308,7 +308,12 @@ class ImportDraft {
         return 'keep-input';
       }
 
-      const checked = checkParsedAmounts(parser.parse(text));
+      const report = parser.parseWithReport?.(text) ?? {
+        transactions: parser.parse(text),
+        missingColumns: [],
+      };
+      const checked = checkParsedAmounts(report.transactions);
+      const missingColumns = report.missingColumns;
       const txs = checked.transactions;
       const issueByIndex = new Map(checked.issues.map((issue) => [issue.row - 1, issue]));
       const missingYears = this.still(
@@ -379,6 +384,7 @@ class ImportDraft {
       this.regexUnavailable = regex?.workerUnavailable ?? false;
       this.invalidRegexPatterns = regex?.invalidRules.map((r) => r.pattern) ?? [];
       this.amountIssues = checked.issues;
+      this.missingColumns = missingColumns;
       this.loadedFormat = fingerprint;
       this.missingAccount = classify ? null : { code: parser.accountCode, years: missingYears };
       this.duplicateNotice =
@@ -393,13 +399,13 @@ class ImportDraft {
       if (superseded !== null) {
         return superseded;
       }
+      // 取込元を選び直したり CSV を直したりした後に、同じファイルを再選択できるようにする
       if (e instanceof CsvEncodingError) {
         this.error = m.import_encoding_error({ parser: parser.displayName });
-        // 取込元を選び直して同じファイルを再選択できるようにする
         return 'clear-input';
       }
       this.error = e instanceof Error ? e.message : String(e);
-      return 'keep-input';
+      return 'clear-input';
     }
   }
 
@@ -677,6 +683,7 @@ class ImportDraft {
     this.parserChangedNotice = '';
     this.loadedFormat = null;
     this.missingAccount = null;
+    this.missingColumns = [];
     this.error = '';
     this.clearRegexNotices();
   }

@@ -497,10 +497,10 @@ const CONDITIONAL_STATES: ReadonlyArray<{
       await expect(page.locator('[name="csvFormatMemo-1-exclude-1"]')).toBeVisible();
       await expect(page.locator('[name="csvFormatAmountSource-1-column"]')).toBeVisible();
       await observe();
-      await page.locator('[name=csvFormatHeaderMode]').selectOption('none');
+      await page.locator('[name=csvFormatHeaderMode][value=none]').check();
       await page.locator('button[name=csvFormatColumnNameAdd]').click();
       await expect(page.locator('[name="csvFormatColumnName-1"]')).toBeVisible();
-      await page.locator('[name=csvFormatAmountMode]').selectOption('split');
+      await page.locator('[name=csvFormatAmountMode][value=split]').check();
       await page.locator('[name=csvFormatInOnlyWhenEnabled]').check();
       await page.locator('button[name=csvFormatInOnlyWhenKeywordAdd]').click();
       await expect(page.locator('[name="csvFormatInOnlyWhenKeyword-1"]')).toBeVisible();
