@@ -9,7 +9,11 @@ import {
   PARTIAL_PAYLOAD_VERSION,
   type BackupPartId,
 } from '../backup/parts';
-import { resolveBackupParts, validateBackupPayload } from './restore-validate';
+import {
+  resolveBackupParts,
+  validateBackupPayloadWithReport,
+  type CsvFormatRestoreReport,
+} from './restore-validate';
 import { safeAttachmentMimeType } from './restore-schema';
 import { sha256Hex } from '../lib/sha256';
 import type { Attachment } from '../db/types';
@@ -90,6 +94,14 @@ async function buildAttachmentRows(
   }
   return { rows: out, missingBlobCount };
 }
+export interface RestoreResult {
+  tableCount: number;
+  rowCount: number;
+  missingBlobCount: number;
+  // 帳簿データを復元しなかったときはどちらも 0
+  csvFormatsSkipped: number;
+  csvFormatsConverted: number;
+}
 /**
  * 復元の前に、形式のバージョン・各行の型・含まれる区分を確かめる。同期処理で、データベースには
  * 触らない。返す copy は旧形式を直した複製で、復元はこれだけを読む。
@@ -97,12 +109,13 @@ async function buildAttachmentRows(
 export function inspectBackupPayload(payload: BackupPayload): {
   copy: BackupPayload;
   parts: BackupPartId[];
+  csvFormats: CsvFormatRestoreReport;
 } {
   if (payload.version !== FULL_PAYLOAD_VERSION && payload.version !== PARTIAL_PAYLOAD_VERSION) {
     throw new IncompatibleBackupError(payload.version);
   }
-  const copy = validateBackupPayload(payload);
-  return { copy, parts: resolveBackupParts(copy) };
+  const { copy, csvFormats } = validateBackupPayloadWithReport(payload);
+  return { copy, parts: resolveBackupParts(copy), csvFormats };
 }
 // 呼出元の誤りなので、利用者向けの訳文にはしない。
 function assertSelection(
@@ -135,10 +148,10 @@ export async function restoreFromPayload(
   payload: BackupPayload,
   attachmentBlobs: Map<string, Blob>,
   selected: ReadonlySet<BackupPartId>,
-): Promise<{ tableCount: number; rowCount: number; missingBlobCount: number }> {
+): Promise<RestoreResult> {
   // 消す前に検証する。不正なバックアップで既存データを失わないため。以降は検証済みの
   // 複製だけを読む。
-  const { copy, parts } = inspectBackupPayload(payload);
+  const { copy, parts, csvFormats } = inspectBackupPayload(payload);
   assertSelection(selected, new Set(parts));
   const tables = copy.tables;
   const books = selected.has('books');
@@ -217,13 +230,17 @@ export async function restoreFromPayload(
   });
 
   const rowCount = writes.reduce((n, w) => n + w.rows.length, 0);
-  return { tableCount: writes.length, rowCount, missingBlobCount };
+  return {
+    tableCount: writes.length,
+    rowCount,
+    missingBlobCount,
+    csvFormatsSkipped: books ? csvFormats.skipped : 0,
+    csvFormatsConverted: books ? csvFormats.converted : 0,
+  };
 }
 // 旧形式（証憑写真を含まない純 JSON payload）専用の互換ラッパー。テスト専用で、
 // バックアップが含む区分をすべて復元する（AI と外部送信の設定・API キーも入る）。
-export async function restoreFromJson(
-  payload: BackupPayload,
-): Promise<{ tableCount: number; rowCount: number; missingBlobCount: number }> {
+export async function restoreFromJson(payload: BackupPayload): Promise<RestoreResult> {
   return restoreFromPayload(payload, new Map(), new Set(inspectBackupPayload(payload).parts));
 }
 // JSON テキストをパース・検証する。形式不正時は例外を投げる。

@@ -175,13 +175,15 @@ export function isLocalHost(host: string): boolean {
   const name = host.replace(/:\d+$/, '').toLowerCase();
   return LOCAL_HOSTS.has(name);
 }
+// 中身の前の空白は呼び出し側の trim() で落とす（`\s*` を足すと、閉じの無い長い空白で手間が 2 乗に増える）
+export const FENCED_JSON_RE = /```(?:json)?([\s\S]*?)```/;
 // ローカル LLM が ```json フェンス等で囲って返すケースに耐性を持たせて JSON 抽出
 function parseLooseJson(text: string): unknown {
   const t = text.trim();
   try {
     return JSON.parse(t);
   } catch {
-    const fenced = t.match(/```(?:json)?\s*([\s\S]*?)```/);
+    const fenced = t.match(FENCED_JSON_RE);
     const candidate = fenced
       ? fenced[1]!.trim()
       : t.slice(t.search(/[[{]/), t.lastIndexOf('}') + 1 || undefined);

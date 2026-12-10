@@ -5,6 +5,7 @@
   import { clearUnsavedGuard, link, setUnsavedGuard } from '../router.svelte';
   import { db, ensureAccountsForYears } from '../db';
   import { newId } from '../lib/id';
+  import { hasDisplayUnsafeChars, replaceDisplayUnsafeChars } from '../lib/unsafe-chars';
   import { assignInputNumberOrEmpty, assignInputString } from '../lib/number-input';
   import {
     isFilerZipInvalid,
@@ -40,7 +41,7 @@
   import { nativeBridge } from '../lib/native-bridge';
   import { readPreviewPlatform, writePreviewPlatform } from '../lib/doc-preview';
   import { isPlatform, PLATFORMS, type Platform } from '../lib/build-only';
-  import { formatBytes } from '../lib/file-limit';
+  import { formatBytesOverLimit } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
   import { describeLlmError } from '../domain/llm';
   import {
@@ -714,10 +715,19 @@
     void dataCheck.ensureStarted();
     if (notice) {
       restoreSuccess = m.settings_restore_success({ tables: notice.tables, rows: notice.rows });
-      restoreWarning =
-        notice.missingBlobCount > 0
-          ? m.settings_restore_missing_blobs({ count: notice.missingBlobCount })
-          : '';
+      const warnings: string[] = [];
+      if (notice.missingBlobCount > 0) {
+        warnings.push(m.settings_restore_missing_blobs({ count: notice.missingBlobCount }));
+      }
+      if (notice.csvFormatsSkipped !== undefined && notice.csvFormatsSkipped > 0) {
+        warnings.push(m.settings_restore_csv_formats_skipped({ count: notice.csvFormatsSkipped }));
+      }
+      if (notice.csvFormatsConverted !== undefined && notice.csvFormatsConverted > 0) {
+        warnings.push(
+          m.settings_restore_csv_formats_converted({ count: notice.csvFormatsConverted }),
+        );
+      }
+      restoreWarning = warnings.join(' ');
     }
     // 起動時と同じ判定。範囲外や型の違う値は欄に出さない。
     const storedYear = await getSetting('currentYear');
@@ -1440,6 +1450,18 @@
     if (!pattern || !newRuleAccountCode) {
       ruleError = m.settings_rule_error_required();
       return;
+    }
+    if (hasDisplayUnsafeChars(pattern)) {
+      ruleError = m.csv_format_problem_unsafe();
+      return;
+    }
+    if (newRuleMatchType === 'regex') {
+      try {
+        new RegExp(pattern);
+      } catch {
+        ruleError = m.settings_rule_regex_invalid();
+        return;
+      }
     }
     const rule: ParserRule = {
       id: newId(),
@@ -2492,10 +2514,7 @@
       restoreApplyButton?.scrollIntoView({ block: 'center' });
     } catch (err) {
       if (err instanceof BackupTooLargeError) {
-        restoreError = m.common_file_too_large({
-          size: formatBytes(err.fileSize),
-          limit: formatBytes(err.limit),
-        });
+        restoreError = m.common_file_too_large(formatBytesOverLimit(err.fileSize, err.limit));
         input.value = '';
       } else if (err instanceof BackupCorruptError) {
         restoreError = m.settings_restore_corrupt({ count: err.entryNames.length });
@@ -2526,6 +2545,8 @@
         tables: result.tableCount,
         rows: result.rowCount,
         missingBlobCount: result.missingBlobCount,
+        csvFormatsSkipped: result.csvFormatsSkipped,
+        csvFormatsConverted: result.csvFormatsConverted,
       });
       location.reload();
     } catch (err) {
@@ -4812,7 +4833,9 @@
             class="flex flex-wrap gap-3 items-center border rounded px-3 py-2 bg-background text-sm"
           >
             <span class="text-xs text-muted-foreground">{matchTypeLabel(r.matchType)}</span>
-            <span class="font-mono flex-1 min-w-32 break-all">{r.pattern}</span>
+            <span class="font-mono flex-1 min-w-32 break-all">
+              {replaceDisplayUnsafeChars(r.pattern)}
+            </span>
             <span class="font-mono text-xs text-muted-foreground">→ {r.accountCode}</span>
             <span class="text-xs text-muted-foreground tabular-nums">
               {m.settings_rule_priority_short({ n: r.priority })}
@@ -4822,7 +4845,8 @@
             </span>
             <button
               type="button"
-              onclick={() => askDelete(r.pattern, () => deleteRule(r.id))}
+              onclick={() =>
+                askDelete(replaceDisplayUnsafeChars(r.pattern), () => deleteRule(r.id))}
               class="ml-auto text-xs text-muted-foreground hover:text-destructive"
             >
               {m.settings_action_delete()}
@@ -4832,6 +4856,31 @@
       </ul>
     {:else}
       <p class="text-sm text-muted-foreground">{m.settings_rule_empty()}</p>
+    {/if}
+  </section>
+
+  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+    <h3 class="text-lg font-semibold">{m.settings_csv_formats_title()}</h3>
+    <p class="text-xs text-muted-foreground">{m.settings_csv_formats_intro()}</p>
+    <label class="flex items-center gap-2 text-sm cursor-pointer">
+      <input
+        type="checkbox"
+        name="customCsvFormatsEnabled"
+        checked={ledger.customCsvFormatsEnabled}
+        onchange={(e) =>
+          setSetting('customCsvFormatsEnabled', (e.target as HTMLInputElement).checked)}
+      />
+      {m.settings_csv_formats_enabled()}
+    </label>
+    {#if ledger.customCsvFormatsEnabled}
+      <a
+        href="/csv-formats"
+        use:link
+        class="inline-block text-sm underline"
+        id="csvFormatsEditorLink"
+      >
+        {m.settings_csv_formats_open_editor()}
+      </a>
     {/if}
   </section>
 

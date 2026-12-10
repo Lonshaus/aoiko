@@ -59,6 +59,25 @@ export async function loadAccountsForYear(year: number): Promise<Account[]> {
   const source = await db.accounts.where({ year: sourceYear }).toArray();
   return source.map((a) => ({ ...a, year }));
 }
+// 科目コードが無い年度を昇順で返す。年度の科目は loadAccountsForYear と同じく、自年度に無ければ近い年度のもの。
+// isActive は見ない。整数でない年度は科目を引けないので、無い年度として返す。
+export async function findYearsMissingAccount(
+  accountCode: string,
+  years: Iterable<number>,
+): Promise<number[]> {
+  const missing: number[] = [];
+  for (const year of [...new Set(years)].sort((a, b) => a - b)) {
+    if (!isIntegerYear(year)) {
+      missing.push(year);
+      continue;
+    }
+    const accounts = await loadAccountsForYear(year);
+    if (!accounts.some((a) => a.code === accountCode)) {
+      missing.push(year);
+    }
+  }
+  return missing;
+}
 // 起動時に科目を用意する年度。仕訳の日付は範囲外もあり得るので、仕訳の年度は整数なら通す。
 export function startupAccountYears(
   currentYear: unknown,

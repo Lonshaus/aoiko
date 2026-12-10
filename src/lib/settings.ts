@@ -151,6 +151,8 @@ export type SettingsMap = {
   dismissedInterruptedOpeningYears: number[];
   // 開業設定で登録し直す転用資産のうち「登録しない」にした明細（`${仕訳 id}:${明細 id}`）
   dismissedMissingOpeningAssets: string[];
+  // 自作・編集した CSV 形式を使うか（未設定は false）。切っても csvFormats の行は消さない。
+  customCsvFormatsEnabled: boolean;
 };
 // DISCLAIMER.md の内容が本質的に変わったらインクリメントする。
 // バージョン mismatch で再同意を要求する。

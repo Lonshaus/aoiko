@@ -1,6 +1,5 @@
-import { parseCsv } from '../lib/csv';
-import { buildRawRow, normalizeDate, optionalColumn, requireColumns, stripComma } from './_helpers';
-import type { CsvParser, ParsedTransaction } from './types';
+import { definitionParser } from './_declarative/engine';
+import type { ParserDefinition } from './_declarative/types';
 // PayPay 取引履歴 CSV（実データ確認済）。
 // エンコーディング：UTF-8（BOM 付き。parseCsv が BOM を除去する）
 // ヘッダー：取引日, 出金金額（円）, 入金金額（円）, 海外出金金額, 通貨,
@@ -15,87 +14,33 @@ import type { CsvParser, ParsedTransaction } from './types';
 // それ以外の入金（ポイント・残高の獲得など）は仕訳対象外として読み飛ばす。
 // 残高チャージ運用が必要になった場合は別 parser で対応する。
 
-const DISPLAY = 'PayPay（クレジット決済）';
-const REQUIRED = ['取引日', '出金金額（円）', '取引先'] as const;
-const REFUND_PATTERN = /返金|返品|キャンセル/;
-
-function clean(v: string): string {
-  const t = v.trim();
-  return t === '-' ? '' : t;
-}
-
-const paypayParser: CsvParser = {
-  name: 'paypay',
-  displayName: DISPLAY,
+export const DEFINITION = {
+  schemaVersion: 1,
+  displayName: 'PayPay（クレジット決済）',
   accountCode: '2120',
   encoding: 'utf-8',
-  parse(text: string): ParsedTransaction[] {
-    const rows = parseCsv(text);
-    if (rows.length < 2) {
-      return [];
-    }
-    const header = rows[0]!;
-    const idx = requireColumns(header, REQUIRED, DISPLAY);
-    const idxContent = optionalColumn(header, '取引内容');
-    const idxMethod = optionalColumn(header, '取引方法');
-    const idxIn = optionalColumn(header, '入金金額（円）');
-
-    const result: ParsedTransaction[] = [];
-    for (let i = 1; i < rows.length; i++) {
-      const row = rows[i]!;
-      const dateRaw = clean(row[idx['取引日']!] ?? '');
-      if (!dateRaw) {
-        continue;
-      }
-      const content = idxContent >= 0 ? clean(row[idxContent] ?? '') : '';
-      const outRaw = clean(row[idx['出金金額（円）']!] ?? '');
-      const inRaw = idxIn >= 0 ? clean(row[idxIn] ?? '') : '';
-
-      let amount: string;
-      let side: 'debit' | 'credit';
-      if (outRaw) {
-        amount = stripComma(outRaw);
-        side = 'credit';
-      } else if (inRaw && REFUND_PATTERN.test(content)) {
-        // 返金・返品・キャンセルの入金は未払金の減少（借方）として取り込む
-        amount = stripComma(inRaw);
-        side = 'debit';
-      } else {
-        // その他の入金（ポイント・残高の獲得など）は対象外
-        continue;
-      }
-      if (!amount) {
-        continue;
-      }
-      const description = clean(row[idx['取引先']!] ?? '');
-
-      const memoParts: string[] = [];
-      if (idxMethod >= 0) {
-        const m = clean(row[idxMethod] ?? '');
-        if (m) {
-          memoParts.push(m);
-        }
-      }
-      if (content && content !== '支払い') {
-        memoParts.push(content);
-      }
-      const memo = memoParts.length > 0 ? memoParts.join(' / ') : undefined;
-
-      const transaction: ParsedTransaction = {
-        date: normalizeDate(dateRaw),
-        description,
-        amount,
-        side,
-        rawRow: buildRawRow(header, row),
-      };
-      if (memo) {
-        transaction.memo = memo;
-      }
-      result.push(transaction);
-    }
-    return result;
+  header: { mode: 'firstRow', requiredColumns: ['取引日', '出金金額（円）', '取引先'] },
+  emptyValues: ['-'],
+  date: '取引日',
+  rowFilter: 'dateNotEmpty',
+  description: ['取引先'],
+  amount: {
+    mode: 'split',
+    outColumn: '出金金額（円）',
+    inColumn: '入金金額（円）',
+    precedence: 'outFirst',
+    inOnlyWhen: { column: '取引内容', containsAny: ['返金', '返品', 'キャンセル'] },
   },
-};
+  memo: {
+    parts: [
+      { column: '取引方法', exclude: [] },
+      { column: '取引内容', exclude: ['支払い'] },
+    ],
+    separator: ' / ',
+  },
+} satisfies ParserDefinition;
+
+const paypayParser = definitionParser('paypay', DEFINITION);
 
 export default paypayParser;
 export { paypayParser };

@@ -5,7 +5,7 @@
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
   import type { ImportBatch, JournalEntry } from '../db/types';
-  import { findParser } from '../parsers';
+  import { csvFormats } from '../stores/csv-formats.svelte';
   import { formatJPY } from '../lib/decimal';
   import { m } from '../paraglide/messages';
   import { describeStorageError } from '../lib/storage-error';
@@ -89,7 +89,17 @@
   }
 
   function parserDisplayName(name: string): string {
-    return findParser(name)?.displayName ?? name;
+    const format = csvFormats.find(name);
+    if (format) {
+      if (format.origin === 'edited') {
+        return `${format.parser.displayName}${m.import_format_suffix_edited()}`;
+      }
+      if (format.origin === 'custom') {
+        return `${format.parser.displayName}${m.import_format_suffix_custom()}`;
+      }
+      return format.parser.displayName;
+    }
+    return m.import_history_deleted_format();
   }
 
   function batchStatus(batchId: string): { active: number; reversed: number } {

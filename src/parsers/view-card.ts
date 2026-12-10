@@ -1,15 +1,5 @@
-import { parseCsv } from '../lib/csv';
-import {
-  applySign,
-  buildRawRow,
-  findHeaderRow,
-  isDateLike,
-  normalizeDate,
-  optionalColumn,
-  requireColumns,
-  stripComma,
-} from './_helpers';
-import type { CsvParser, ParsedTransaction } from './types';
+import { definitionParser } from './_declarative/engine';
+import type { ParserDefinition } from './_declarative/types';
 // ビューカード（VIEW's NET。JRE CARD 等）の利用明細 CSV（実データ確認済）。
 // エンコーディング：Shift_JIS
 // 冒頭の情報行：会員番号 / 対象カード / お支払日 / 今回お支払金額の 4 行＋空行の後にヘッダー行。
@@ -20,70 +10,30 @@ import type { CsvParser, ParsedTransaction } from './types';
 // 日付らしくない行は読み飛ばす。
 // ご利用額があれば貸方（未払金の増）、払戻額のみなら借方（未払金の減）。
 
-const DISPLAY = 'ビューカード';
-const REQUIRED = ['ご利用年月日', 'ご利用箇所', 'ご利用額'] as const;
-
-const viewCardParser: CsvParser = {
-  name: 'view-card',
-  displayName: DISPLAY,
+export const DEFINITION = {
+  schemaVersion: 1,
+  displayName: 'ビューカード',
   accountCode: '2120',
   encoding: 'shift_jis',
-  parse(text: string): ParsedTransaction[] {
-    const rows = parseCsv(text);
-    const headerIdx = findHeaderRow(rows, REQUIRED);
-    if (headerIdx < 0) {
-      requireColumns(rows[0] ?? [], REQUIRED, DISPLAY);
-      return [];
-    }
-    const header = rows[headerIdx]!;
-    const idx = requireColumns(header, REQUIRED, DISPLAY);
-    const idxRefund = optionalColumn(header, '払戻額');
-    const idxMethod = optionalColumn(header, '支払区分（回数）');
-
-    const result: ParsedTransaction[] = [];
-    for (let i = headerIdx + 1; i < rows.length; i++) {
-      const row = rows[i]!;
-      const dateRaw = (row[idx['ご利用年月日']!] ?? '').trim();
-      if (!isDateLike(dateRaw)) {
-        continue;
-      }
-      const description = (row[idx['ご利用箇所']!] ?? '').trim();
-      const useRaw = (row[idx['ご利用額']!] ?? '').trim();
-      const refundRaw = idxRefund >= 0 ? (row[idxRefund] ?? '').trim() : '';
-
-      let amount: string;
-      let side: 'debit' | 'credit';
-      if (useRaw) {
-        ({ amount, side } = applySign(stripComma(useRaw), 'credit'));
-      } else if (refundRaw) {
-        ({ amount, side } = applySign(stripComma(refundRaw), 'debit'));
-      } else {
-        continue;
-      }
-
-      let memo: string | undefined;
-      if (idxMethod >= 0) {
-        const m = (row[idxMethod] ?? '').trim();
-        if (m && m !== '１回払' && m !== '1回払') {
-          memo = m;
-        }
-      }
-
-      const transaction: ParsedTransaction = {
-        date: normalizeDate(dateRaw),
-        description,
-        amount,
-        side,
-        rawRow: buildRawRow(header, row),
-      };
-      if (memo) {
-        transaction.memo = memo;
-      }
-      result.push(transaction);
-    }
-    return result;
+  header: { mode: 'search', requiredColumns: ['ご利用年月日', 'ご利用箇所', 'ご利用額'] },
+  emptyValues: [],
+  date: 'ご利用年月日',
+  rowFilter: 'dateLike',
+  description: ['ご利用箇所'],
+  amount: {
+    mode: 'signed',
+    sources: [
+      { column: 'ご利用額', defaultSide: 'credit' },
+      { column: '払戻額', defaultSide: 'debit' },
+    ],
   },
-};
+  memo: {
+    parts: [{ column: '支払区分（回数）', exclude: ['１回払', '1回払'] }],
+    separator: ' / ',
+  },
+} satisfies ParserDefinition;
+
+const viewCardParser = definitionParser('view-card', DEFINITION);
 
 export default viewCardParser;
 export { viewCardParser };

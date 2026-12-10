@@ -1,10 +1,16 @@
 import { describe, expect, test } from 'vitest';
 import {
   closedTotal,
+  compact,
+  COUNT_ROW_RE,
   decideTotal,
   normalizeOcrAmountText,
+  OCR_LINE_MAX_LENGTH,
   printedAmounts,
+  QUANTITY_LINE_RE,
+  SPACE_AFTER_SEPARATOR_RE,
 } from './receipt-total-check';
+import { elapsedMs, fresh, randomStrings, TIME_LIMIT_MS } from './regex-differential.test-helper';
 
 const base = ['ランチ ¥1,000', 'ドリンク ¥500'];
 const totalOf = (...rows: string[]) => closedTotal([...base, ...rows])?.total;
@@ -558,5 +564,193 @@ describe('decideTotal', () => {
 
   test('数値として同じ額なら先頭の 0 があってもそのまま返す', () => {
     expect(decideTotal('01500', lines)).toBe('01500');
+  });
+});
+// 書き換える前の式。書き換えた式が呼び出し側の使う値で同じ結果を返すかを比べる基準にする。
+const OLD_QUANTITY_LINE_RE = /(\d+)\s*[コ個点]?\s*X\s*単?\s*(\d+)\s*(\d*)\s*円?\s*$/;
+const OLD_SPACE_AFTER_SEPARATOR_RE =
+  /(?<=(?:^|[^\d,.])\d{1,3}(?:[,.]\d{3})*[,.])\s+(?=\d{3}(?!\d))/g;
+const OLD_COUNT_ROW_RE = /^[^\d¥]*点数[^\d¥]*\d{1,3}点?$/;
+const oldCompact = (s: string): string => s.replace(/(?<!\d)\s+|\s+(?!\d)/g, '');
+// repairQuantityLine が使う値：位置・数量・単価と、額の有無と額
+function quantityUse(re: RegExp, row: string) {
+  const m = re.exec(row);
+  if (!m) {
+    return null;
+  }
+  return {
+    index: m.index,
+    quantity: m[1],
+    unit: m[2],
+    hasAmount: Boolean(m[3]),
+    amount: m[3] ? Number(m[3]) : null,
+  };
+}
+
+describe('書き換えた式は元の式と同じ値を返す', () => {
+  test('数量と単価の行', () => {
+    const inputs = randomStrings(
+      [
+        '1',
+        '2',
+        '0',
+        '17',
+        ' ',
+        '  ',
+        '\t',
+        'コ',
+        '個',
+        '点',
+        'X',
+        '単',
+        '円',
+        'a',
+        '2コX単',
+        ' X ',
+        '170 340',
+      ],
+      78,
+    );
+    let matched = 0;
+    let withAmount = 0;
+    for (const row of inputs) {
+      const expected = quantityUse(OLD_QUANTITY_LINE_RE, row);
+      expect(quantityUse(QUANTITY_LINE_RE, row), JSON.stringify(row)).toEqual(expected);
+      if (expected) {
+        matched += 1;
+      }
+      if (expected?.hasAmount) {
+        withAmount += 1;
+      }
+    }
+    expect(matched).toBeGreaterThan(1_000);
+    expect(withAmount).toBeGreaterThan(500);
+  });
+
+  test('桁区切りの後ろの空白', () => {
+    const inputs = randomStrings(
+      ['1', '0', '5', '640', ',', '.', ' ', '  ', '\t', '\n', 'a', '¥', '1, ', '000', ', 640'],
+      16,
+    );
+    let changed = 0;
+    for (const s of inputs) {
+      const expected = s.replace(OLD_SPACE_AFTER_SEPARATOR_RE, '');
+      expect(s.replace(SPACE_AFTER_SEPARATOR_RE, ''), JSON.stringify(s)).toBe(expected);
+      if (expected !== s) {
+        changed += 1;
+      }
+    }
+    expect(changed).toBeGreaterThan(1_000);
+  });
+
+  test('点数の行', () => {
+    const inputs = randomStrings(
+      ['点数', '点', '数', '1', '23', '4567', '¥', 'a', ' ', 'X', 'お買上げ点数'],
+      55,
+    );
+    let hits = 0;
+    for (const s of inputs) {
+      const expected = OLD_COUNT_ROW_RE.test(s);
+      expect(fresh(COUNT_ROW_RE).test(s), JSON.stringify(s)).toBe(expected);
+      if (expected) {
+        hits += 1;
+      }
+    }
+    expect(hits).toBeGreaterThan(100);
+  });
+});
+
+describe('compact', () => {
+  test('数字と数字の間の空白は 2 つ以上でも 1 つ残す', () => {
+    expect(compact('170  340')).toBe('170 340');
+    expect(compact('お茶 170  340 円')).toBe('お茶170 340円');
+    expect(compact('170\t \t340')).toBe('170\t340');
+  });
+
+  test.each([
+    ['170 340', '170 340'],
+    ['お茶 170 340 円', 'お茶170 340円'],
+    [' 1 a 2 ', '1a2'],
+    ['a  1  b', 'a1b'],
+    ['1  ', '1'],
+  ])('1 つの空白・数字に挟まれない空白は従来どおり %s', (raw, expected) => {
+    expect(compact(raw)).toBe(expected);
+  });
+
+  test('数字に 2 つ以上の空白で挟まれる並びが無ければ、元の式と同じに詰める', () => {
+    const inputs = randomStrings(['1', '2', ' ', '  ', '\t', 'a', '¥', '円'], 23);
+    let compared = 0;
+    for (const s of inputs) {
+      if (/\d\s{2,}\d/.test(s)) {
+        continue;
+      }
+      expect(compact(s), JSON.stringify(s)).toBe(oldCompact(s));
+      compared += 1;
+    }
+    expect(compared).toBeGreaterThan(5_000);
+  });
+
+  test('離れた 2 つの数字を 1 つの額に繋げない', () => {
+    expect(closedTotal(['お茶 170  340', '合計 ¥340'])).toEqual(
+      closedTotal(['お茶 170 340', '合計 ¥340']),
+    );
+    expect(closedTotal(['お茶 170  340', '合計 ¥340'])?.total).toBe(340);
+  });
+});
+
+describe('長すぎる行', () => {
+  const padded = (length: number): string => {
+    const head = 'ランチ';
+    const tail = '¥1,000';
+    return head + ' '.repeat(length - head.length - tail.length) + tail;
+  };
+
+  test('上限ちょうどの行は読み、1 文字超えた行があれば合計を返さない', () => {
+    expect(OCR_LINE_MAX_LENGTH).toBe(256);
+    expect(padded(256)).toHaveLength(256);
+    expect(closedTotal([padded(256), 'ドリンク ¥500', '合計 ¥1,500'])?.total).toBe(1500);
+    expect(closedTotal([padded(257), 'ドリンク ¥500', '合計 ¥1,500'])).toBeUndefined();
+  });
+
+  test('長すぎる行があれば、抽出した合計をそのまま返す', () => {
+    expect(decideTotal('', [padded(256), 'ドリンク ¥500', '合計 ¥1,500'])).toBe('1500');
+    expect(decideTotal('', [padded(257), 'ドリンク ¥500', '合計 ¥1,500'])).toBe('');
+  });
+});
+
+describe('照合の手間が行の長さで膨らまない', () => {
+  test.each([
+    ['数量と単価の形の長い数字', '1'.repeat(2000) + 'X' + '2'.repeat(4000) + 'Y'],
+    ['行末の額の形の長い数字', 'ア' + '1'.repeat(20000) + 'X'],
+    ['桁区切りの長い並び', '1' + ',000'.repeat(12000) + ','],
+    ['点数の繰り返し', '点数'.repeat(60000) + '1X'],
+  ])('closedTotal：%s', (_, line) => {
+    let result: unknown = 'unset';
+    expect(elapsedMs(() => (result = closedTotal(['ランチ ¥1,000', line])))).toBeLessThan(
+      TIME_LIMIT_MS,
+    );
+    expect(result).toBeUndefined();
+  });
+
+  test('数量と単価の式', () => {
+    const row = '1'.repeat(2000) + 'X' + '2'.repeat(4000) + 'Y';
+    expect(elapsedMs(() => QUANTITY_LINE_RE.exec(row))).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test('数字の間に長い空白が残る行を重ねても', () => {
+    // 額が直前までの和と同じ行はそこで打ち切られるので、額を交互に変えて最後まで読ませる。
+    const lines = Array.from(
+      { length: 200 },
+      (_, i) => 'ア1' + ' '.repeat(253) + (i % 2 ? '3' : '2'),
+    );
+    expect(lines[0]).toHaveLength(256);
+    let result: unknown = 'unset';
+    expect(elapsedMs(() => (result = closedTotal(lines)))).toBeLessThan(TIME_LIMIT_MS);
+    expect(result).toBeUndefined();
+  });
+
+  test('点数の式', () => {
+    const row = '点数'.repeat(60000) + '1X';
+    expect(elapsedMs(() => COUNT_ROW_RE.test(row))).toBeLessThan(TIME_LIMIT_MS);
   });
 });

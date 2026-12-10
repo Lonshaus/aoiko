@@ -1,4 +1,5 @@
 import { db } from '../db/db';
+import { findYearsMissingAccount } from '../db/year-accounts';
 import { toIndexable } from '../lib/decimal';
 import { readStoredAmount } from '../lib/amount-input';
 import { newId } from '../lib/id';
@@ -6,6 +7,7 @@ import { countsTowardTotals } from './journal';
 import { assertYearsWritable, markConfirmedWrite } from './year-lock';
 import type { JournalLine } from '../db/types';
 import type { ParsedTransaction } from '../parsers/types';
+import { isFingerprintCurrent, type FormatFingerprint } from '../parsers/_declarative/resolve';
 import { m } from '../paraglide/messages';
 
 export interface ImportRow {
@@ -36,6 +38,44 @@ export class DuplicateImportError extends Error {
     this.name = 'DuplicateImportError';
   }
 }
+// 読み込んだときの CSV 形式・科目コード・設定が、書き込む時点で変わっていた。
+export class ImportFormatChangedError extends Error {
+  constructor() {
+    super(m.import_format_changed_notice());
+    this.name = 'ImportFormatChangedError';
+  }
+}
+
+export class ImportAccountMissingError extends Error {
+  constructor(
+    public readonly accountCode: string,
+    public readonly years: readonly number[],
+  ) {
+    super(m.import_account_missing({ code: accountCode, years: years.join(', ') }));
+    this.name = 'ImportAccountMissingError';
+  }
+}
+// 別タブでの編集や設定の切り替えが確認ダイアログの間に届いても、古い形式のまま書かないよう取引の中で確かめる。
+async function assertFormatStillCurrent(
+  info: ImportBatchInfo,
+  rows: readonly ImportRow[],
+  expected: FormatFingerprint,
+): Promise<void> {
+  const enabledNow = (await db.settings.get('customCsvFormatsEnabled'))?.value === true;
+  const formatRows = await db.csvFormats.toArray();
+  if (
+    !isFingerprintCurrent(expected, enabledNow, formatRows) ||
+    info.parserName !== expected.name ||
+    info.knownAccountCode !== expected.accountCode
+  ) {
+    throw new ImportFormatChangedError();
+  }
+  const years = rows.map((r) => Number(r.transaction.date.slice(0, 4)));
+  const missing = await findYearsMissingAccount(expected.accountCode, years);
+  if (missing.length > 0) {
+    throw new ImportAccountMissingError(expected.accountCode, missing);
+  }
+}
 // CSV インポートを 1 トランザクションで確定する。
 // - fileHash で重複チェック → 同じ内容なら DuplicateImportError
 // - skip / counterpartAccountCode 未設定の行は除外
@@ -43,7 +83,7 @@ export class DuplicateImportError extends Error {
 export async function commitImport(
   info: ImportBatchInfo,
   rows: ImportRow[],
-  options?: { allowedFiledYears?: readonly number[] },
+  options?: { allowedFiledYears?: readonly number[]; expectedFormat?: FormatFingerprint },
 ): Promise<{ batchId: string; entryCount: number }> {
   const existing = await db.importBatches.where('fileHash').equals(info.fileHash).first();
   if (existing) {
@@ -68,9 +108,20 @@ export async function commitImport(
 
   await db.transaction(
     'rw',
-    [db.journalEntries, db.journalLines, db.importBatches, db.reportSnapshots],
+    [
+      db.journalEntries,
+      db.journalLines,
+      db.importBatches,
+      db.reportSnapshots,
+      db.csvFormats,
+      db.settings,
+      db.accounts,
+    ],
     async () => {
       markConfirmedWrite(options);
+      if (options?.expectedFormat) {
+        await assertFormatStillCurrent(info, validRows, options.expectedFormat);
+      }
       await db.importBatches.add({
         id: batchId,
         parserName: info.parserName,

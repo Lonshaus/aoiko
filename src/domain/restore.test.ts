@@ -34,10 +34,12 @@ import { sha256Hex } from '../lib/sha256';
 import { setSetting, type SettingsMap } from '../lib/settings';
 import { decideNativeState } from '../backup/native';
 import type { Stamp } from './stamps';
+import { BUILTIN_DEFINITIONS } from '../parsers';
 import type {
   Account,
   ArApEntry,
   Budget,
+  CsvFormatRecord,
   FixedAsset,
   ImportBatch,
   InventoryItem,
@@ -1172,6 +1174,13 @@ describe('区分ごとの復元', () => {
     importedAt: 1,
     rowCount: 1,
   };
+  const csvFormat: CsvFormatRecord = {
+    id: 'builtin:paypay',
+    builtinName: 'paypay',
+    definition: structuredClone(BUILTIN_DEFINITIONS.get('paypay')!),
+    createdAt: 1,
+    updatedAt: 2,
+  };
   const SHA = 'd'.repeat(64);
   // ③④⑤⑥ のすべてのキー。ocrEngine は SettingsMap に無い旧キー。
   const restorableSettings: { [K in keyof SettingsMap]?: SettingsMap[K] } = {
@@ -1211,6 +1220,7 @@ describe('区分ごとの復元', () => {
         specifiedSmallAssetTransfers: [{ date: '2026-01-01', rate: 0.1, netTax: '3' }],
       },
     },
+    customCsvFormatsEnabled: true,
     aiEngine: 'openai-compatible',
     geminiModel: 'gemini-x',
     openaiBaseUrl: 'http://localhost:11434/v1',
@@ -1246,6 +1256,7 @@ describe('区分ごとの復元', () => {
     await db.invoices.add(invoice);
     await db.parserRules.add(rule);
     await db.importBatches.add(batch);
+    await db.csvFormats.add(csvFormat);
     await db.attachments.add({
       id: 'at1',
       entryId: 'e1',

@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { db } from './db';
-import { ensureAccountsForYears, loadAccountsForYear, startupAccountYears } from './year-accounts';
+import {
+  ensureAccountsForYears,
+  findYearsMissingAccount,
+  loadAccountsForYear,
+  startupAccountYears,
+} from './year-accounts';
 import { ACCOUNTS_2026 } from '../tax-schema/2026';
 import type { Account } from './types';
 
@@ -171,6 +176,38 @@ describe('startupAccountYears', () => {
   test('仕訳の年度は整数なら範囲外でも通し、整数でないものは除く', () => {
     expect(startupAccountYears(undefined, [2019, '2025', 2026.5, NaN, null, 2026])).toEqual([
       2019, 2026,
+    ]);
+  });
+});
+
+describe('findYearsMissingAccount', () => {
+  test('自年度の科目にコードがあれば無い年度に数えない', async () => {
+    await db.accounts.bulkAdd([...inYear(2026), acc2027()]);
+    await expect(findYearsMissingAccount('1130', [2026])).resolves.toEqual([]);
+    await expect(findYearsMissingAccount('9999', [2026, 2027])).resolves.toEqual([2026]);
+  });
+
+  test('自年度に科目が無ければ近い年度の科目で判定する', async () => {
+    await db.accounts.bulkAdd([...inYear(2026), { ...acc2027(), year: 2026 }]);
+    await expect(findYearsMissingAccount('9999', [2025, 2027, 2027])).resolves.toEqual([]);
+    await expect(findYearsMissingAccount('8888', [2027, 2025])).resolves.toEqual([2025, 2027]);
+    expect(await db.accounts.where({ year: 2027 }).count()).toBe(0);
+  });
+
+  test('科目が 1 件も無ければ渡した年度すべてが無い年度', async () => {
+    await expect(findYearsMissingAccount('1130', [2026, 2025])).resolves.toEqual([2025, 2026]);
+    await expect(findYearsMissingAccount('1130', [])).resolves.toEqual([]);
+  });
+
+  test('使わない設定（isActive: false）の科目もあるものとして数える', async () => {
+    await db.accounts.bulkAdd(inYear(2026, { isActive: false }));
+    await expect(findYearsMissingAccount('1130', [2026, 2027])).resolves.toEqual([]);
+  });
+
+  test('整数でない年度は科目を引かず、無い年度として返す', async () => {
+    await db.accounts.bulkAdd(inYear(2026));
+    await expect(findYearsMissingAccount('1130', [2026, Number.NaN])).resolves.toEqual([
+      Number.NaN,
     ]);
   });
 });

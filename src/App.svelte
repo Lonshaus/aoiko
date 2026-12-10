@@ -23,9 +23,13 @@
   // - /reports：決算書の表が実測 1002px。カードの内側 48px も引くので max-w-6xl（内寸 1040px）
   // - /journal：仕訳一覧の表が min-w-[720px]。max-w-5xl（内寸 960px）
   // - /manual：長文なので広げると読みにくい。表は無いので max-w-5xl のまま
+  // - /csv-formats：見本 CSV の表と読み取り結果の表を並べる。max-w-5xl
+  // - /import：取込の確認表が min-w-[1028px]。max-w-6xl（内寸 1088px）
   const PAGE_MAX_WIDTH: Record<string, string> = {
     '/reports': 'max-w-6xl',
     '/journal': 'max-w-5xl',
+    '/csv-formats': 'max-w-5xl',
+    '/import': 'max-w-6xl',
   };
   const mainMaxWidth = $derived(
     isManual ? 'max-w-5xl' : (PAGE_MAX_WIDTH[router.path] ?? 'max-w-3xl'),
@@ -96,6 +100,7 @@
     '/receipt': memo(() => import('./routes/Receipt.svelte')),
     '/invoices': memo(() => import('./routes/Invoices.svelte')),
     '/settings': memo(() => import('./routes/Settings.svelte')),
+    '/csv-formats': memo(() => import('./routes/CsvFormats.svelte')),
     '/opening-setup': memo(() => import('./routes/OpeningSetup.svelte')),
   };
   const routeLoader = $derived(ROUTE_COMPONENT[router.path] ?? null);

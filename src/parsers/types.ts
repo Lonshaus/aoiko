@@ -19,4 +19,9 @@ export interface CsvParser {
   readonly accountCode: string; // 既知側の勘定科目コード（例：'1130' 普通預金、'2120' 未払金）
   readonly encoding: ParserEncoding; // ファイル読み込み時の文字コード
   parse(csvText: string): ParsedTransaction[];
+  // parse と同じ解析を 1 回だけ行い、形式が列名で指定した摘要・金額の列のうち CSV のヘッダーに無いものを併せて返す
+  parseWithReport?(csvText: string): {
+    transactions: ParsedTransaction[];
+    missingColumns: string[];
+  };
 }

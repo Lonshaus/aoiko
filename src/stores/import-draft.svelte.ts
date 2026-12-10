@@ -1,7 +1,19 @@
 import { db } from '../db';
-import type { Account } from '../db/types';
+import type { Account, ParserRule, Vendor } from '../db/types';
+import { findYearsMissingAccount } from '../db/year-accounts';
 import { computeFileHash, findOverlappingRows } from '../domain/import';
-import { findMatchingRule, findVendorByDefaultAccount, loadRules } from '../domain/rules';
+import {
+  classifyDescriptions,
+  findMatchingRule,
+  findVendorByDefaultAccount,
+  loadRules,
+  type ClassifyDescriptionsResult,
+} from '../domain/rules';
+import {
+  createRegexRunner,
+  type RegexRunner,
+  type RegexWorkerLike,
+} from '../domain/rule-regex-runner';
 import { describeLlmError, isAbortError, type LlmAdapter } from '../domain/llm';
 import {
   classifyWithLlm,
@@ -16,15 +28,20 @@ import {
   type RunnerConfig,
   type RunnerSuggestion,
 } from '../lib/native-runner-client';
-import { formatBytes, MAX_CSV_BYTES } from '../lib/file-limit';
+import { formatBytesOverLimit, MAX_CSV_BYTES } from '../lib/file-limit';
 import { CsvEncodingError, decodeCsv } from '../lib/encoding';
 import { taxRateForCategory } from '../lib/tax-category';
-import { PARSERS, findParser } from '../parsers';
 import type { ParsedTransaction } from '../parsers/types';
+import {
+  fingerprintOf,
+  sameFingerprint,
+  type FormatFingerprint,
+} from '../parsers/_declarative/resolve';
 import { checkParsedAmounts, type ParsedAmountIssue } from '../parsers/_helpers';
 import { registerUnloadCheck } from '../router.svelte';
 import { m } from '../paraglide/messages';
 import { analysis, type AnalysisJob } from './analysis.svelte';
+import { csvFormats } from './csv-formats.svelte';
 import { ledger } from './ledger.svelte';
 
 export type RowState = {
@@ -39,6 +56,7 @@ export type RowState = {
   taxRate: number; // 相手科目の消費税率（科目の税区分から既定値を設定、上書き可）
   invoiceCompliant: boolean; // 適格請求書あり（仕入税額控除 100%）
   amountIssue?: ParsedAmountIssue; // 金額を読めない行は取り込まない
+  ruleUndetermined?: true; // 正規表現ルールが時間内に判定できなかった行。下位ルール・取引先・AI で埋めない
 };
 
 export type ClassifyTarget = { row: RowState; index: number };
@@ -78,9 +96,52 @@ export function defaultTaxRateFor(accountCode: string): number {
 }
 
 export type LoadFileResult = 'rejected' | 'clear-input' | 'keep-input';
+
+export interface MissingAccount {
+  code: string;
+  years: number[];
+}
+
+export interface RuleTimeout {
+  pattern: string;
+  count: number;
+}
+
+export type RegexRunnerFactory = (signal: AbortSignal) => Promise<RegexRunner>;
+// worker のモジュールは正規表現ルールを評価するときだけ読み込む。読めなければ worker 無しとして扱う。
+async function createDefaultRegexRunner(signal: AbortSignal): Promise<RegexRunner> {
+  let createWorker: () => RegexWorkerLike;
+  try {
+    ({ createRegexWorker: createWorker } = await import('../domain/rule-regex-worker-factory'));
+  } catch {
+    createWorker = () => {
+      throw new Error('regex worker unavailable');
+    };
+  }
+  return createRegexRunner({ createWorker, signal });
+}
+// 新しい読み込み・reset()・形式の切替で古い読み込みを打ち切るときに投げる。
+class LoadSuperseded {
+  constructor(readonly result: LoadFileResult) {}
+}
+
+function currentFingerprint(name: string): FormatFingerprint | null {
+  const entry = csvFormats.find(name);
+  return entry ? fingerprintOf(entry, csvFormats.enabled) : null;
+}
+// 自作の形式は名前の並びで組み込みより前に来ることがあるため、既定の選択は組み込み側から取る。
+function defaultParserName(): string {
+  const available = csvFormats.available;
+  return (available.find((f) => f.origin !== 'custom') ?? available[0])?.parser.name ?? '';
+}
+
+function isStillCurrent(fingerprint: FormatFingerprint): boolean {
+  const now = currentFingerprint(fingerprint.name);
+  return now !== null && sameFingerprint(fingerprint, now);
+}
 // 読み込んだ行は取込を押すまで DB に無い。画面を離れても失わないよう、コンポーネントではなくここに持つ。
-class ImportDraft {
-  selectedParserName = $state(PARSERS[0]?.name ?? '');
+export class ImportDraft {
+  private parserName = $state(defaultParserName());
   fileName = $state('');
   fileHash = $state('');
   rows = $state<RowState[]>([]);
@@ -89,10 +150,36 @@ class ImportDraft {
   duplicateNotice = $state('');
   amountIssues = $state<ParsedAmountIssue[]>([]);
   parserChangedNotice = $state('');
+  // 行を読み込んだときの形式。これと今の形式が食い違えば、行は破棄して書き込まない。
+  loadedFormat = $state.raw<FormatFingerprint | null>(null);
+  // 形式の科目コードが無い年度があると分類も取込もしない。
+  missingAccount = $state.raw<MissingAccount | null>(null);
   importing = $state(false);
   llmStatus = $state('');
   error = $state('');
   success = $state('');
+  regexRunning = $state(false);
+  ruleTimeouts = $state.raw<RuleTimeout[]>([]);
+  regexUnavailable = $state(false);
+  invalidRegexPatterns = $state.raw<string[]>([]);
+  // 形式が列名で指定したのに CSV のヘッダーに無かった列。値は空として読んでいる。
+  missingColumns = $state.raw<string[]>([]);
+  regexRunnerFactory: RegexRunnerFactory = createDefaultRegexRunner;
+  private loadSeq = 0;
+  private activeLoad: number | null = null;
+  private regexAbort: AbortController | null = null;
+
+  get selectedParserName(): string {
+    return this.parserName;
+  }
+  // 正規表現ルールの評価中は行が空で locked でもないため、取込元の変更が破棄の確認を通らない。ここで読み込みを打ち切る。
+  set selectedParserName(value: string) {
+    if (value !== this.parserName && this.activeLoad !== null) {
+      this.invalidateLoad();
+      this.clearDraft();
+    }
+    this.parserName = value;
+  }
 
   get dirty(): boolean {
     return this.rows.length > 0 && !this.importing;
@@ -102,52 +189,181 @@ class ImportDraft {
     return analysis.isRunning('classify');
   }
 
+  get missingAccountMessage(): string {
+    const missing = this.missingAccount;
+    return missing
+      ? m.import_account_missing({ code: missing.code, years: missing.years.join(', ') })
+      : '';
+  }
+
+  isLoadedFormatCurrent(): boolean {
+    return this.loadedFormat !== null && isStillCurrent(this.loadedFormat);
+  }
+  // 形式の一覧が変わったとき（csvFormats.onChange から呼ぶ）。
+  handleFormatsChanged(): void {
+    if (csvFormats.find(this.selectedParserName) === undefined) {
+      // 読み込み中に選んでいた形式が消えたときも、従来どおり破棄の通知を出す。
+      const loading = this.activeLoad !== null;
+      this.selectedParserName = defaultParserName();
+      if (loading && this.activeLoad === null) {
+        this.parserChangedNotice = m.import_format_changed_notice();
+      }
+    }
+    if (this.loadedFormat !== null && !this.isLoadedFormatCurrent()) {
+      this.discardForFormatChange();
+    }
+  }
+  // reset() は通知も消すので、消した後に付け直す。分類中なら reset() が取り消し、fileHash も空になるので遅れて届く結果は捨てられる。
+  discardForFormatChange(): void {
+    this.reset();
+    this.parserChangedNotice = m.import_format_changed_notice();
+  }
+
   async loadFile(file: File): Promise<LoadFileResult> {
     if (this.locked) {
       return 'rejected';
     }
+    const token = this.beginLoad();
+    try {
+      return await this.readFile(file, token);
+    } catch (e) {
+      if (e instanceof LoadSuperseded) {
+        return e.result;
+      }
+      throw e;
+    } finally {
+      if (this.activeLoad === token) {
+        this.activeLoad = null;
+      }
+    }
+  }
+
+  private beginLoad(): number {
+    this.regexAbort?.abort();
+    this.regexAbort = null;
+    this.regexRunning = false;
+    this.loadSeq += 1;
+    this.activeLoad = this.loadSeq;
+    return this.loadSeq;
+  }
+
+  private invalidateLoad(): void {
+    this.activeLoad = null;
+    this.regexAbort?.abort();
+    this.regexAbort = null;
+    this.regexRunning = false;
+  }
+  // 新しい読み込みが始まっていれば input はそちらのもの。reset()・形式の切替なら同じファイルを選び直せるよう空にする。
+  private supersededResult(token: number): LoadFileResult | null {
+    if (this.activeLoad === token) {
+      return null;
+    }
+    return this.loadSeq !== token ? 'keep-input' : 'clear-input';
+  }
+
+  private still<T>(token: number, value: T): T {
+    const superseded = this.supersededResult(token);
+    if (superseded !== null) {
+      throw new LoadSuperseded(superseded);
+    }
+    return value;
+  }
+
+  private async readFile(file: File, token: number): Promise<LoadFileResult> {
     this.error = '';
     this.success = '';
     this.parserChangedNotice = '';
     this.rows = [];
     this.amountIssues = [];
     this.page = 0;
-    const parser = findParser(this.selectedParserName);
-    if (!parser) {
+    this.loadedFormat = null;
+    this.missingAccount = null;
+    this.missingColumns = [];
+    this.clearRegexNotices();
+    this.still(token, await csvFormats.whenReady());
+    if (csvFormats.error !== null) {
+      this.error = m.import_formats_load_error({ message: csvFormats.error });
       return 'keep-input';
     }
+    const entry = csvFormats.find(this.selectedParserName);
+    if (!entry) {
+      return 'keep-input';
+    }
+    const parser = entry.parser;
+    const fingerprint = fingerprintOf(entry, csvFormats.enabled);
     if (file.size > MAX_CSV_BYTES) {
-      this.error = m.common_file_too_large({
-        size: formatBytes(file.size),
-        limit: formatBytes(MAX_CSV_BYTES),
-      });
+      this.error = m.common_file_too_large(formatBytesOverLimit(file.size, MAX_CSV_BYTES));
       return 'clear-input';
     }
     this.fileName = file.name;
     try {
-      const buffer = await file.arrayBuffer();
+      const buffer = this.still(token, await file.arrayBuffer());
       const text = decodeCsv(buffer, parser.encoding);
-      this.fileHash = await computeFileHash(text);
+      this.fileHash = this.still(token, await computeFileHash(text));
 
-      const dup = await db.importBatches.where('fileHash').equals(this.fileHash).first();
+      const dup = this.still(
+        token,
+        await db.importBatches.where('fileHash').equals(this.fileHash).first(),
+      );
       if (dup) {
         this.error = m.import_duplicate_error({
           date: new Date(dup.importedAt).toLocaleDateString('ja-JP'),
           name: dup.fileName,
         });
-        return 'keep-input';
+        return 'clear-input';
       }
 
-      const checked = checkParsedAmounts(parser.parse(text));
+      const report = parser.parseWithReport?.(text) ?? {
+        transactions: parser.parse(text),
+        missingColumns: [],
+      };
+      const checked = checkParsedAmounts(report.transactions);
+      const missingColumns = report.missingColumns;
       const txs = checked.transactions;
       const issueByIndex = new Map(checked.issues.map((issue) => [issue.row - 1, issue]));
+      const missingYears = this.still(
+        token,
+        await findYearsMissingAccount(
+          parser.accountCode,
+          txs.map((t) => Number(t.date.slice(0, 4))),
+        ),
+      );
+      const classify = missingYears.length === 0;
       // 期間が重なる過去のインポートと重複する行を検出し、既定でスキップにする（誤検知に備え解除可能）。
-      const overlapping = await findOverlappingRows(txs, parser.accountCode);
-      const rules = await loadRules();
-      const vendors = await db.vendors.toArray();
+      const overlapping = this.still(token, await findOverlappingRows(txs, parser.accountCode));
+      const rules = classify ? this.still(token, await loadRules()) : [];
+      const vendors = classify ? this.still(token, await db.vendors.toArray()) : [];
+      // 読み込んでいる間に形式が変わったら、古い形式で読んだ行は出さない。
+      if (!isStillCurrent(fingerprint)) {
+        this.discardForFormatChange();
+        return 'clear-input';
+      }
+      let regex: ClassifyDescriptionsResult | null = null;
+      if (rules.some((r) => r.matchType === 'regex')) {
+        regex = await this.classifyWithRegex(rules, vendors, txs, token);
+        if (this.locked) {
+          this.fileName = '';
+          this.fileHash = '';
+          return 'rejected';
+        }
+        if (!isStillCurrent(fingerprint)) {
+          this.discardForFormatChange();
+          return 'clear-input';
+        }
+      }
       this.rows = txs.map((t, i): RowState => {
-        const rule = findMatchingRule(rules, t.description);
-        const vendor = rule ? null : findVendorByDefaultAccount(vendors, t.description);
+        let rule: ParserRule | null;
+        let vendor: Vendor | null;
+        let undetermined = false;
+        if (regex === null) {
+          rule = findMatchingRule(rules, t.description);
+          vendor = rule ? null : findVendorByDefaultAccount(vendors, t.description);
+        } else {
+          const found = regex.rows[i];
+          rule = found?.kind === 'rule' ? found.rule : null;
+          vendor = found?.kind === 'vendor' ? found.vendor : null;
+          undetermined = found?.kind === 'undetermined';
+        }
         const code = rule?.accountCode ?? vendor?.defaultAccountCode ?? '';
         const issue = issueByIndex.get(i);
         return {
@@ -162,27 +378,89 @@ class ImportDraft {
           taxRate: defaultTaxRateFor(code),
           invoiceCompliant: false,
           ...(issue ? { amountIssue: issue } : {}),
+          ...(undetermined ? { ruleUndetermined: true as const } : {}),
         };
       });
+      this.ruleTimeouts =
+        regex?.timedOutRules.map(({ rule, undeterminedRows }) => ({
+          pattern: rule.pattern,
+          count: undeterminedRows,
+        })) ?? [];
+      this.regexUnavailable = regex?.workerUnavailable ?? false;
+      this.invalidRegexPatterns = regex?.invalidRules.map((r) => r.pattern) ?? [];
       this.amountIssues = checked.issues;
+      this.missingColumns = missingColumns;
+      this.loadedFormat = fingerprint;
+      this.missingAccount = classify ? null : { code: parser.accountCode, years: missingYears };
       this.duplicateNotice =
         overlapping.size > 0 ? m.import_overlap_notice({ count: overlapping.size }) : '';
       // 同じファイルを選び直しても change が発火するように、成功時も input をクリアする
       return 'clear-input';
     } catch (e) {
+      if (e instanceof LoadSuperseded) {
+        throw e;
+      }
+      const superseded = this.supersededResult(token);
+      if (superseded !== null) {
+        return superseded;
+      }
+      // 取込元を選び直したり CSV を直したりした後に、同じファイルを再選択できるようにする
       if (e instanceof CsvEncodingError) {
         this.error = m.import_encoding_error({ parser: parser.displayName });
-        // 取込元を選び直して同じファイルを再選択できるようにする
         return 'clear-input';
       }
       this.error = e instanceof Error ? e.message : String(e);
-      return 'keep-input';
+      return 'clear-input';
+    }
+  }
+
+  private async classifyWithRegex(
+    rules: ParserRule[],
+    vendors: Vendor[],
+    txs: ParsedTransaction[],
+    token: number,
+  ): Promise<ClassifyDescriptionsResult> {
+    const controller = new AbortController();
+    this.regexAbort = controller;
+    this.regexRunning = true;
+    try {
+      const runner = await this.regexRunnerFactory(controller.signal);
+      try {
+        this.still(token, null);
+        const result = await classifyDescriptions(
+          rules,
+          txs.map((t) => t.description),
+          (pattern, descriptions) => runner.evaluate(pattern, descriptions),
+          vendors,
+          (pattern) => runner.check(pattern),
+        );
+        this.still(token, null);
+        if (result === null) {
+          throw new LoadSuperseded('clear-input');
+        }
+        return result;
+      } finally {
+        runner.dispose();
+      }
+    } finally {
+      if (this.regexAbort === controller) {
+        this.regexAbort = null;
+        this.regexRunning = false;
+      }
     }
   }
 
   async prepareClassify(): Promise<PreparedClassify | null> {
-    const parser = findParser(this.selectedParserName);
-    if (!parser || analysis.busy) {
+    await csvFormats.whenReady();
+    if (csvFormats.error !== null) {
+      this.error = m.import_formats_load_error({ message: csvFormats.error });
+      return null;
+    }
+    const parser = csvFormats.find(this.selectedParserName)?.parser;
+    if (!parser || analysis.busy || this.missingAccount !== null) {
+      return null;
+    }
+    if (this.rows.length > 0 && !this.isLoadedFormatCurrent()) {
       return null;
     }
     this.llmStatus = '';
@@ -190,7 +468,7 @@ class ImportDraft {
 
     const targets = this.rows
       .map((row, index) => ({ row, index }))
-      .filter(({ row }) => !row.skip && !row.counterpartAccountCode);
+      .filter(({ row }) => !row.skip && !row.counterpartAccountCode && !row.ruleUndetermined);
     if (targets.length === 0) {
       this.llmStatus = m.import_llm_no_target();
       return null;
@@ -204,7 +482,7 @@ class ImportDraft {
         targets,
         host: adapter.destinationHost,
         fileHash,
-        knownAccountCode: parser.accountCode,
+        knownAccountCode: this.loadedFormat?.accountCode ?? parser.accountCode,
       };
     } catch (e) {
       this.error = describeLlmError(e);
@@ -389,6 +667,17 @@ class ImportDraft {
     if (analysis.isRunning('classify')) {
       analysis.cancel();
     }
+    this.invalidateLoad();
+    this.clearDraft();
+  }
+
+  private clearRegexNotices(): void {
+    this.ruleTimeouts = [];
+    this.regexUnavailable = false;
+    this.invalidRegexPatterns = [];
+  }
+
+  private clearDraft(): void {
     this.rows = [];
     this.page = 0;
     this.fileName = '';
@@ -397,9 +686,14 @@ class ImportDraft {
     this.duplicateNotice = '';
     this.amountIssues = [];
     this.parserChangedNotice = '';
+    this.loadedFormat = null;
+    this.missingAccount = null;
+    this.missingColumns = [];
     this.error = '';
+    this.clearRegexNotices();
   }
 }
 
 export const importDraft = new ImportDraft();
 registerUnloadCheck(() => importDraft.dirty);
+csvFormats.onChange(() => importDraft.handleFormatsChanged());

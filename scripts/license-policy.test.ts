@@ -4,8 +4,8 @@ import { ALLOWED_LICENSES, ALLOWED_NATIVE_LICENSES, disallowedLicenses } from '.
 const entry = (license: string) => ({ name: 'pkg', version: '1.0.0', license });
 
 describe('disallowedLicenses', () => {
-  it('許可済みの 6 種類はすべて通す', () => {
-    expect(ALLOWED_LICENSES).toHaveLength(6);
+  it('許可済みの 7 種類はすべて通す', () => {
+    expect(ALLOWED_LICENSES).toHaveLength(7);
     expect(disallowedLicenses(ALLOWED_LICENSES.map(entry))).toEqual([]);
   });
 

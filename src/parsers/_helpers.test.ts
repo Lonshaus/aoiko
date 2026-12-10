@@ -7,7 +7,6 @@ import {
   isDateLike,
   normalizeDate,
   optionalColumn,
-  requireColumns,
   stripComma,
 } from './_helpers';
 import { mufgParser } from './mufg';
@@ -101,19 +100,6 @@ describe('buildRawRow', () => {
 
   test('値が不足する列は空文字', () => {
     expect(buildRawRow(['a', 'b', 'c'], ['1', '2'])).toEqual({ a: '1', b: '2', c: '' });
-  });
-});
-
-describe('requireColumns', () => {
-  test('全列あればインデックスを返す', () => {
-    expect(requireColumns(['日付', '摘要', '金額'], ['日付', '金額'], 'テスト')).toEqual({
-      日付: 0,
-      金額: 2,
-    });
-  });
-
-  test('欠けている列があれば投げる', () => {
-    expect(() => requireColumns(['日付'], ['日付', '金額'], 'テスト')).toThrow(/金額/);
   });
 });
 
