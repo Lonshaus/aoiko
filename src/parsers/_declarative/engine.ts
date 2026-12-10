@@ -29,7 +29,7 @@ interface Layout {
   names: string[];
   dataStart: number;
 }
-// null はヘッダー検査の前に空配列を返す場合（従来どおり、1 行目ヘッダーで 2 行未満のとき）
+// null はヘッダー検査の前に空配列を返す場合（1 行目ヘッダーで 2 行未満、かつ 1 行に必須の列がそろっていないとき）
 function resolveLayout(def: ParserDefinition, rows: string[][]): Layout | null {
   const header = def.header;
   if (header.mode === 'none') {
@@ -37,7 +37,10 @@ function resolveLayout(def: ParserDefinition, rows: string[][]): Layout | null {
   }
   let headerIdx: number;
   if (header.mode === 'firstRow') {
-    if (rows.length < 2) {
+    // 1 行だけでも必須の列がすべてあれば、データの無いヘッダーとして扱い、足りない列を知らせる
+    const headerOnly =
+      rows.length === 1 && missingColumns(rows[0] ?? [], header.requiredColumns).length === 0;
+    if (rows.length < 2 && !headerOnly) {
       return null;
     }
     headerIdx = 0;

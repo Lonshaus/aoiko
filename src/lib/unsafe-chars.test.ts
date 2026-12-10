@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { hasUnsafeChars, UNSAFE_CHARS } from './unsafe-chars';
+import {
+  DISPLAY_UNSAFE_CHARS,
+  hasDisplayUnsafeChars,
+  hasUnsafeChars,
+  replaceDisplayUnsafeChars,
+  UNSAFE_CHARS,
+} from './unsafe-chars';
 import { UNSAFE_CHARS as REEXPORTED } from '../domain/data-check';
 
 const UNSAFE = [
@@ -62,5 +68,39 @@ describe('UNSAFE_CHARS', () => {
 
   test('data-check から同じパターンを再エクスポートしている', () => {
     expect(REEXPORTED).toBe(UNSAFE_CHARS);
+  });
+});
+
+describe('DISPLAY_UNSAFE_CHARS（表示用）', () => {
+  test('UNSAFE_CHARS の文字に U+061C だけを足した集合', () => {
+    const differs: number[] = [];
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) {
+        continue;
+      }
+      const c = String.fromCodePoint(cp);
+      if (hasDisplayUnsafeChars(c) !== (hasUnsafeChars(c) || cp === 0x061c)) {
+        differs.push(cp);
+      }
+    }
+    expect(differs).toEqual([]);
+    expect(hasDisplayUnsafeChars('\u061c')).toBe(true);
+    expect(hasUnsafeChars('\u061c')).toBe(false);
+  });
+
+  test.each([...UNSAFE, '\u061c'])('%j を U+FFFD に置き換える', (c) => {
+    expect(replaceDisplayUnsafeChars(`前${c}後${c}`)).toBe('前\ufffd後\ufffd');
+  });
+
+  test.each(SAFE)('%j はそのまま', (s) => {
+    expect(replaceDisplayUnsafeChars(s)).toBe(s);
+    expect(hasDisplayUnsafeChars(s)).toBe(false);
+  });
+
+  test('lastIndex が進んでいても判定と置換の結果は変わらない', () => {
+    DISPLAY_UNSAFE_CHARS.lastIndex = 3;
+    expect(hasDisplayUnsafeChars('\u202e')).toBe(true);
+    expect(replaceDisplayUnsafeChars('ab\u202ec')).toBe('ab\ufffdc');
+    DISPLAY_UNSAFE_CHARS.lastIndex = 0;
   });
 });

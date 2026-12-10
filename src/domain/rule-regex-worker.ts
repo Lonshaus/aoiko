@@ -17,9 +17,13 @@ scope.onmessage = (event) => {
       scope.postMessage({ type: 'progress', ruleIndex, lastCompletedIndex, matched }),
     () => performance.now(),
   );
-  scope.postMessage(
-    result.kind === 'invalid'
-      ? { type: 'invalid', ruleIndex }
-      : { type: 'done', ruleIndex, matched: result.matched },
-  );
+  if (result.kind === 'invalid') {
+    scope.postMessage({ type: 'invalid', ruleIndex });
+  } else if (result.kind === 'slow') {
+    scope.postMessage({ type: 'slow', ruleIndex, index: result.index });
+  } else {
+    scope.postMessage({ type: 'done', ruleIndex, matched: result.matched });
+  }
 };
+// 起動にかかった時間を 1 行の照合時間に数えないよう、受け付けられるようになったことを知らせる。
+scope.postMessage({ type: 'ready' });

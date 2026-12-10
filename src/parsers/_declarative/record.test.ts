@@ -128,6 +128,19 @@ describe('断る行', () => {
     },
   );
 
+  test.each([
+    ['custom', customRow()],
+    ['builtin', builtinRow()],
+  ])('%s 行に __proto__ の自前の項目があれば断る', (_label, base) => {
+    // JSON.parse は __proto__ を prototype の設定ではなく自前の項目として作る（IndexedDB から読んだ行と同じ）
+    const row = JSON.parse(
+      JSON.stringify(base).replace('{', '{"__proto__":{"extra":1},'),
+    ) as unknown;
+    expect(Object.getOwnPropertyDescriptor(row, '__proto__')).toBeDefined();
+    expect(isWellFormedFormatRecord(base)).toBe(true);
+    expect(isWellFormedFormatRecord(row)).toBe(false);
+  });
+
   test('builtinName が prototype にしか無い builtin: 行は断る', () => {
     const row = Object.create({ builtinName: 'paypay' }) as Record<string, unknown>;
     Object.assign(row, without(builtinRow(), 'builtinName'));

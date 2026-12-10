@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { acceptDisclaimer, setProcessingYear } from './helpers';
+import { acceptDisclaimer } from './helpers';
 // 時間のかかる正規表現ルールがあっても、取込画面は固まらずに表を出し、ほかの行は従来どおり分類する。
 const CATASTROPHIC = '^(a+)+$';
 const SLOW_ROW = `${'a'.repeat(40)}!`;
@@ -11,7 +11,7 @@ const CSV = [
   '"2026/03/05","ordinary charge","600","","",""',
   '"2026/03/06","plain row","700","","",""',
 ].join('\n');
-
+// 処理年度も同じ書き込みで決める。setProcessingYear の reload を goto の直前に挟むと、並列実行で不安定になる。
 async function seed(page: Page): Promise<void> {
   await page.evaluate(
     async ({ catastrophic }) => {
@@ -19,7 +19,7 @@ async function seed(page: Page): Promise<void> {
         const req = indexedDB.open('aoiko');
         req.onsuccess = () => {
           const db = req.result;
-          const tx = db.transaction(['parserRules', 'vendors'], 'readwrite');
+          const tx = db.transaction(['parserRules', 'vendors', 'settings'], 'readwrite');
           const rules = tx.objectStore('parserRules');
           rules.put({
             id: 'e2e-catastrophic',
@@ -45,6 +45,11 @@ async function seed(page: Page): Promise<void> {
             priority: 10,
             hitCount: 0,
           });
+          tx.objectStore('settings').put({
+            key: 'currentYear',
+            value: 2026,
+            updatedAt: Date.now(),
+          });
           tx.objectStore('vendors').put({
             id: 'e2e-vendor',
             name: 'aaaa',
@@ -65,11 +70,9 @@ async function seed(page: Page): Promise<void> {
 
 test('時間のかかる正規表現ルールがあっても取込画面は応答し、ほかの行は分類される', async ({
   page,
-  browserName,
 }) => {
   await page.goto('/');
   await acceptDisclaimer(page);
-  await setProcessingYear(page, 2026);
   await seed(page);
   await page.goto('/import');
   await page.locator('[name=importParser]').selectOption('sbi-shinsei');
@@ -100,21 +103,7 @@ test('時間のかかる正規表現ルールがあっても取込画面は応�
   const warning = page.getByText(
     `正規表現のルール「${CATASTROPHIC}」の照合に時間がかかりすぎたため`,
   );
-  if (browserName === 'webkit') {
-    // JavaScriptCore は 1 回の照合に上限（matchLimit）があり、上限に達すると不一致として返す（従来からの挙動）。
-    // その場合は watchdog より先に終わり、従来どおり下位の「内容に含む」ルールに落ちて警告は出ない。
-    // 上限より先に watchdog が働けば、ほかのエンジンと同じく判定できなかった行になる。どちらも正しい結果として受け入れる。
-    const fellThrough = (await counterpart(0).inputValue()) === '5150';
-    test.info().annotations.push({
-      type: 'webkit-outcome',
-      description: fellThrough ? 'matchLimit で不一致（下位ルールへ）' : 'watchdog で判定できず',
-    });
-    if (fellThrough) {
-      await expect(page.locator('tbody tr').nth(0)).toContainText('ルール');
-      await expect(warning).toHaveCount(0);
-      return;
-    }
-  }
+  // JavaScriptCore は照合を打ち切って不一致を返す。この不一致は時間がかかったものとして扱われ、ほかのエンジンと同じく判定できなかった行になる。
   await expect(warning).toBeVisible();
   await expect(warning).toContainText('判定できなかった 1 件');
   await expect(counterpart(0)).toHaveValue('');

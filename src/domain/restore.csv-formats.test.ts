@@ -10,6 +10,7 @@ import { inspectBackupPayload, restoreFromJson, restoreFromPayload } from './res
 import {
   BackupValidationError,
   MAX_CSV_FORMATS,
+  csvFormatRowRejection,
   validateBackupPayload,
   validateBackupPayloadWithReport,
 } from './restore-validate';
@@ -145,29 +146,26 @@ describe('書き出しと復元の往復', () => {
   });
 });
 
-describe('形の崩れた行はバックアップごと断る', () => {
-  const cases: [string, Record<string, unknown>][] = [
-    ['id が数値', customRow(1, { id: 1 })],
-    ['id が決まった形でない', customRow(1, { id: 'my-format' })],
-    [
-      'custom- の uuid に大文字',
-      customRow(1, { id: 'custom-0000000A-0000-4000-8000-000000000001' }),
-    ],
-    ['custom- の uuid が短い', customRow(1, { id: 'custom-0000-4000' })],
-    ['builtin: の名前が空', customRow(1, { id: 'builtin:', builtinName: '' })],
-    ['builtin: の名前に大文字', customRow(1, { id: 'builtin:PayPay', builtinName: 'PayPay' })],
-    ['builtin: なのに builtinName が無い', customRow(1, { id: 'builtin:paypay' })],
-    ['builtinName が id と食い違う', customRow(1, { id: 'builtin:paypay', builtinName: 'smbc' })],
-    ['custom- なのに builtinName がある', customRow(1, { builtinName: 'paypay' })],
-    ['builtinName が文字列でない', customRow(1, { id: 'builtin:paypay', builtinName: 1 })],
-    ['definition が配列', customRow(1, { definition: [] })],
-    ['definition が文字列', customRow(1, { definition: 'x' })],
-    ['definition が無い', customRow(1, { definition: undefined })],
-    ['createdAt が文字列', customRow(1, { createdAt: '1' })],
-    ['updatedAt が無い', customRow(1, { updatedAt: undefined })],
-  ];
+const MALFORMED_ROWS: [string, Record<string, unknown>][] = [
+  ['id が数値', customRow(1, { id: 1 })],
+  ['id が決まった形でない', customRow(1, { id: 'my-format' })],
+  ['custom- の uuid に大文字', customRow(1, { id: 'custom-0000000A-0000-4000-8000-000000000001' })],
+  ['custom- の uuid が短い', customRow(1, { id: 'custom-0000-4000' })],
+  ['builtin: の名前が空', customRow(1, { id: 'builtin:', builtinName: '' })],
+  ['builtin: の名前に大文字', customRow(1, { id: 'builtin:PayPay', builtinName: 'PayPay' })],
+  ['builtin: なのに builtinName が無い', customRow(1, { id: 'builtin:paypay' })],
+  ['builtinName が id と食い違う', customRow(1, { id: 'builtin:paypay', builtinName: 'smbc' })],
+  ['custom- なのに builtinName がある', customRow(1, { builtinName: 'paypay' })],
+  ['builtinName が文字列でない', customRow(1, { id: 'builtin:paypay', builtinName: 1 })],
+  ['definition が配列', customRow(1, { definition: [] })],
+  ['definition が文字列', customRow(1, { definition: 'x' })],
+  ['definition が無い', customRow(1, { definition: undefined })],
+  ['createdAt が文字列', customRow(1, { createdAt: '1' })],
+  ['updatedAt が無い', customRow(1, { updatedAt: undefined })],
+];
 
-  test.each(cases)('%s', async (_label, row) => {
+describe('形の崩れた行はバックアップごと断る', () => {
+  test.each(MALFORMED_ROWS)('%s', async (_label, row) => {
     await seedLocal();
     const payload = JSON.parse(
       JSON.stringify(withFormats([customRow(2), row], [entryOf('restored')])),
@@ -191,6 +189,144 @@ describe('形の崩れた行はバックアップごと断る', () => {
     await expect(restoreFromJson(payload)).rejects.toThrow(BackupValidationError);
     await expectLocalIntact();
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+});
+
+describe('自分が書き出すバックアップ', () => {
+  const edited: CsvFormatRecord = {
+    id: 'builtin:smbc',
+    builtinName: 'smbc',
+    definition: { ...definition(), displayName: '編集した三井住友' },
+    createdAt: 10,
+    updatedAt: 20,
+  };
+  const custom = (n: number): CsvFormatRecord => ({
+    id: customId(n),
+    definition: { ...definition(), displayName: `自作の形式 ${n}` },
+    createdAt: 30,
+    updatedAt: 40,
+  });
+  const newer: CsvFormatRecord = {
+    id: customId(50),
+    definition: { ...definition(), schemaVersion: 2 } as unknown as ParserDefinition,
+    createdAt: 50,
+    updatedAt: 60,
+  };
+  const good = [edited, custom(40), newer];
+
+  async function csvFormatsOf(): Promise<unknown[]> {
+    const payload = await buildPayload();
+    return JSON.parse(JSON.stringify(payload)).tables.csvFormats as unknown[];
+  }
+
+  test.each(MALFORMED_ROWS)(
+    '形の崩れた行（%s）は書き出さず、残りは変えずに書き出して、復元できる',
+    async (_label, row) => {
+      await db.csvFormats.bulkAdd(good);
+      await db.csvFormats.put(row as unknown as CsvFormatRecord);
+
+      const rows = await csvFormatsOf();
+
+      expect(JSON.stringify(rows)).toBe(JSON.stringify(good));
+      const payload = JSON.parse(JSON.stringify(await buildPayload())) as BackupPayload;
+      await db.delete();
+      await db.open();
+      const result = await restoreFromJson(payload);
+      expect(result.csvFormatsSkipped).toBe(1);
+      expect(result.csvFormatsConverted).toBe(0);
+      expect(await db.csvFormats.orderBy('id').toArray()).toEqual([edited, custom(40)]);
+    },
+  );
+
+  const JSON_ONLY_ROWS: [string, () => Record<string, unknown>][] = [
+    ['createdAt が NaN（JSON で null になる）', () => ({ ...custom(60), createdAt: NaN })],
+    [
+      'updatedAt が Infinity（JSON で null になる）',
+      () => ({ ...custom(61), updatedAt: Infinity }),
+    ],
+    [
+      '定義が自前の __proto__ の欄を持つ',
+      () => {
+        const d = JSON.parse('{"__proto__":{"polluted":true}}') as Record<string, unknown>;
+        return { ...custom(62), definition: Object.assign(d, definition()) };
+      },
+    ],
+    [
+      '行が自前の __proto__ の欄を持つ',
+      () => Object.assign(JSON.parse('{"__proto__":1}') as object, custom(63)),
+    ],
+  ];
+
+  test.each(JSON_ONLY_ROWS)(
+    'JSON を通ってから復元が断る行（%s）は書き出さず、残りは変えずに書き出して、復元できる',
+    async (_label, make) => {
+      await db.csvFormats.bulkAdd(good);
+      await db.csvFormats.put(make() as unknown as CsvFormatRecord);
+
+      expect(JSON.stringify(await csvFormatsOf())).toBe(JSON.stringify(good));
+      const payload = JSON.parse(JSON.stringify(await buildPayload())) as BackupPayload;
+      await db.delete();
+      await db.open();
+      const result = await restoreFromJson(payload);
+      expect(result.csvFormatsSkipped).toBe(1);
+      expect(await db.csvFormats.orderBy('id').toArray()).toEqual([edited, custom(40)]);
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    },
+  );
+
+  test.each(JSON_ONLY_ROWS)('同じ判定が JSON を通した行を断る（%s）', (_label, make) => {
+    const received = JSON.parse(JSON.stringify(make())) as unknown;
+    expect(csvFormatRowRejection(received)).not.toBeNull();
+    expect(() => validateBackupPayload(JSON.parse(JSON.stringify(withFormats([make()]))))).toThrow(
+      BackupValidationError,
+    );
+  });
+
+  test.each(MALFORMED_ROWS)(
+    '復元が断る行かどうかと、書き出しが除く行かどうかは同じ判定（%s）',
+    (_label, row) => {
+      const broken = JSON.parse(JSON.stringify(withFormats([row])));
+      expect(csvFormatRowRejection(row)).not.toBeNull();
+      expect(() => validateBackupPayload(broken)).toThrow(BackupValidationError);
+    },
+  );
+
+  test('読める行は、新しい schemaVersion や読めない定義でも判定が通り、復元は飛ばして数える', () => {
+    const unreadable = { ...custom(41), definition: { ...definition(), displayName: '' } };
+    for (const row of [...good, unreadable]) {
+      expect(csvFormatRowRejection(row)).toBeNull();
+    }
+    const payload = JSON.parse(JSON.stringify(withFormats([...good, unreadable])));
+    expect(validateBackupPayloadWithReport(payload).csvFormats.skipped).toBe(2);
+  });
+
+  test('有効な自作・編集した組み込み・新しい schemaVersion の行に、形の崩れた行が混ざっていても、前の 3 行だけを書き出して復元できる', async () => {
+    const byId = new Map<unknown, Record<string, unknown>>();
+    MALFORMED_ROWS.forEach(([, row], i) => {
+      const id = row.id === customId(1) ? customId(100 + i) : row.id;
+      byId.set(id, { ...row, id });
+    });
+    expect(byId.size).toBeGreaterThan(10);
+    await db.csvFormats.bulkAdd(good);
+    for (const row of byId.values()) {
+      await db.csvFormats.put(row as unknown as CsvFormatRecord);
+    }
+
+    expect(JSON.stringify(await csvFormatsOf())).toBe(JSON.stringify(good));
+    const payload = JSON.parse(JSON.stringify(await buildPayload())) as BackupPayload;
+    await db.delete();
+    await db.open();
+    const result = await restoreFromJson(payload);
+    expect(result.csvFormatsSkipped).toBe(1);
+    expect(await db.csvFormats.orderBy('id').toArray()).toEqual([edited, custom(40)]);
+  });
+
+  test('すべて有効な行なら、書き出しは行を 1 件も除かない', async () => {
+    await db.csvFormats.bulkAdd([edited, custom(1), custom(2)]);
+
+    expect(JSON.stringify(await csvFormatsOf())).toBe(
+      JSON.stringify([edited, custom(1), custom(2)]),
+    );
   });
 });
 
@@ -299,6 +435,45 @@ describe('同じ id の行', () => {
     expect(result.csvFormatsConverted).toBe(0);
     expect(await db.csvFormats.toArray()).toEqual([
       { id: customId(1), definition: named('後の行'), createdAt: 3, updatedAt: 4 },
+    ]);
+  });
+
+  test('先頭の id が末尾でも重なるときは、最初の位置を保って後の行の中身を残し、上限を超えた末尾の id を飛ばす', async () => {
+    const rows = [
+      customRow(0, { definition: named('前の行'), updatedAt: 2 }),
+      ...Array.from({ length: MAX_CSV_FORMATS }, (_, i) => customRow(i + 1)),
+      customRow(0, { definition: named('後の行'), updatedAt: 9 }),
+    ];
+
+    const result = await restoreFromJson(withFormats(rows));
+
+    expect(result.csvFormatsSkipped).toBe(2);
+    const stored = await db.csvFormats.toArray();
+    expect(stored).toHaveLength(MAX_CSV_FORMATS);
+    expect(stored.find((r) => r.id === customId(0))).toEqual({
+      id: customId(0),
+      definition: named('後の行'),
+      createdAt: 1,
+      updatedAt: 9,
+    });
+    expect(stored.some((r) => r.id === customId(MAX_CSV_FORMATS))).toBe(false);
+  });
+
+  test('重なった id の行は最初の位置のまま、後の行の中身に置き換わる', () => {
+    const { copy } = validateBackupPayloadWithReport(
+      withFormats([
+        customRow(1, { definition: named('1 前') }),
+        customRow(2, { definition: named('2') }),
+        customRow(1, { definition: named('1 後') }),
+      ]),
+    );
+    const names = (copy.tables.csvFormats as CsvFormatRecord[]).map((r) => [
+      r.id,
+      r.definition.displayName,
+    ]);
+    expect(names).toEqual([
+      [customId(1), '1 後'],
+      [customId(2), '2'],
     ]);
   });
 

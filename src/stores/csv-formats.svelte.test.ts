@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../db/db';
+import { deleteFormat } from '../domain/csv-formats';
 import type { CsvFormatRecord } from '../db/types';
 import { setSetting } from '../lib/settings';
 import { BUILTIN_DEFINITIONS, PARSERS } from '../parsers';
@@ -125,5 +126,77 @@ describe('変化への追従', () => {
     await waitFor(() => store!.find(CUSTOM_ID)?.updatedAt === 6);
     expect(seen).toHaveLength(count);
     expect(other).toHaveBeenCalledTimes(otherCount);
+  });
+});
+
+describe('設定に関わらない保存済みの形式', () => {
+  test('stored は設定がオフでも自作と編集済みを含み、available は組み込みだけ', async () => {
+    await db.csvFormats.add(customRecord());
+    await setSetting('customCsvFormatsEnabled', false);
+    store = createCsvFormatsStore();
+    await store.whenReady();
+    expect(names()).toEqual(BUILTIN_NAMES);
+    expect(store.stored.map((f) => f.parser.name)).toContain(CUSTOM_ID);
+    expect(store.stored.find((f) => f.parser.name === CUSTOM_ID)!.parser.displayName).toBe('自作');
+  });
+
+  test('設定をオフにしても stored の自作は消えない', async () => {
+    await db.csvFormats.add(customRecord());
+    await setSetting('customCsvFormatsEnabled', true);
+    store = createCsvFormatsStore();
+    await store.whenReady();
+    await setSetting('customCsvFormatsEnabled', false);
+    await waitFor(() => !store!.enabled);
+    expect(names()).toEqual(BUILTIN_NAMES);
+    expect(store.stored.map((f) => f.parser.name)).toContain(CUSTOM_ID);
+  });
+
+  test('unusable は読めない行と定義が通らない行だけを、IDと名前つきで出す', async () => {
+    await db.csvFormats.bulkAdd([
+      customRecord(),
+      {
+        ...customRecord(),
+        id: 'custom-00000000-0000-4000-8000-000000000002',
+        definition: { ...customRecord().definition, displayName: ' 先頭に空白' },
+      },
+    ]);
+    await setSetting('customCsvFormatsEnabled', true);
+    store = createCsvFormatsStore();
+    await store.whenReady();
+    expect(store.unusable).toEqual([
+      { id: 'custom-00000000-0000-4000-8000-000000000002', name: ' 先頭に空白' },
+    ]);
+    await db.csvFormats.delete('custom-00000000-0000-4000-8000-000000000002');
+    await waitFor(() => store!.unusable.length === 0);
+  });
+  test('id が文字列でない行は unusable に出て削除でき、行そのものに __proto__ がある行は available に入らず unusable に出る', async () => {
+    const withProto = JSON.parse(
+      JSON.stringify({ ...customRecord(), id: CUSTOM_ID }).replace('{', '{"__proto__":{"x":1},'),
+    ) as CsvFormatRecord;
+    await db.table('csvFormats').bulkAdd([
+      {
+        id: 42,
+        definition: { ...customRecord().definition, displayName: '数値の id' },
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
+    await setSetting('customCsvFormatsEnabled', true);
+    store = createCsvFormatsStore();
+    await store.whenReady();
+    expect(store.unusable).toEqual([{ id: 42, name: '数値の id' }]);
+    expect(names()).toEqual(BUILTIN_NAMES);
+
+    await db.table('csvFormats').add(withProto);
+    await waitFor(() => store!.unusable.length === 2);
+    expect(store.unusable).toEqual([
+      { id: 42, name: '数値の id' },
+      { id: CUSTOM_ID, name: '自作' },
+    ]);
+    expect(names()).toEqual(BUILTIN_NAMES);
+
+    await deleteFormat(42);
+    await waitFor(() => store!.unusable.length === 1);
+    expect(store.unusable.map((u) => u.id)).toEqual([CUSTOM_ID]);
   });
 });

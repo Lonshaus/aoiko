@@ -55,7 +55,7 @@ test('CSV 取込の相手科目は、選べる科目のうち最も長い名前�
 });
 
 test.describe('広い画面', () => {
-  test.use({ viewport: { width: 1440, height: 900 } });
+  test.use({ viewport: { width: 1120, height: 900 } });
 
   test('スクロールせずに、確認表の全体と相手科目の右端が見える', async ({ page }) => {
     const counterpart = await loadSample(page);

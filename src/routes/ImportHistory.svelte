@@ -99,7 +99,7 @@
       }
       return format.parser.displayName;
     }
-    return name.startsWith('custom-') ? m.import_history_deleted_format() : name;
+    return m.import_history_deleted_format();
   }
 
   function batchStatus(batchId: string): { active: number; reversed: number } {

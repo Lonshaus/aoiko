@@ -1,6 +1,6 @@
 import type { ReceiptExtracted, ReceiptItem } from './ocr';
 import { extractAmountsByRate } from './receipt-tax-rows';
-import { closedTotal, decideTotal } from './receipt-total-check';
+import { closedTotal, decideClosedTotal, isOverlongOcrLine } from './receipt-total-check';
 // Tesseract（完全ローカル OCR）が吐く生テキストから領収書の構造化情報を
 // ルールベースで取り出す純関数。ブラウザ非依存・Vitest で網羅可能。
 //
@@ -29,8 +29,9 @@ const BARE_INVOICE_NUMBER_RE = /(?<!\d)\d{13}(?!\d)/;
 // 先に一致し、日付を見つけられなくなる（実測。店の電話が日付より前にある領収書は多い）。
 // g を付けて最初の 1 件で諦めないのも同じ理由で、妥当な日付が出るまで後ろを見る。
 const WESTERN_DATE_RE = /((?:19|20)\d{2})\s*[/\-.年]\s*(\d{1,2})\s*[/\-.月]\s*(\d{1,2})\s*日?/g;
-const REIWA_DATE_RE =
-  /(?:令和|R)\s*(元|\d{1,2})\s*[/\-.年]?\s*(\d{1,2})\s*[/\-.月]\s*(\d{1,2})\s*日?/g;
+// 年の後ろの区切りは前の空白ごと省略可にする（`\s*` が 2 つ並ぶと、長い空白で分け方を全部試す）
+export const REIWA_DATE_RE =
+  /(?:令和|R)\s*(元|\d{1,2})(?:\s*[/\-.年])?\s*(\d{1,2})\s*[/\-.月]\s*(\d{1,2})\s*日?/g;
 // 金額 token：¥1,500 / ￥1,500 / 1,500 / 1500円 / \1,500 等。
 // 整数部のみ採用（小数表記レシートは想定外）。
 // 桁区切りを `[,.]` の 1 文字以上として扱う。OCR は小さな `,` を安定して読めず、
@@ -38,7 +39,8 @@ const REIWA_DATE_RE =
 // なったりする）。1 文字しか許さないと `2.,200` が `2` と `200` に割れ、行内最後の
 // `200` を合計と誤認する。3 桁ちょうどの群に限れば、円には補助単位が無いので
 // 小数との取り違えは起きない。
-const AMOUNT_TOKEN_RE = /(?:[¥￥\\])?\s*(\d{1,3}(?:[,.]+\d{3})+|\d+)(?:\s*円)?/g;
+// 空白の並びの途中からは試さない（数字の続かない長い空白で照合の手間が 2 乗に増える）。
+export const AMOUNT_TOKEN_RE = /(?:[¥￥\\]|(?<!\s))\s*(\d{1,3}(?:[,.]+\d{3})+|\d+)(?:\s*円)?/g;
 // OCR は字間に空白を挟むことがある（実測の `合 計 ¥460`）。潰してから見ないと見出しの
 // 一致が外れ、合計がフォールバックへ落ちて番号を掴む。
 function includesAny(text: string, words: string[]): boolean {
@@ -118,15 +120,16 @@ const TOTAL_KEYWORDS_EXCLUDE = [
   '還元',
 ];
 // 全行を読んで確かめられた合計だけを、抽出した合計の代わりに採る。
+// 行の分け方は 1 つにする。経路ごとに違うと、同じ行が一方の経路でだけ長すぎる扱いになる。
 export function extractFromOcrText(text: string): ReceiptExtracted {
-  const result = extractFromOcrTextReleased(text);
-  return finalize(result, text.split('\n'));
+  const lines = text.split(/\r?\n/);
+  return finalize(extractFromOcrTextReleased(text, lines), lines);
 }
 // 税率ごとの金額も、全行から確かめた合計と一致するときだけ付ける。
 function finalize(result: ReceiptExtracted, lines: string[]): ReceiptExtracted {
-  const totalAmount = decideTotal(result.totalAmount, lines);
-  const final: ReceiptExtracted = { ...result, totalAmount };
   const closed = closedTotal(lines);
+  const totalAmount = decideClosedTotal(result.totalAmount, lines, closed);
+  const final: ReceiptExtracted = { ...result, totalAmount };
   if (closed !== undefined && String(closed.total) === totalAmount) {
     const amountsByRate = extractAmountsByRate(lines, totalAmount);
     if (amountsByRate !== undefined) {
@@ -135,8 +138,7 @@ function finalize(result: ReceiptExtracted, lines: string[]): ReceiptExtracted {
   }
   return final;
 }
-function extractFromOcrTextReleased(text: string): ReceiptExtracted {
-  const lines = text.split(/\r?\n/);
+function extractFromOcrTextReleased(text: string, lines: string[]): ReceiptExtracted {
   const result: ReceiptExtracted = {
     date: extractDate(text),
     vendorName: '',
@@ -194,7 +196,7 @@ function extractTotal(lines: string[]): string {
   const candidates: number[] = [];
   for (const raw of lines) {
     const line = raw.trim();
-    if (!line) {
+    if (!line || isOverlongOcrLine(raw)) {
       continue;
     }
     if (includesAnyLoosely(line, TOTAL_KEYWORDS_EXCLUDE)) {
@@ -296,7 +298,8 @@ const NOT_A_VENDOR = [
 // 記号で終わる並びだけを落とす。英数を無条件に落とすと `COKE` のような品名が
 // 丸ごと消え、品名が空になった品目は捨てられてしまう。
 const ITEM_NAME_NOISE = /^[\s*＊#＃!！・:：※A-Za-z0-9]*[*＊#＃!！・:：※]/;
-const ITEM_NAME_TAIL = /[\s¥￥\\*＊]+$/;
+// 末尾の並びの先頭からだけ試す。途中からも試すと長い並びで照合の手間が 2 乗に増える。
+export const ITEM_NAME_TAIL = /(?<![\s¥￥\\*＊])[\s¥￥\\*＊]+$/;
 // 値引きの符号。長音符は入れない。カタカナの品名が長音符で終わると全部これに掛かる。
 const DISCOUNT_SIGN = /[-−－▲△]\s*$/;
 // 合計欄より上に並ぶ集計行。金額が右に立つ形は品目と同じなので、語で外す。
@@ -404,10 +407,23 @@ export function extractFromOcrLayout(input: OcrLayout): ReceiptExtracted {
     input.lines.map((line) => line.text),
   );
 }
+// 行の上限は入力の行に掛ける。長すぎる入力行の語は組み直して短い行に入っても読まない。
+type Row = OcrLine & { unreadable: boolean };
+function markUnreadable(rows: OcrLine[], input: OcrLine[]): Row[] {
+  const overlong = new Set(input.filter((l) => isOverlongOcrLine(l.text)).flatMap((l) => l.words));
+  return rows.map((row) => ({
+    ...row,
+    unreadable: isOverlongOcrLine(row.text) || row.words.some((w) => overlong.has(w)),
+  }));
+}
 function extractFromOcrLayoutReleased(input: OcrLayout): ReceiptExtracted {
   const layout = regroupWithSkew(input);
-  const result = extractFromOcrTextReleased(layout.text);
-  const rows = layout.lines;
+  const rows = markUnreadable(layout.lines, input.lines);
+  const readable = rows
+    .filter((row) => !row.unreadable)
+    .map((row) => row.text)
+    .join('\n');
+  const result = extractFromOcrTextReleased(layout.text, readable.split(/\r?\n/));
   const header = headerEnd(rows);
   const totalRow = findTotalRow(rows);
 
@@ -430,11 +446,11 @@ function extractFromOcrLayoutReleased(input: OcrLayout): ReceiptExtracted {
   return result;
 }
 // 上部でいちばん大きい行。位置の比率では決めない（近接で撮ると上部が紙面の 30% に来る）。
-function extractVendor(lines: OcrLine[], end: number): string {
-  let best: OcrLine | undefined;
+function extractVendor(lines: Row[], end: number): string {
+  let best: Row | undefined;
   for (const line of lines.slice(0, end)) {
     const text = line.text.trim();
-    if (text.length < 2) {
+    if (text.length < 2 || line.unreadable) {
       continue;
     }
     if (includesAnyLoosely(text, NOT_A_VENDOR)) {
@@ -465,9 +481,12 @@ function meanConfidence(line: OcrLine): number {
   return scored.reduce((sum, w) => sum + w.confidence!, 0) / scored.length;
 }
 
-function headerEnd(lines: OcrLine[]): number {
+function headerEnd(lines: Row[]): number {
   for (let i = 0; i < lines.length; i += 1) {
     const text = lines[i]!.text;
+    if (lines[i]!.unreadable) {
+      continue;
+    }
     if (includesAny(text, INVOICE_LABELS)) {
       return i;
     }
@@ -480,10 +499,10 @@ function headerEnd(lines: OcrLine[]): number {
   return lines.length;
 }
 // 除外語を先に見るのは「（税合計」のように合計を含んで合計でない行があるため。
-function findTotalRow(lines: OcrLine[]): number {
+function findTotalRow(lines: Row[]): number {
   for (let i = 0; i < lines.length; i += 1) {
     const text = lines[i]!.text;
-    if (includesAnyLoosely(text, TOTAL_KEYWORDS_EXCLUDE)) {
+    if (lines[i]!.unreadable || includesAnyLoosely(text, TOTAL_KEYWORDS_EXCLUDE)) {
       continue;
     }
     // 金額の無い行は合計ではない。語だけで見ると「お買上明細は上記のとおりです。」の
@@ -497,10 +516,14 @@ function findTotalRow(lines: OcrLine[]): number {
 }
 // 語だけの行に金額が別行で並ぶ書式がある（実測の「合計／」の次行に「¥372」）。
 // 語の行と同一視できるのは前後 1 行だけで、前行を優先する（見出しの下に額が来る書式が多い）。
-function findTotalRowFromAdjacentLine(lines: OcrLine[]): number | undefined {
+function findTotalRowFromAdjacentLine(lines: Row[]): number | undefined {
   for (let i = 0; i < lines.length; i += 1) {
     const text = lines[i]!.text;
-    if (includesAny(text, TOTAL_KEYWORDS_EXCLUDE) || !includesAny(text, TOTAL_KEYWORDS_INCLUDE)) {
+    if (
+      lines[i]!.unreadable ||
+      includesAny(text, TOTAL_KEYWORDS_EXCLUDE) ||
+      !includesAny(text, TOTAL_KEYWORDS_INCLUDE)
+    ) {
       continue;
     }
     if (parseAmounts(text).length > 0) {
@@ -518,8 +541,9 @@ function findTotalRowFromAdjacentLine(lines: OcrLine[]): number | undefined {
   return undefined;
 }
 // 隣接行を額として使う条件。除外語が無く、通貨記号があり、実際に金額が取れること。
-function isUsableAmountLine(line: OcrLine): boolean {
+function isUsableAmountLine(line: Row): boolean {
   return (
+    !line.unreadable &&
     !includesAny(line.text, TOTAL_KEYWORDS_EXCLUDE) &&
     CURRENCY_MARK_RE.test(line.text) &&
     parseAmounts(line.text).length > 0
@@ -527,7 +551,7 @@ function isUsableAmountLine(line: OcrLine): boolean {
 }
 // 合計の語が読めないことがある（実測。「合 計」を「言十」と読み、金額だけが
 // 正しく残った）。語で見つからないときだけ、合計ではないと判る行を落としてから最大額を取る。
-function totalRowWithoutKeyword(lines: OcrLine[]): number {
+function totalRowWithoutKeyword(lines: Row[]): number {
   let found = lines.length;
   let largest = 0;
   for (let i = 0; i < lines.length; i += 1) {
@@ -551,7 +575,7 @@ function totalRowWithoutKeyword(lines: OcrLine[]): number {
 // 行末の金額を取る。「合計／ 1点 ¥248」のように点数が並ぶ書式で取り違えないため。
 // 単語からは取らない。1 単語 = 1 文字で返す環境では右端が数字の断片になる（実測。
 // 「合計 ¥532」が 2 として通った）。行の文字列は環境ごとの正しい区切りで繋がれている。
-function totalFromRow(line: OcrLine | undefined): string {
+function totalFromRow(line: Row | undefined): string {
   if (!line) {
     return '';
   }
@@ -561,17 +585,85 @@ function totalFromRow(line: OcrLine | undefined): string {
 // 行末の金額。単語からは組み立てない。1 単語 = 1 文字で返す環境があり、そこでは
 // 「最後の単語」が数字の断片になって電話番号が金額に化ける（実測。`0499ー99ー9999`
 // の末尾が `99` として通った）。行の文字列は環境ごとの正しい区切りで繋がれている。
-const TRAILING_AMOUNT_RE =
-  /^(.*?)[\s]*([¥￥\\]?\s*\d{1,3}(?:[,.]+\d{3})*|[¥￥\\]?\s*\d+)[\s軽減※*＊#＃]*$/;
+// 正規表現では書かない。長い空白の並びで分け方を全部試し、照合の手間が行の長さの 3 乗に増える。
+// 金額は円記号と空白を含めて返す。品名の側は改行を含まない。
+export function splitTrailingAmount(text: string): { head: string; amount: string } | undefined {
+  const end = runStart(text, text.length, isTaxRateMark);
+  if (end === 0 || !isDigit(text.charAt(end - 1))) {
+    return undefined;
+  }
+  const start = amountStart(text, end);
+  let headEnd = start;
+  let amountFrom = start;
+  if (start === 0 || !isDigitOrSeparator(text.charAt(start - 1))) {
+    headEnd = runStart(text, start, isSpace);
+    if (headEnd > 0 && isYenMark(text.charAt(headEnd - 1))) {
+      amountFrom = headEnd - 1;
+      headEnd = runStart(text, amountFrom, isSpace);
+    }
+  }
+  const head = text.slice(0, headEnd);
+  return LINE_TERMINATOR_RE.test(head) ? undefined : { head, amount: text.slice(amountFrom, end) };
+}
+// 品名の側を短く取るので、金額は end で終わる形のうちいちばん左から始まるもの。
+// 桁区切りの後ろは 3 桁ちょうど。
+function amountStart(text: string, end: number): number {
+  let start = runStart(text, end, isDigit);
+  let group = end - start === 3 ? start : 0;
+  while (group > 0) {
+    const separators = runStart(text, group, isDigitSeparator);
+    const digits = runStart(text, separators, isDigit);
+    if (separators === group || digits === separators) {
+      break;
+    }
+    start = Math.max(digits, separators - 3);
+    group = separators - digits === 3 ? digits : 0;
+  }
+  return start;
+}
+// 区切り（行頭か空白）の後に、円記号か * の並び・符号 1 つ・数字と桁区切りの並びが続いて終わるか。
+// 空白は各部の間に入ってよい。正規表現で書かないのは splitTrailingAmount と同じ理由。
+export function endsWithAmount(text: string): boolean {
+  const numbers = runStart(text, text.length, isDigitOrSeparator);
+  if (numbers === text.length) {
+    return false;
+  }
+  let at = numbers;
+  if (at > 0 && isSign(text.charAt(at - 1))) {
+    at -= 1;
+  }
+  if (at > 0 && isSpace(text.charAt(at - 1))) {
+    return true;
+  }
+  at = runStart(text, at, isYenMarkOrStar);
+  return at === 0 || isSpace(text.charAt(at - 1));
+}
+function runStart(text: string, end: number, pred: (c: string) => boolean): number {
+  let at = end;
+  while (at > 0 && pred(text.charAt(at - 1))) {
+    at -= 1;
+  }
+  return at;
+}
+const LINE_TERMINATOR_RE = /[\n\r\u2028\u2029]/;
+const isSpace = (c: string): boolean => /\s/.test(c);
+const isDigit = (c: string): boolean => c >= '0' && c <= '9';
+const isDigitSeparator = (c: string): boolean => c === ',' || c === '.';
+const isDigitOrSeparator = (c: string): boolean => isDigit(c) || isDigitSeparator(c);
+const isYenMark = (c: string): boolean => c === '¥' || c === '￥' || c === '\\';
+const isYenMarkOrStar = (c: string): boolean => isYenMark(c) || c === '*' || c === '＊';
+const isSign = (c: string): boolean => '-−－▲△'.includes(c);
+const isTaxRateMark = (c: string): boolean => isSpace(c) || '軽減※*＊#＃'.includes(c);
 // 軽減税率の印は金額の直後に付く（実測の `¥138軽`）。数字で終わることを求めると、
 // 食品を買ったレシートの品目が行ごと落ちる。印の書式に定めは無く、店ごとに
 // 軽 / 軽減 / ※ / * が使われる。括弧付きは数字を含む欄と紛れるので入れない。
-const TAX_RATE_MARK_TAIL = /[\s軽減※*＊#＃]+$/;
+// ITEM_NAME_TAIL と同じく、並びの先頭からだけ試す。
+export const TAX_RATE_MARK_TAIL = /(?<![\s軽減※*＊#＃])[\s軽減※*＊#＃]+$/;
 // 印だけが独立した単語で返る環境がある（`¥162 軽`）。右端を見る前に落とす。
 const TAX_RATE_MARK_ONLY = /^[\s軽減※*＊#＃]+$/;
 // 上部より下・合計より上で、左に品名・右に金額。電話番号やレジ番号も同じ形で並ぶため、
 // 数字の直前に区切りがある物と、左が日付・数字だけの行は外す。取り違えるくらいなら拾わない。
-function extractItems(lines: OcrLine[], header: number, totalRow: number): ReceiptItem[] {
+function extractItems(lines: Row[], header: number, totalRow: number): ReceiptItem[] {
   const items: ReceiptItem[] = [];
   for (const line of lines.slice(header + 1, totalRow)) {
     if (line.words.length < 2 || !hasAmountOnTheRight(line)) {
@@ -580,11 +672,11 @@ function extractItems(lines: OcrLine[], header: number, totalRow: number): Recei
     if (includesAnyLoosely(line.text, NOT_AN_ITEM)) {
       continue;
     }
-    const m = TRAILING_AMOUNT_RE.exec(line.text.trim());
-    if (!m) {
+    const split = splitTrailingAmount(line.text.trim());
+    if (!split) {
       continue;
     }
-    const head = m[1]!;
+    const { head, amount } = split;
     // 電話番号・時刻は数字と数字が区切りで繋がる。直前の 1 文字で見てはいけない。
     // カタカナの品名は長音符で終わることが多く、それを区切りと取ると全部落ちる
     // （`ミネラルウォーター` で踏んだ）。
@@ -593,10 +685,10 @@ function extractItems(lines: OcrLine[], header: number, totalRow: number): Recei
     }
     // 金額は 0 で始まらない。伝票番号やレジ番号は 0 詰めで並ぶので、ここで落ちる
     // （実測の `責No00123456` が 123456 円の品目になっていた）。単独の 0 は通す。
-    if (/^0\d/.test(m[2]!.replace(/[¥￥\\\s]/g, ''))) {
+    if (/^0\d/.test(amount.replace(/[¥￥\\\s]/g, ''))) {
       continue;
     }
-    const amounts = parseAmounts(m[2]!);
+    const amounts = parseAmounts(amount);
     if (amounts.length === 0) {
       continue;
     }
@@ -618,19 +710,24 @@ function extractItems(lines: OcrLine[], header: number, totalRow: number): Recei
 }
 // 金額が右の欄にあることは座標で確かめる。行の文字列だけで見ると、文中の数字を
 // 拾ってしまう。
-function hasAmountOnTheRight(line: OcrLine): boolean {
+function hasAmountOnTheRight(line: Row): boolean {
+  if (line.unreadable) {
+    return false;
+  }
   const ordered = [...line.words].sort((a, b) => a.x - b.x);
   while (ordered.length > 1 && TAX_RATE_MARK_ONLY.test(ordered[ordered.length - 1]!.text)) {
     ordered.pop();
   }
-  const last = ordered[ordered.length - 1]!;
+  const last = ordered[ordered.length - 1];
+  // どの行も語が空の入力は組み直されないまま届くので、語の無い行もここに来る。
+  if (last === undefined) {
+    return false;
+  }
   // 品名にスペースが入ると、文字と金額が 1 単語に同居する（実測の `玉 ¥150`）。
   // 単語全体を金額と求めると行ごと落ちるので、区切りに続く末尾だけを見る。区切りを
   // 外して文中の数字まで拾うと、店名が上部から外れる（実測。商標が `3` と読まれ
   // `3セブン-イレブン` になった）。
-  return /(?:^|\s)[¥￥\\*＊]*\s*[-−－▲△]?\s*[\d,.]+$/.test(
-    last.text.replace(TAX_RATE_MARK_TAIL, ''),
-  );
+  return endsWithAmount(last.text.replace(TAX_RATE_MARK_TAIL, ''));
 }
 // 先頭の候補が誤っていても次が正しいことがある（実測。しかも信頼度は最大）。
 // 形式に合う候補が 1 つも無ければ空にする。桁数の違う番号を通すと利用者は気付けない。

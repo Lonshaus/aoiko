@@ -6,15 +6,17 @@
   import { ledger } from '../stores/ledger.svelte';
   import { BUILTIN_DEFINITIONS } from '../parsers';
   import { MAX_CSV_FORMATS } from '../parsers/_declarative/record';
-  import type { ResolvedFormat } from '../parsers/_declarative/resolve';
+  import type { ResolvedFormat, UnusableRow } from '../parsers/_declarative/resolve';
   import type { ParserDefinition } from '../parsers/_declarative/types';
   import { todayISO } from '../lib/date';
   import { formatBytesOverLimit } from '../lib/file-limit';
   import { saveTextFile } from '../lib/save-file';
+  import { loadSkeleton, type Skeleton } from '../lib/confusables';
   import FilePicker from '../components/FilePicker.svelte';
   import CsvFormatForm from '../components/csv-format/CsvFormatForm.svelte';
   import CsvFormatConfirmDialog from '../components/csv-format/CsvFormatConfirmDialog.svelte';
   import CsvFormatImportDialog from '../components/csv-format/CsvFormatImportDialog.svelte';
+  import { invalidEntryText } from '../components/csv-format/problem-field-label';
   import {
     CsvFormatInvalidError,
     CsvFormatLimitError,
@@ -28,12 +30,14 @@
     restoreBuiltin,
     saveEditedBuiltin,
     updateFormat,
+    withCopySuffix,
   } from '../domain/csv-formats';
   import {
     CSV_FORMATS_FILE_MAX_BYTES,
     CSV_FORMATS_FILE_MAX_ENTRIES,
     buildCsvFormatsFile,
     collidesWithBuiltin,
+    markDuplicateNames,
     readCsvFormatsFile,
     type CsvFormatsFileProblem,
   } from '../domain/csv-formats-file';
@@ -64,9 +68,8 @@
   let pendingConfirm = $state.raw<PendingConfirm | null>(null);
   let pendingImport = $state.raw<ParserDefinition[] | null>(null);
   let keptWhileOff = $state(false);
-  let orphaned = $state.raw<ParserDefinition | null>(null);
-  let orphanBusy = $state(false);
-  let orphanError = $state('');
+  let orphaned = $state(false);
+  let skeleton = $state.raw<Skeleton | null>(null);
 
   const builtinFormats = $derived(
     csvFormats.available.filter(
@@ -74,28 +77,55 @@
     ),
   );
   const customFormats = $derived(csvFormats.available.filter((f) => f.origin === 'custom'));
+  // 名前の重なりは、設定がオフでも保存済みの形式で確かめる。
   // 組み込みの元の名前と、編集後の名前の両方を「組み込みの名前」とみなす。
   const builtinDisplayNames = $derived([
     ...new Set([
       ...[...BUILTIN_DEFINITIONS.values()].map((d) => d.displayName),
-      ...builtinFormats.map((f) => f.parser.displayName),
+      ...csvFormats.stored.filter((f) => f.origin !== 'custom').map((f) => f.parser.displayName),
     ]),
   ]);
+  const storedCustom = $derived(csvFormats.stored.filter((f) => f.origin === 'custom'));
+  const otherCustomNames = $derived(
+    storedCustom
+      .filter((f) => editing?.kind !== 'record' || f.recordId !== editing.recordId)
+      .map((f) => f.parser.displayName),
+  );
+  const importDuplicates = $derived(
+    markDuplicateNames(
+      (pendingImport ?? []).map((d) => d.displayName),
+      storedCustom.map((f) => f.parser.displayName),
+      skeleton,
+    ),
+  );
   const importEntries = $derived(
-    (pendingImport ?? []).map((d) => ({
+    (pendingImport ?? []).map((d, i) => ({
       displayName: d.displayName,
       accountCode: d.accountCode,
       accountName: ledger.accounts.find((a) => a.code === d.accountCode)?.name ?? null,
       encoding: d.encoding,
-      collides: collidesWithBuiltin(d.displayName, builtinDisplayNames),
+      collides: collidesWithBuiltin(d.displayName, builtinDisplayNames, skeleton),
+      duplicates: importDuplicates[i] ?? false,
     })),
   );
 
   onMount(() => {
-    void csvFormats.whenReady().then(() => {
+    // 似た形の文字の対応表が読めなくても画面は使えるようにし、名前の比べ方だけ従来どおりにする。
+    const skeletonLoaded = loadSkeleton().then(
+      (s) => {
+        skeleton = s;
+      },
+      () => {},
+    );
+    void Promise.all([csvFormats.whenReady(), skeletonLoaded]).then(() => {
       ready = true;
     });
+    let wasEnabled = csvFormats.enabled;
     return csvFormats.onChange(() => {
+      if (csvFormats.enabled !== wasEnabled) {
+        wasEnabled = csvFormats.enabled;
+        clearMessages();
+      }
       if (csvFormats.enabled) {
         keptWhileOff = false;
       } else if (editing !== null && hasUnsavedChanges()) {
@@ -107,9 +137,7 @@
   function closeEditor() {
     editing = null;
     keptWhileOff = false;
-    orphaned = null;
-    orphanBusy = false;
-    orphanError = '';
+    orphaned = false;
   }
 
   function clearMessages() {
@@ -142,9 +170,12 @@
 
   function openNew() {
     clearMessages();
+    const base = newBase === '' ? undefined : BUILTIN_DEFINITIONS.get(newBase);
     editing = {
       kind: 'new',
-      initial: newBase === '' ? null : (BUILTIN_DEFINITIONS.get(newBase) ?? null),
+      initial: base
+        ? { ...base, displayName: withCopySuffix(base.displayName, m.csv_formats_copy_suffix()) }
+        : null,
     };
   }
 
@@ -193,8 +224,7 @@
             throw e;
           }
           if (target.builtinName === null) {
-            orphaned = definition;
-            orphanError = '';
+            orphaned = true;
             return null;
           }
           await saveEditedBuiltin(target.builtinName, definition);
@@ -210,23 +240,29 @@
     return null;
   }
 
-  async function saveOrphanAsNew() {
-    const definition = orphaned;
-    if (definition === null || orphanBusy) {
-      return;
-    }
-    orphanBusy = true;
-    orphanError = '';
+  async function saveAsNew(definition: ParserDefinition): Promise<string | null> {
     try {
       await createCustomFormat(definition);
     } catch (e) {
-      orphanError = describeError(e);
-      orphanBusy = false;
-      return;
+      return describeError(e);
     }
     closeEditor();
     clearMessages();
     notice = m.csv_formats_saved();
+    return null;
+  }
+
+  function discard() {
+    if (!hasUnsavedChanges()) {
+      closeEditor();
+      return;
+    }
+    pendingConfirm = {
+      title: m.csv_format_discard_title(),
+      description: m.csv_format_discard_desc(),
+      proceedLabel: m.csv_format_discard_confirm(),
+      run: async () => closeEditor(),
+    };
   }
 
   function askRestore(format: ResolvedFormat) {
@@ -244,6 +280,17 @@
       description: m.csv_formats_delete_desc({ name: format.parser.displayName }),
       proceedLabel: m.csv_formats_delete_confirm(),
       run: () => run(() => deleteFormat(recordId), m.csv_formats_deleted()),
+    };
+  }
+
+  function askDeleteUnusable(row: UnusableRow) {
+    pendingConfirm = {
+      title: m.csv_formats_delete_title(),
+      description: m.csv_formats_delete_desc({
+        name: row.name ?? m.csv_formats_unusable_unnamed(),
+      }),
+      proceedLabel: m.csv_formats_delete_confirm(),
+      run: () => run(() => deleteFormat(row.id), m.csv_formats_deleted()),
     };
   }
 
@@ -292,14 +339,10 @@
         return m.csv_formats_import_wrong_version();
       case 'entry_count':
         return m.csv_formats_import_entry_count({ max: CSV_FORMATS_FILE_MAX_ENTRIES });
-      case 'invalid_entry': {
-        // 未知のキーの場所はファイルの文字そのものなので、画面には出さない
-        const first = problem.problems[0];
-        if (first === undefined || first.path === '' || first.code === 'unknown_key') {
-          return m.csv_formats_import_invalid_entry_shape({ index: problem.index + 1 });
-        }
-        return m.csv_formats_import_invalid_entry({ index: problem.index + 1, path: first.path });
-      }
+      case 'newer_entry_version':
+        return m.csv_formats_import_newer_entry({ index: problem.index + 1 });
+      case 'invalid_entry':
+        return invalidEntryText(problem.index + 1, problem.problems[0]);
       default:
         return m.csv_formats_import_wrong_file();
     }
@@ -344,6 +387,9 @@
 <div class="space-y-6">
   <h2 class="text-2xl font-bold">{m.csv_formats_title()}</h2>
   {#if ready && !csvFormats.enabled && !keptWhileOff}
+    {#if notice !== ''}
+      <p class="text-sm text-emerald-700 dark:text-emerald-400" role="status">{notice}</p>
+    {/if}
     <section class={sectionClass} id="csvFormatsDisabled">
       <p class="text-sm">{m.csv_formats_disabled_notice()}</p>
       <a href="/settings" use:link class="text-sm underline">{m.csv_formats_go_settings()}</a>
@@ -354,21 +400,9 @@
         {m.csv_formats_kept_while_off()}
       </p>
     {/if}
-    {#if orphaned !== null}
+    {#if orphaned}
       <section class={sectionClass} id="csvFormatOrphaned">
         <p class="text-sm" role="status">{m.csv_formats_deleted_elsewhere()}</p>
-        {#if orphanError !== ''}
-          <p class="text-sm text-destructive" role="alert">{orphanError}</p>
-        {/if}
-        <button
-          type="button"
-          name="csvFormatSaveAsNew"
-          disabled={orphanBusy}
-          onclick={saveOrphanAsNew}
-          class="px-4 h-11 bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50"
-        >
-          {m.csv_formats_save_as_new()}
-        </button>
       </section>
     {/if}
     <CsvFormatForm
@@ -376,8 +410,11 @@
       editing={editing.kind !== 'new'}
       custom={editing.kind === 'new' || (editing.kind === 'record' && editing.custom)}
       {builtinDisplayNames}
+      {otherCustomNames}
+      {skeleton}
       onsave={save}
-      ondiscard={closeEditor}
+      onsaveasnew={orphaned ? saveAsNew : undefined}
+      ondiscard={discard}
     />
   {:else if ready}
     <p class="text-sm text-muted-foreground">{m.csv_formats_intro()}</p>
@@ -533,6 +570,36 @@
         </ul>
       {/if}
     </section>
+
+    {#if csvFormats.unusable.length > 0}
+      <section class={sectionClass} id="csvFormatUnusable">
+        <h3 class="text-lg font-semibold">{m.csv_formats_unusable_heading()}</h3>
+        <p class="text-sm">
+          {m.csv_formats_unusable_notice({
+            count: csvFormats.unusable.length,
+            max: MAX_CSV_FORMATS,
+          })}
+        </p>
+        <ul class="space-y-1" id="csvFormatUnusableList">
+          {#each csvFormats.unusable as u (u.id)}
+            <li class={rowClass}>
+              <span class="flex-1 min-w-32 break-all">
+                {u.name ?? m.csv_formats_unusable_unnamed()}
+              </span>
+              <button
+                type="button"
+                name="csvFormatUnusableDelete"
+                value={String(u.id)}
+                onclick={() => askDeleteUnusable(u)}
+                class="{dangerClass} ml-auto"
+              >
+                {m.csv_formats_action_delete()}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
 
     <section class={sectionClass}>
       <h3 class="text-lg font-semibold">{m.csv_formats_file_heading()}</h3>

@@ -57,7 +57,9 @@ const PLACEHOLDER = '{value}';
 // 表示名・科目コード・列名では、見えない文字と空白に見える文字を弾く。異体字セレクタは絵文字や IVS で使うので許す。
 const INVISIBLE_CHAR =
   /[\p{Cf}\p{Zl}\p{Zp}\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\uffa0]/u;
-const BAD_SPACING = /^\s|\s$|\s\s/u;
+// 空白の判定から INVISIBLE_CHAR が先に弾く U+FEFF・U+2028・U+2029 を除き、同じ文字に 2 つの問題を出さない
+const SPACE = '[^\\S\\uFEFF\\u2028\\u2029]';
+const BAD_SPACING = new RegExp(`^${SPACE}|${SPACE}$|${SPACE}${SPACE}`, 'u');
 
 type RefKind = { kind: 'name' } | { kind: 'index'; count: number | null } | { kind: 'unknown' };
 

@@ -1,3 +1,4 @@
+import { cmp } from 'dexie';
 import type { CsvParser } from '../types';
 import { definitionParser } from './engine';
 import { BUILTIN_PREFIX, isWellFormedFormatRecord, type WellFormedFormatRecord } from './record';
@@ -69,6 +70,77 @@ function usableRows(
     }
   }
   return usable.sort((a, b) => compareText(a.row.id, b.row.id));
+}
+// 手で書き換えられた行は id が文字列とは限らない。IndexedDB の主キーとして有効なものはすべて削除できるよう残す。
+export interface UnusableRow {
+  id: IDBValidKey;
+  name: string | null;
+}
+
+const NAME_MAX = 40;
+const KEY_MAX_DEPTH = 1000;
+// 主キーにできない値（undefined・真偽値・普通のオブジェクトなど）は cmp が NaN を返す。
+// NaN と無効な日付は cmp が 0 を返すので、配列の中も含めて別に除く。
+// IndexedDB の鍵への変換と同じく、同じ配列が 2 回現れる鍵は認めない。深すぎる配列は保存できないため、再帰せずに深さで打ち切る。
+function isValidKey(id: unknown): id is IDBValidKey {
+  const seen = new Set<unknown[]>();
+  const stack: { value: unknown; depth: number }[] = [{ value: id, depth: 0 }];
+  for (let item = stack.pop(); item !== undefined; item = stack.pop()) {
+    const { value, depth } = item;
+    if (typeof value === 'number') {
+      if (Number.isNaN(value)) {
+        return false;
+      }
+    } else if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) {
+        return false;
+      }
+    } else if (Array.isArray(value)) {
+      if (seen.has(value) || depth >= KEY_MAX_DEPTH) {
+        return false;
+      }
+      seen.add(value);
+      for (let i = 0; i < value.length; i++) {
+        if (!(i in value)) {
+          return false;
+        }
+        stack.push({ value: value[i], depth: depth + 1 });
+      }
+    } else if (cmp(value, value) !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+// 画面に出す名前は、見えない文字や制御文字を置き換え、長いものは先頭だけにする
+function readableName(input: unknown): string | null {
+  if (typeof input !== 'string' || input === '') {
+    return null;
+  }
+  const chars = Array.from(
+    input.slice(0, NAME_MAX * 2 + 1).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD'),
+  );
+  return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX).join('')}…` : chars.join('');
+}
+// 形が正しくない、または定義が検証を通らない行。取込には使われないが、件数の上限には数えられる。
+export function unusableRows(rows: readonly unknown[]): UnusableRow[] {
+  const out: UnusableRow[] = [];
+  for (const row of rows) {
+    if (isWellFormedFormatRecord(row) && validateParserDefinition(row.definition).ok) {
+      continue;
+    }
+    const id = typeof row === 'object' && row !== null ? (row as { id?: unknown }).id : undefined;
+    if (!isValidKey(id)) {
+      continue;
+    }
+    const definition = (row as { definition?: unknown }).definition;
+    const name =
+      typeof definition === 'object' && definition !== null
+        ? readableName((definition as { displayName?: unknown }).displayName)
+        : null;
+    out.push({ id, name });
+  }
+  return out.sort((a, b) => cmp(a.id, b.id));
 }
 
 export function resolveFormats(

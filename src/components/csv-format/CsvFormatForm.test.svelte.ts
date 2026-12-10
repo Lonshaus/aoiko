@@ -9,6 +9,7 @@ import { BUILTIN_DEFINITIONS } from '../../parsers';
 import type { ParserDefinition } from '../../parsers/_declarative/types';
 import { DEFINITION_LIMITS as L } from '../../parsers/_declarative/validate';
 import { ACCOUNTS_2026 } from '../../tax-schema/2026';
+import { loadSkeleton, type Skeleton } from '../../lib/confusables';
 
 vi.mock('../../lib/csv', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/csv')>();
@@ -53,6 +54,7 @@ let container: HTMLElement | undefined;
 let instance: Record<string, unknown> | undefined;
 let onsave: ReturnType<typeof vi.fn<(d: ParserDefinition) => Promise<string | null>>>;
 let ondiscard: ReturnType<typeof vi.fn<() => void>>;
+let onsaveasnew: ReturnType<typeof vi.fn<(d: ParserDefinition) => Promise<string | null>>>;
 
 function c(): HTMLElement {
   return container as HTMLElement;
@@ -111,7 +113,11 @@ function count(prefix: string): number {
   return c().querySelectorAll(`input[name^="${prefix}-"]`).length;
 }
 
-function mountForm(initial: ParserDefinition | null, custom = true): void {
+function mountForm(
+  initial: ParserDefinition | null,
+  custom = true,
+  extra: { otherCustomNames?: string[]; withSaveAsNew?: boolean; skeleton?: Skeleton } = {},
+): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   instance = mount(CsvFormatForm, {
@@ -121,7 +127,10 @@ function mountForm(initial: ParserDefinition | null, custom = true): void {
       editing: initial !== null,
       custom,
       builtinDisplayNames: [...BUILTIN_DEFINITIONS.values()].map((d) => d.displayName),
+      otherCustomNames: extra.otherCustomNames ?? [],
+      skeleton: extra.skeleton ?? null,
       onsave,
+      ...(extra.withSaveAsNew ? { onsaveasnew } : {}),
       ondiscard,
     },
   });
@@ -153,6 +162,7 @@ beforeEach(async () => {
   );
   onsave = vi.fn(async () => null);
   ondiscard = vi.fn();
+  onsaveasnew = vi.fn(async () => null);
 });
 
 afterEach(async () => {
@@ -337,6 +347,74 @@ describe('入力の検証と保存', () => {
   test('組み込みの編集では同じ名前でも注意を出さない', () => {
     mountForm(BUILTIN_DEFINITIONS.get('paypay')!, false);
     expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+  });
+
+  test('すでにある自作の形式と同じ名前（NFKC で同じ）には、組み込みとは別の文で注意を出す', () => {
+    mountForm(SIMPLE, true, { otherCustomNames: ['ＭＹ　銀行', '別の形式'] });
+    expect(c().textContent).not.toContain(m.csv_format_collision_custom_warning());
+    setValue('csvFormatDisplayName', 'my銀行');
+    expect(c().textContent).toContain(m.csv_format_collision_custom_warning());
+    expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+    expect(button('csvFormatSave').disabled).toBe(false);
+    setValue('csvFormatDisplayName', 'PayPay(クレジット決済)');
+    expect(c().textContent).toContain(m.csv_format_collision_warning());
+    expect(c().textContent).not.toContain(m.csv_format_collision_custom_warning());
+  });
+
+  test('似た形の別の文字で組み込みと同じに見える名前にも注意を出す', async () => {
+    mountForm(SIMPLE, true, { skeleton: await loadSkeleton() });
+    for (const name of ['JCB\u529bード', '\u0420ayPayカード', 'SBl新生銀行']) {
+      setValue('csvFormatDisplayName', name);
+      expect(c().textContent).toContain(m.csv_format_collision_warning());
+    }
+    setValue('csvFormatDisplayName', 'JCBカード（個人用）');
+    expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+  });
+
+  test('似た形の別の文字で、ほかの自作と同じに見える名前にも注意を出す', async () => {
+    mountForm(SIMPLE, true, { otherCustomNames: ['自作のカード'], skeleton: await loadSkeleton() });
+    setValue('csvFormatDisplayName', '自作の\u529bード');
+    expect(c().textContent).toContain(m.csv_format_collision_custom_warning());
+    expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+  });
+
+  test('自分自身の名前は、ほかの自作の名前に含まれないので注意を出さない', () => {
+    mountForm(SIMPLE, true, { otherCustomNames: ['別の形式'] });
+    setValue('csvFormatDisplayName', SIMPLE.displayName);
+    expect(c().textContent).not.toContain(m.csv_format_collision_custom_warning());
+  });
+
+  test('「新しい形式として保存」は onsaveasnew があるときだけ出て、いま入力している内容を渡す', async () => {
+    mountForm(SIMPLE);
+    expect(has('csvFormatSaveAsNew')).toBe(false);
+    unmount(instance!);
+    container!.remove();
+    mountForm(SIMPLE, true, { withSaveAsNew: true });
+    setValue('csvFormatDisplayName', '直した名前');
+    button('csvFormatSaveAsNew').click();
+    await waitFor(() => onsaveasnew.mock.calls.length === 1);
+    expect(onsaveasnew.mock.calls[0]![0].displayName).toBe('直した名前');
+    expect(onsave).not.toHaveBeenCalled();
+  });
+
+  test('「新しい形式として保存」は、入力に問題があるあいだ押せず、保存中も押せない（二重押しでも 1 回）', async () => {
+    let finish: (v: string | null) => void = () => {};
+    onsaveasnew.mockImplementation(() => new Promise((resolve) => (finish = resolve)));
+    mountForm(SIMPLE, true, { withSaveAsNew: true });
+    setValue('csvFormatDate', '');
+    expect(button('csvFormatSaveAsNew').disabled).toBe(true);
+    button('csvFormatSaveAsNew').click();
+    expect(onsaveasnew).not.toHaveBeenCalled();
+    setValue('csvFormatDate', '日付');
+    expect(button('csvFormatSaveAsNew').disabled).toBe(false);
+    button('csvFormatSaveAsNew').click();
+    button('csvFormatSaveAsNew').click();
+    flushSync();
+    expect(onsaveasnew).toHaveBeenCalledTimes(1);
+    expect(button('csvFormatSaveAsNew').disabled).toBe(true);
+    finish('保存できません');
+    await waitFor(() => c().textContent!.includes('保存できません'));
+    expect(button('csvFormatSaveAsNew').disabled).toBe(false);
   });
 
   test('未保存の印は編集で付き、保存したことを親が受けて閉じると外れる', async () => {
@@ -967,6 +1045,86 @@ describe('選択肢の欄（ラジオボタン）', () => {
   });
 });
 
+describe('摘要の行を足し引きしたあとにヘッダーを戻す', () => {
+  const withDescription = (columns: string[], required: string[]): ParserDefinition => ({
+    ...SIMPLE,
+    header: { mode: 'firstRow', requiredColumns: required },
+    description: columns,
+  });
+  const descriptions = (): string[] =>
+    Array.from(c().querySelectorAll<HTMLInputElement>('input[name^="csvFormatDescription-"]')).map(
+      (el) => el.value,
+    );
+
+  test('2 行目を消して行を足してから戻しても、消した行の列名は戻らない', () => {
+    mountForm(withDescription(['A', 'B'], ['日付', 'A', '金額']));
+    pick('csvFormatHeaderMode', 'none');
+    expect(descriptions()).toEqual(['1', '']);
+    c()
+      .querySelectorAll<HTMLButtonElement>('button[name="csvFormatDescriptionRemove"]')[1]!
+      .click();
+    flushSync();
+    button('csvFormatDescriptionAdd').click();
+    flushSync();
+    pick('csvFormatHeaderMode', 'firstRow');
+    expect(descriptions()).toEqual(['A', '']);
+  });
+
+  test('空になった行を消して行を足してから戻しても、列名の残った行はそのまま戻る', () => {
+    mountForm(withDescription(['B', 'C'], ['日付', 'C', '金額']));
+    pick('csvFormatHeaderMode', 'none');
+    expect(descriptions()).toEqual(['', '1']);
+    c()
+      .querySelectorAll<HTMLButtonElement>('button[name="csvFormatDescriptionRemove"]')[0]!
+      .click();
+    flushSync();
+    button('csvFormatDescriptionAdd').click();
+    flushSync();
+    pick('csvFormatHeaderMode', 'firstRow');
+    expect(descriptions()).toEqual(['C', '']);
+  });
+
+  test('2 行とも空になっていて先頭を消して行を足すと、残った行は自分の列名が戻り、消した行の列名は戻らない', () => {
+    mountForm(withDescription(['B', 'C'], ['日付', '金額']));
+    pick('csvFormatHeaderMode', 'none');
+    expect(descriptions()).toEqual(['', '']);
+    c()
+      .querySelectorAll<HTMLButtonElement>('button[name="csvFormatDescriptionRemove"]')[0]!
+      .click();
+    flushSync();
+    button('csvFormatDescriptionAdd').click();
+    flushSync();
+    pick('csvFormatHeaderMode', 'firstRow');
+    expect(descriptions()).toEqual(['C', '']);
+  });
+
+  test('2 行とも空になっていて 2 行目を消して行を足すと、残った行は自分の列名が戻り、消した行の列名は戻らない', () => {
+    mountForm(withDescription(['B', 'C'], ['日付', '金額']));
+    pick('csvFormatHeaderMode', 'none');
+    c()
+      .querySelectorAll<HTMLButtonElement>('button[name="csvFormatDescriptionRemove"]')[1]!
+      .click();
+    flushSync();
+    button('csvFormatDescriptionAdd').click();
+    flushSync();
+    pick('csvFormatHeaderMode', 'firstRow');
+    expect(descriptions()).toEqual(['B', '']);
+  });
+});
+
+describe('行を増減する欄の見出し', () => {
+  test('見出しは 1 行を占め、空の欄でも追加ボタンは見出しと別の行に出る', () => {
+    mountForm(null);
+    const group = c().querySelector(
+      `[role="group"][aria-label="${m.csv_format_field_empty_values()}"]`,
+    )!;
+    const label = group.firstElementChild as HTMLElement;
+    expect(label.textContent).toBe(m.csv_format_field_empty_values());
+    expect(label.classList.contains('block')).toBe(true);
+    expect(group.querySelector('button[name="csvFormatEmptyValueAdd"]')).not.toBeNull();
+  });
+});
+
 describe('見本に無い列の通知', () => {
   const definition: ParserDefinition = {
     ...SIMPLE,
@@ -995,6 +1153,12 @@ describe('見本に無い列の通知', () => {
 
   test('読み取れた行が 0 件でも出す', async () => {
     await preview('日付,内容,金額\n,店,100');
+    expect(c().textContent).toContain(m.csv_format_preview_empty());
+    expect(notice()).toBe(m.import_missing_columns_notice({ columns: '摘要' }));
+  });
+
+  test('ヘッダーだけの見本でも、足りない列を挙げる', async () => {
+    await preview('日付,内容,金額');
     expect(c().textContent).toContain(m.csv_format_preview_empty());
     expect(notice()).toBe(m.import_missing_columns_notice({ columns: '摘要' }));
   });

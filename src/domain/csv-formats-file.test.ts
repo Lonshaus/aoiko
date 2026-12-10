@@ -6,10 +6,16 @@ import {
   CSV_FORMATS_FILE_MAX_ENTRIES,
   buildCsvFormatsFile,
   checkCsvFormatsFile,
+  collidesWithAny,
   collidesWithBuiltin,
+  markDuplicateNames,
   parseCsvFormatsFile,
   readCsvFormatsFile,
 } from './csv-formats-file';
+import { createSkeleton, decodeConfusables } from '../lib/confusables';
+import { CONFUSABLES_DATA } from '../lib/confusables-data';
+
+const skeleton = createSkeleton(decodeConfusables(CONFUSABLES_DATA));
 
 function paypay(): ParserDefinition {
   return structuredClone(BUILTIN_DEFINITIONS.get('paypay')!);
@@ -69,6 +75,23 @@ describe('ファイルの形', () => {
     } else {
       throw new Error('invalid_entry になっていない');
     }
+  });
+
+  test('新しい schemaVersion の定義は、未知のキーがあっても専用の問題として返す', () => {
+    const newer = { ...paypay(), schemaVersion: 2 };
+    expect(checkCsvFormatsFile(file([{ definition: paypay() }, { definition: newer }]))).toEqual({
+      ok: false,
+      problem: { code: 'newer_entry_version', index: 1 },
+    });
+    expect(checkCsvFormatsFile(file([{ definition: { ...newer, futureKey: 1 } }]))).toEqual({
+      ok: false,
+      problem: { code: 'newer_entry_version', index: 0 },
+    });
+  });
+
+  test('schemaVersion が 0 や文字列なら新しいバージョンとは扱わない', () => {
+    expect(code(file([{ definition: { ...paypay(), schemaVersion: 0 } }]))).toBe('invalid_entry');
+    expect(code(file([{ definition: { ...paypay(), schemaVersion: '2' } }]))).toBe('invalid_entry');
   });
 
   test('builtinName は小文字・数字・ハイフンだけを受け付け、結果には残さない', () => {
@@ -144,29 +167,108 @@ describe('ファイルの読み込み', () => {
   });
 });
 
-describe('組み込みの名前との衝突', () => {
-  test('NFKC で揃えると同じ名前を衝突とみなす', () => {
+describe.each([
+  ['似た形の文字の対応表なし', null],
+  ['似た形の文字の対応表あり', skeleton],
+] as const)('名前の比べ方（%s）', (_label, sk) => {
+  test('NFKC で揃えると同じ名前を組み込みとの衝突とみなす', () => {
     const names = ['PayPay（クレジット決済）', '三井住友カード'];
-    expect(collidesWithBuiltin('PayPay(クレジット決済)', names)).toBe(true);
-    expect(collidesWithBuiltin('ＰａｙＰａｙ（クレジット決済）', names)).toBe(true);
-    expect(collidesWithBuiltin('三井住友カード', names)).toBe(true);
-    expect(collidesWithBuiltin('三井住友カード 2', names)).toBe(false);
-    expect(collidesWithBuiltin('自作の形式', names)).toBe(false);
+    expect(collidesWithBuiltin('PayPay(クレジット決済)', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('ＰａｙＰａｙ（クレジット決済）', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('三井住友カード', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('三井住友カード 2', names, sk)).toBe(false);
+    expect(collidesWithBuiltin('自作の形式', names, sk)).toBe(false);
   });
 
   test('空白・幅・大文字小文字・表示されない文字の違いは衝突とみなす', () => {
     const names = [...BUILTIN_DEFINITIONS.values()].map((d) => d.displayName);
     expect(names).toContain('楽天カード');
-    expect(collidesWithBuiltin('楽天カード ', names)).toBe(true);
-    expect(collidesWithBuiltin('楽天 カード', names)).toBe(true);
-    expect(collidesWithBuiltin('楽天\u3000カード', names)).toBe(true);
-    expect(collidesWithBuiltin('楽天カード\ufe00', names)).toBe(true);
-    expect(collidesWithBuiltin('楽天\u200bカード', names)).toBe(true);
-    expect(collidesWithBuiltin('楽天ｶｰﾄﾞ', names)).toBe(true);
-    expect(collidesWithBuiltin('ＰＡＹＰＡＹ（クレジット決済）', names)).toBe(true);
-    expect(collidesWithBuiltin('paypay(クレジット決済)', names)).toBe(true);
-    expect(collidesWithBuiltin('Pay Pay ( クレジット 決済 )', names)).toBe(true);
-    expect(collidesWithBuiltin('楽天銀行', names)).toBe(false);
-    expect(collidesWithBuiltin('自作の形式', names)).toBe(false);
+    expect(collidesWithBuiltin('楽天カード ', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('楽天 カード', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('楽天\u3000カード', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('楽天カード\ufe00', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('楽天\u200bカード', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('楽天ｶｰﾄﾞ', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('ＰＡＹＰＡＹ（クレジット決済）', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('paypay(クレジット決済)', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('Pay Pay ( クレジット 決済 )', names, sk)).toBe(true);
+    expect(collidesWithBuiltin('楽天銀行', names, sk)).toBe(false);
+    expect(collidesWithBuiltin('自作の形式', names, sk)).toBe(false);
+  });
+
+  test('collidesWithAny は NFKC・空白・大文字小文字・表示されない文字を揃えて比べる', () => {
+    const names = ['自作の銀行', 'My Bank'];
+    expect(collidesWithAny('自作の銀行', names, sk)).toBe(true);
+    expect(collidesWithAny('自作の\u200b銀行 ', names, sk)).toBe(true);
+    expect(collidesWithAny('ＭＹ　ＢＡＮＫ', names, sk)).toBe(true);
+    expect(collidesWithAny('自作の銀行2', names, sk)).toBe(false);
+    expect(collidesWithAny('自作の銀行', [], sk)).toBe(false);
+  });
+
+  test('markDuplicateNames はすでにある名前と同じ項目と、ファイルの中の別の項目と同じ名前の項目に印を付ける', () => {
+    expect(markDuplicateNames(['A銀行', 'B銀行', 'ａ銀行', 'C銀行'], ['B銀行'], sk)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  test('項目が 1 件だけで、すでにある名前とも同じでなければ印を付けない', () => {
+    expect(markDuplicateNames(['A銀行'], ['B銀行'], sk)).toEqual([false]);
+    expect(markDuplicateNames([], ['B銀行'], sk)).toEqual([]);
+  });
+});
+
+describe('似た形の文字の名前', () => {
+  const builtins = [...BUILTIN_DEFINITIONS.values()].map((d) => d.displayName);
+
+  test.each([
+    ['JCB\u529bード', '片仮名の カ の代わりに漢字の 力'],
+    ['JCBカ\u4e00ド', '長音の ー の代わりに漢字の 一'],
+    ['P\u0430ypayカード', 'Latin の a の代わりに Cyrillic の а'],
+    ['\u0420ayPayカード', 'Latin の P の代わりに Cyrillic の Р'],
+    ['SBl新生銀行', '大文字の I の代わりに小文字の l'],
+    ['sbi新生銀行', '小文字'],
+    ['JCBｶｰﾄﾞ', '半角の片仮名'],
+  ])('「%s」（%s）は組み込みとの衝突とみなす', (name) => {
+    expect(collidesWithBuiltin(name, builtins, skeleton)).toBe(true);
+  });
+
+  test.each(['JCBカード（個人用）', '楽天銀行', '力ード銀行'])(
+    '「%s」は組み込みとの衝突とみなさない',
+    (name) => {
+      expect(collidesWithBuiltin(name, builtins, skeleton)).toBe(false);
+    },
+  );
+
+  test('対応表が無いときは、似た形の別の文字を衝突とみなさない', () => {
+    expect(collidesWithBuiltin('JCB\u529bード', builtins, null)).toBe(false);
+    expect(collidesWithBuiltin('\u0420ayPayカード', builtins, null)).toBe(false);
+  });
+
+  test('編集した組み込みの名前も、似た形の文字で比べる', () => {
+    expect(collidesWithBuiltin('自分のP\u0430yPay', builtins, skeleton)).toBe(false);
+    expect(collidesWithBuiltin('自分のP\u0430yPay', [...builtins, '自分のPayPay'], skeleton)).toBe(
+      true,
+    );
+  });
+
+  test('自作の名前どうしでも、似た形の文字を重なりとみなす', () => {
+    expect(collidesWithAny('自作の\u529bード', ['自作のカード'], skeleton)).toBe(true);
+    expect(collidesWithAny('自作の\u529bード', ['自作のカード'], null)).toBe(false);
+  });
+
+  test('ファイルの中の似た形の名前どうし、すでにある名前と似た形の名前に印を付ける', () => {
+    expect(
+      markDuplicateNames(
+        ['\u0420ay銀行', 'Pay銀行', '自作の\u529bード', '別の銀行'],
+        ['自作のカード'],
+        skeleton,
+      ),
+    ).toEqual([true, true, true, false]);
+    expect(
+      markDuplicateNames(['\u0420ay銀行', 'Pay銀行', '自作の\u529bード'], ['自作のカード'], null),
+    ).toEqual([false, false, false]);
   });
 });

@@ -1,5 +1,6 @@
 import type { DefinitionProblem, ParserDefinition } from '../parsers/_declarative/types';
 import { validateParserDefinition } from '../parsers/_declarative/validate';
+import type { Skeleton } from '../lib/confusables';
 // CSV 形式の JSON ファイル（書き出し・読み込み）。読み込みは中身をすべて確かめてから、
 // 1 件でも問題があれば何も受け付けない。
 export const CSV_FORMATS_FILE_FORMAT = 'aoiko-csv-formats';
@@ -24,6 +25,7 @@ export type CsvFormatsFileProblem =
   | { code: 'wrong_format' }
   | { code: 'wrong_version' }
   | { code: 'entry_count' }
+  | { code: 'newer_entry_version'; index: number }
   | { code: 'invalid_entry'; index: number; problems: DefinitionProblem[] };
 
 export type CsvFormatsFileResult =
@@ -111,6 +113,12 @@ export function checkCsvFormatsFile(input: unknown): CsvFormatsFileResult {
     }
     const checked = validateParserDefinition(fields.get('definition'));
     if (!checked.ok) {
+      // 未知のキーより先に見る。新しいバージョンの定義は新しいキーを持っていることが多い
+      if (
+        checked.problems.some((p) => p.path === 'schemaVersion' && p.code === 'unsupported_version')
+      ) {
+        return { ok: false, problem: { code: 'newer_entry_version', index } };
+      }
       return { ok: false, problem: { code: 'invalid_entry', index, problems: checked.problems } };
     }
     definitions.push(checked.definition);
@@ -162,16 +170,63 @@ function collisionKey(name: string): string {
     .replace(/[\s\p{Default_Ignorable_Code_Point}]/gu, '')
     .toLowerCase();
 }
-// 見た目で組み込みと取り違えないよう、表示名は NFKC で揃え、空白と表示されない文字を除き、小文字にしてから比べる。
-export function collidesWithBuiltin(
+
+interface NameKeys {
+  key: string;
+  skeleton: string | null;
+  lowerSkeleton: string | null;
+}
+// 見た目で取り違えないよう、表示名は NFKC で揃え、空白と表示されない文字を除き、小文字にしてから比べる。
+// skeleton があれば、似た形の別の文字（カ と 力、Latin の P と Cyrillic の Р 等）も同じとみなす。
+// 小文字にしてからの skeleton と、そのままの skeleton の両方で比べる（I と l は大文字のままでないと重ならない）。
+function nameKeys(name: string, skeleton: Skeleton | null): NameKeys {
+  const strip = (s: string) => s.replace(/\s/gu, '');
+  return {
+    key: collisionKey(name),
+    skeleton: skeleton === null ? null : strip(skeleton(name)),
+    lowerSkeleton: skeleton === null ? null : strip(skeleton(name.toLowerCase())),
+  };
+}
+
+function sameName(a: NameKeys, b: NameKeys): boolean {
+  return (
+    a.key === b.key ||
+    (a.skeleton !== null && a.skeleton === b.skeleton) ||
+    (a.lowerSkeleton !== null && a.lowerSkeleton === b.lowerSkeleton)
+  );
+}
+
+export function collidesWithAny(
   displayName: string,
-  builtinDisplayNames: Iterable<string>,
+  names: Iterable<string>,
+  skeleton: Skeleton | null,
 ): boolean {
-  const target = collisionKey(displayName);
-  for (const name of builtinDisplayNames) {
-    if (collisionKey(name) === target) {
+  const target = nameKeys(displayName, skeleton);
+  for (const name of names) {
+    if (sameName(target, nameKeys(name, skeleton))) {
       return true;
     }
   }
   return false;
+}
+
+export function collidesWithBuiltin(
+  displayName: string,
+  builtinDisplayNames: Iterable<string>,
+  skeleton: Skeleton | null,
+): boolean {
+  return collidesWithAny(displayName, builtinDisplayNames, skeleton);
+}
+// ファイルの各項目がすでにある名前と同じか、ファイル内の別の項目と同じ名前かを返す。
+export function markDuplicateNames(
+  names: readonly string[],
+  existing: Iterable<string>,
+  skeleton: Skeleton | null,
+): boolean[] {
+  const existingKeys = [...existing].map((name) => nameKeys(name, skeleton));
+  const keys = names.map((name) => nameKeys(name, skeleton));
+  return keys.map(
+    (k, i) =>
+      existingKeys.some((e) => sameName(k, e)) || keys.some((o, j) => j !== i && sameName(k, o)),
+  );
 }

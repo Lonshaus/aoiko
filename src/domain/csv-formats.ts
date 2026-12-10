@@ -105,7 +105,10 @@ export async function saveEditedBuiltin(name: string, input: unknown): Promise<s
       await db.csvFormats.put(rewritten(previous, definition));
       return id;
     }
-    await assertRoom(1);
+    // 読めない行が同じ id を占めているときは、その行を置き換えるだけで枠は増えない
+    if ((await db.csvFormats.get(id)) === undefined) {
+      await assertRoom(1);
+    }
     const now = Date.now();
     await db.csvFormats.put({ id, builtinName: name, definition, createdAt: now, updatedAt: now });
     return id;
@@ -153,9 +156,9 @@ export async function duplicateFormat(id: string, suffix: string): Promise<strin
     return newIdValue;
   });
 }
-
-export async function deleteFormat(id: string): Promise<void> {
-  await db.csvFormats.delete(id);
+// 使えない行の id は文字列とは限らないので、型の付いていない表から消す。
+export async function deleteFormat(id: IDBValidKey): Promise<void> {
+  await db.table<unknown, IDBValidKey>('csvFormats').delete(id);
 }
 
 export async function restoreBuiltin(name: string): Promise<void> {

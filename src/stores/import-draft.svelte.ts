@@ -129,14 +129,19 @@ function currentFingerprint(name: string): FormatFingerprint | null {
   const entry = csvFormats.find(name);
   return entry ? fingerprintOf(entry, csvFormats.enabled) : null;
 }
+// 自作の形式は名前の並びで組み込みより前に来ることがあるため、既定の選択は組み込み側から取る。
+function defaultParserName(): string {
+  const available = csvFormats.available;
+  return (available.find((f) => f.origin !== 'custom') ?? available[0])?.parser.name ?? '';
+}
 
 function isStillCurrent(fingerprint: FormatFingerprint): boolean {
   const now = currentFingerprint(fingerprint.name);
   return now !== null && sameFingerprint(fingerprint, now);
 }
 // 読み込んだ行は取込を押すまで DB に無い。画面を離れても失わないよう、コンポーネントではなくここに持つ。
-class ImportDraft {
-  private parserName = $state(csvFormats.available[0]?.parser.name ?? '');
+export class ImportDraft {
+  private parserName = $state(defaultParserName());
   fileName = $state('');
   fileHash = $state('');
   rows = $state<RowState[]>([]);
@@ -199,7 +204,7 @@ class ImportDraft {
     if (csvFormats.find(this.selectedParserName) === undefined) {
       // 読み込み中に選んでいた形式が消えたときも、従来どおり破棄の通知を出す。
       const loading = this.activeLoad !== null;
-      this.selectedParserName = csvFormats.available[0]?.parser.name ?? '';
+      this.selectedParserName = defaultParserName();
       if (loading && this.activeLoad === null) {
         this.parserChangedNotice = m.import_format_changed_notice();
       }
@@ -305,7 +310,7 @@ class ImportDraft {
           date: new Date(dup.importedAt).toLocaleDateString('ja-JP'),
           name: dup.fileName,
         });
-        return 'keep-input';
+        return 'clear-input';
       }
 
       const report = parser.parseWithReport?.(text) ?? {

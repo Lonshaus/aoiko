@@ -85,6 +85,23 @@ describe('ヘッダー：1 行目', () => {
     expect(parse(bank(), 'まったく別の行')).toEqual([]);
   });
 
+  test('必須の列がそろった 1 行だけならデータの無いヘッダーで、取引は 0 件', () => {
+    const def = bank({ header: { mode: 'firstRow', requiredColumns: ['日付', '出金', '入金'] } });
+    const report = definitionParser('x', def).parseWithReport!('日付,出金,入金\n');
+    expect(report.transactions).toEqual([]);
+    expect(report.missingColumns).toEqual(['摘要']);
+  });
+
+  test('必須の列が 1 行に 1 つでも欠けていれば従来どおり空の結果で、列も挙げない', () => {
+    const report = definitionParser('x', bank()).parseWithReport!('日付,出金,入金');
+    expect(report).toEqual({ transactions: [], missingColumns: [] });
+  });
+
+  test('ヘッダーだけの CSV でも、使う列がすべてあれば通知する列は無い', () => {
+    const report = definitionParser('x', bank()).parseWithReport!('日付,摘要,出金,入金');
+    expect(report).toEqual({ transactions: [], missingColumns: [] });
+  });
+
   test('必須列がすべてあれば読める（列の順番は問わない）', () => {
     const r = parse(bank(), '入金,出金,日付,摘要,その他\n,500,2026/05/01,店,x');
     expect(r).toEqual([
@@ -544,7 +561,15 @@ describe('ヘッダーに無い列名（parseWithReport）', () => {
       description: ['詳細'],
     });
     expect(missing(def, '')).toEqual([]);
-    expect(missing(def, '日付')).toEqual([]);
+    expect(missing(def, '別の列')).toEqual([]);
+  });
+
+  test('必須の列がそろった 1 行だけのときは、データの無いヘッダーとして足りない列を挙げる', () => {
+    const def = bank({
+      header: { mode: 'firstRow', requiredColumns: ['日付'] },
+      description: ['詳細'],
+    });
+    expect(missing(def, '日付')).toEqual(['詳細', '出金', '入金']);
   });
 
   test('必須の列が無ければ parse と同じエラーを投げる', () => {

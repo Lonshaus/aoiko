@@ -8,8 +8,10 @@ export type RegexWorkerRequest = {
 };
 
 export type RegexWorkerMessage =
+  | { type: 'ready' }
   | { type: 'progress'; ruleIndex: number; lastCompletedIndex: number; matched: number[] }
   | { type: 'done'; ruleIndex: number; matched: number[] }
+  | { type: 'slow'; ruleIndex: number; index: number }
   | { type: 'invalid'; ruleIndex: number };
 
 export interface RegexWorkerLike {
@@ -36,6 +38,7 @@ export interface RegexRunnerOptions {
   setTimeout?: (callback: () => void, ms: number) => unknown;
   clearTimeout?: (handle: unknown) => void;
   timeoutMs?: number;
+  startupTimeoutMs?: number;
   maxTimeoutsPerRule?: number;
   signal?: AbortSignal;
 }
@@ -48,17 +51,19 @@ export interface RegexRunner {
   dispose(): void;
 }
 
-type RunEnd = 'done' | 'invalid' | 'timeout' | 'crash' | 'aborted';
+type RunEnd = 'done' | 'invalid' | 'slow' | 'timeout' | 'startup-timeout' | 'crash' | 'aborted';
 
 export function createRegexRunner(options: RegexRunnerOptions): RegexRunner {
   const { createWorker, signal } = options;
   const timeoutMs = options.timeoutMs ?? 1500;
+  const startupTimeoutMs = options.startupTimeoutMs ?? 10_000;
   const maxTimeoutsPerRule = options.maxTimeoutsPerRule ?? 2;
   const schedule = options.setTimeout ?? ((callback, ms) => globalThis.setTimeout(callback, ms));
   const unschedule =
     options.clearTimeout ??
     ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>));
   let worker: RegexWorkerLike | null = null;
+  let workerReady = false;
   let unavailable = false;
   let sequence = 0;
 
@@ -89,31 +94,64 @@ export function createRegexRunner(options: RegexRunnerOptions): RegexRunner {
           return;
         }
         settled = true;
-        if (timer !== null) {
-          unschedule(timer);
+        // タイマーを止められなくても、handler の取り外しと解決は必ず行う。
+        try {
+          if (timer !== null) {
+            unschedule(timer);
+          }
+        } catch {
+          // 残ったタイマーは settled で何もしない
         }
         detach(target);
         signal?.removeEventListener('abort', onAbort);
         resolve(end);
       };
-      const arm = () => {
+      const arm = (ms: number, end: RunEnd) => {
         if (timer !== null) {
           unschedule(timer);
         }
-        timer = schedule(() => finish('timeout'), timeoutMs);
+        timer = schedule(() => finish(end), ms);
+      };
+      const safeArm = (ms: number, end: RunEnd) => {
+        try {
+          arm(ms, end);
+        } catch {
+          finish('crash');
+        }
+      };
+      const send = () => {
+        try {
+          arm(timeoutMs, 'timeout');
+          target.postMessage(request);
+        } catch {
+          finish('crash');
+        }
       };
       const onAbort = () => finish('aborted');
       target.onmessage = (event) => {
         const message = event.data;
-        if (settled || message.ruleIndex !== request.ruleIndex) {
+        if (settled) {
+          return;
+        }
+        if (message.type === 'ready') {
+          if (!workerReady) {
+            workerReady = true;
+            send();
+          }
+          return;
+        }
+        if (message.ruleIndex !== request.ruleIndex) {
           return;
         }
         if (message.type === 'progress') {
           onProgress(message.lastCompletedIndex, message.matched);
-          arm();
+          safeArm(timeoutMs, 'timeout');
         } else if (message.type === 'done') {
           onProgress(-1, message.matched);
           finish('done');
+        } else if (message.type === 'slow') {
+          onProgress(message.index - 1, []);
+          finish('slow');
         } else {
           finish('invalid');
         }
@@ -121,13 +159,19 @@ export function createRegexRunner(options: RegexRunnerOptions): RegexRunner {
       target.onerror = () => finish('crash');
       target.onmessageerror = () => finish('crash');
       signal?.addEventListener('abort', onAbort);
-      arm();
-      try {
-        target.postMessage(request);
-      } catch {
-        finish('crash');
+      // 起動の待ち時間は 1 行の照合時間とは別の制限時間で監視し、起動してから要求を送る。
+      if (workerReady) {
+        send();
+      } else {
+        safeArm(startupTimeoutMs, 'startup-timeout');
       }
     });
+  }
+
+  function newWorker(): RegexWorkerLike {
+    const created = createWorker();
+    workerReady = false;
+    return created;
   }
 
   async function evaluate(
@@ -165,7 +209,7 @@ export function createRegexRunner(options: RegexRunnerOptions): RegexRunner {
       }
       if (worker === null) {
         try {
-          worker = createWorker();
+          worker = newWorker();
         } catch {
           unavailable = true;
           markFrom(start);
@@ -190,20 +234,23 @@ export function createRegexRunner(options: RegexRunnerOptions): RegexRunner {
       if (end === 'invalid') {
         return result(true);
       }
-      discardWorker();
-      if (end === 'aborted') {
-        return { kind: 'aborted' };
-      }
-      if (end === 'crash') {
-        unavailable = true;
-        markFrom(reported + 1);
-        return result(false);
-      }
-      // 粗い報告では止まった行を絞れないので、1 行ずつ報告させてやり直す（数えない）。
-      if (mode === 'coarse') {
-        start = reported + 1;
-        mode = 'exact';
-        continue;
+      // 時間のかかった不一致は止まった行が分かっているので、worker はそのまま使い、途絶えたときと同じに数える。
+      if (end !== 'slow') {
+        discardWorker();
+        if (end === 'aborted') {
+          return { kind: 'aborted' };
+        }
+        if (end === 'crash' || end === 'startup-timeout') {
+          unavailable = true;
+          markFrom(reported + 1);
+          return result(false);
+        }
+        // 粗い報告では止まった行を絞れないので、1 行ずつ報告させてやり直す（数えない）。
+        if (mode === 'coarse') {
+          start = reported + 1;
+          mode = 'exact';
+          continue;
+        }
       }
       if (reported + 1 >= total) {
         return result(false);
@@ -232,7 +279,7 @@ export function createRegexRunner(options: RegexRunnerOptions): RegexRunner {
     try {
       if (worker === null) {
         try {
-          worker = createWorker();
+          worker = newWorker();
         } catch {
           unavailable = true;
           return 'unknown';
@@ -254,7 +301,7 @@ export function createRegexRunner(options: RegexRunnerOptions): RegexRunner {
       if (end === 'aborted') {
         return 'aborted';
       }
-      if (end === 'crash') {
+      if (end === 'crash' || end === 'startup-timeout') {
         unavailable = true;
       }
       return 'unknown';

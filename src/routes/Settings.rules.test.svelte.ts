@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
+import { DISPLAY_UNSAFE_CHARS } from '../lib/unsafe-chars';
 import { m } from '../paraglide/messages';
 import { ledger } from '../stores/ledger.svelte';
 // 正規表現のルールは、正しい正規表現でなければ登録しない。ほかの照合方式は従来どおり。
@@ -121,4 +122,65 @@ describe('正規表現のルールの検査', () => {
       expect(text()).not.toContain(m.settings_rule_regex_invalid());
     },
   );
+});
+
+describe('表示を崩す文字を含むパターン', () => {
+  // 向きの記号を文字列リテラルに書くと Svelte のコンパイラが警告するため、符号位置から作る。
+  const RLO = String.fromCharCode(0x202e);
+  const ALM = String.fromCharCode(0x061c);
+  const hasUnsafe = (s: string) => new RegExp(DISPLAY_UNSAFE_CHARS.source, 'u').test(s);
+
+  test.each([
+    ['regex', `${RLO}(abc)`],
+    ['regex', `abc${ALM}`],
+    ['description-includes', `amazon${RLO}`],
+  ] as const)('%s の %j は案内を出し、何も登録しない', async (matchType, pattern) => {
+    choose('ruleMatchType', matchType);
+    type('rulePattern', pattern);
+    choose('ruleAccount', '5150');
+    submit();
+    await waitFor(() => text().includes(m.csv_format_problem_unsafe()));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await db.parserRules.count()).toBe(0);
+  });
+
+  test('エスケープで書いた \\u202e は文字そのものではないので登録する', async () => {
+    const escaped = '\\' + 'u202e(abc)';
+    expect(escaped).toHaveLength(11);
+    choose('ruleMatchType', 'regex');
+    type('rulePattern', escaped);
+    choose('ruleAccount', '5150');
+    submit();
+    await waitFor(() => field('rulePattern').value === '');
+    const rules = await db.parserRules.toArray();
+    expect(rules.map((r) => r.pattern)).toEqual([escaped]);
+    expect(text()).not.toContain(m.csv_format_problem_unsafe());
+  });
+
+  test('保存済みのルールは、一覧と削除の確認で U+FFFD にして出す', async () => {
+    await db.parserRules.add({
+      id: 'restored',
+      matchType: 'regex',
+      pattern: `${RLO}(ab${ALM}c`,
+      accountCode: '5150',
+      priority: 10,
+      hitCount: 0,
+    });
+    const shown = '\ufffd(ab\ufffdc';
+    await waitFor(() => text().includes(shown));
+    expect(hasUnsafe(text())).toBe(false);
+    const row = Array.from(container!.querySelectorAll('li')).find((li) =>
+      li.textContent?.includes(shown),
+    )!;
+    const remove = Array.from(row.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === m.settings_action_delete(),
+    )!;
+    remove.click();
+    flushSync();
+    await waitFor(() =>
+      (document.body.textContent ?? '').includes(m.settings_delete_confirm_desc({ name: shown })),
+    );
+    expect(hasUnsafe(document.body.textContent ?? '')).toBe(false);
+    expect((await db.parserRules.get('restored'))?.pattern).toBe(`${RLO}(ab${ALM}c`);
+  });
 });

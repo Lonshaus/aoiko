@@ -1,11 +1,20 @@
 import { liveQuery, type Subscription } from 'dexie';
 import { db } from '../db/db';
 import { BUILTIN_DEFINITIONS } from '../parsers';
-import { resolveFormats, type ResolvedFormat } from '../parsers/_declarative/resolve';
+import {
+  resolveFormats,
+  unusableRows,
+  type ResolvedFormat,
+  type UnusableRow,
+} from '../parsers/_declarative/resolve';
 // 取込に使える CSV 形式の一覧。csvFormats 表と設定を liveQuery で購読し、組み込みと合わせて並べる。
+// stored は設定に関わらず、保存された形式を使える状態で解決したもの（名前の重なりの確認用）。
+// unusable は読めない・定義に問題がある行で、取込には使われないが件数の上限には数えられる。
 // 取込の下書きは onChange で変化を受け取る（$effect の中で $state を書かないため）。
 class CsvFormatsStore {
   available = $state.raw<ResolvedFormat[]>(resolveFormats(BUILTIN_DEFINITIONS, [], false));
+  stored = $state.raw<ResolvedFormat[]>(resolveFormats(BUILTIN_DEFINITIONS, [], true));
+  unusable = $state.raw<UnusableRow[]>([]);
   enabled = $state(false);
   error = $state<string | null>(null);
 
@@ -25,6 +34,8 @@ class CsvFormatsStore {
     }).subscribe({
       next: ({ rows, enabled }) => {
         this.available = resolveFormats(BUILTIN_DEFINITIONS, rows, enabled);
+        this.stored = resolveFormats(BUILTIN_DEFINITIONS, rows, true);
+        this.unusable = unusableRows(rows);
         this.enabled = enabled;
         this.error = null;
         this.markReady();

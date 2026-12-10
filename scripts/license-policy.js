@@ -6,6 +6,7 @@ export const ALLOWED_LICENSES = [
   'BSD-2-Clause（Leptonica 独自の文面）',
   'MIT License（本文から判定）',
   'OFL-1.1',
+  'Unicode-3.0',
 ];
 // ネイティブ版のクレートが宣言するライセンスの表記。cargo metadata の license 欄を一覧に出す文字列のまま照合する。
 export const ALLOWED_NATIVE_LICENSES = [

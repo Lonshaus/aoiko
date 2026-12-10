@@ -292,6 +292,30 @@ function convertRefs(model: FormModel, from: RefKind, convert: (text: string) =>
     }
   }
 }
+// 摘要の行を消したら、その行の覚えを捨て、後ろの行の覚えを 1 つ前へ詰める。消す前の並びの控えからも同じ行を除く
+export function dropDescriptionRef(model: FormModel, index: number): void {
+  const refs = new Map<number, ClearedRef>();
+  for (const key of Object.keys(model.clearedRefs)) {
+    if (key.startsWith('description:')) {
+      refs.set(Number(key.slice('description:'.length)), model.clearedRefs[key]!);
+      delete model.clearedRefs[key];
+    }
+  }
+  for (const [at, ref] of refs) {
+    ref.list?.splice(index, 1);
+    if (at !== index) {
+      model.clearedRefs[`description:${at > index ? at - 1 : at}`] = ref;
+    }
+  }
+}
+// 摘要の行は末尾に足される。新しい行に覚えは無く、並びの控えには空の行が 1 つ増える
+export function appendDescriptionRef(model: FormModel): void {
+  for (const key of Object.keys(model.clearedRefs)) {
+    if (key.startsWith('description:')) {
+      model.clearedRefs[key]!.list?.push('');
+    }
+  }
+}
 // ヘッダーの有無を切り替えたら、列名と列番号を列の名前の並びで読み替える。
 export function switchHeaderMode(model: FormModel, next: HeaderMode): void {
   const wasNone = model.headerMode === 'none';

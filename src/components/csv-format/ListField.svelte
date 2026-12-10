@@ -14,6 +14,8 @@
     numeric?: boolean;
     list?: string | undefined;
     onedit?: () => void;
+    onadd?: () => void;
+    onremove?: (index: number) => void;
   }
 
   let {
@@ -29,11 +31,13 @@
     numeric = false,
     list,
     onedit,
+    onadd,
+    onremove,
   }: Props = $props();
 </script>
 
 <div role="group" aria-label={label} aria-describedby={describedBy(path)} class="space-y-1">
-  <span class="text-xs text-muted-foreground">{label}</span>
+  <span class="block text-xs text-muted-foreground">{label}</span>
   {#each values as _, i (i)}
     {@const itemPath = `${path}[${i}]`}
     {@const itemDescribedBy = describedBy(itemPath)}
@@ -57,6 +61,7 @@
         disabled={values.length <= min}
         onclick={() => {
           values.splice(i, 1);
+          onremove?.(i);
           onedit?.();
         }}
         aria-label={m.csv_format_remove_aria({ label, n: i + 1 })}
@@ -75,6 +80,7 @@
     disabled={values.length >= max}
     onclick={() => {
       values.push('');
+      onadd?.();
       onedit?.();
     }}
     aria-label={m.csv_format_add_aria({ label })}

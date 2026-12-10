@@ -89,7 +89,7 @@ If something is wrong:
 | A carryover entry already exists. Reverse it first with "Reverse existing carryover entry". | Already exists at `{year}-01-01`. See 3-4 |
 | No journal entries in the previous year — nothing to carry over | No prior-year journal entries at all (e.g. first year of use) |
 | Carryover for account {account}: {message} | The carryover for that account cannot be written into the entry. When the cause is the size of the amount, it reads "Carryover for account {account}: The amount is too large. Enter an amount under ¥100 trillion" |
-| {count} items have an amount of ¥100 trillion or more or an unreadable amount. Reverse them with correcting entries: … | The prior year has a line with an amount of ¥100 trillion or more or an unreadable amount. Both the preview and the creation stop and nothing is written. If a single line is ¥100 trillion or more, it stops even when the lines net out to less than ¥100 trillion |
+| Items with an amount of ¥100 trillion or more, or an unreadable amount: {count}. Reverse with correcting entries: … | The prior year has a line with an amount of ¥100 trillion or more or an unreadable amount. Both the preview and the creation stop and nothing is written. If a single line is ¥100 trillion or more, it stops even when the lines net out to less than ¥100 trillion |
 
 ## 4. First year (no prior data)
 

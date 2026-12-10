@@ -83,7 +83,7 @@ vi.mock('../lib/csv', async (importOriginal) => {
   return { ...actual, parseCsv: vi.fn(actual.parseCsv) };
 });
 
-const { importDraft } = await import('./import-draft.svelte');
+const { importDraft, ImportDraft } = await import('./import-draft.svelte');
 const { analysis } = await import('./analysis.svelte');
 const { ledger } = await import('./ledger.svelte');
 const { formatEntry, builtinEntries } = await import('./csv-formats.test-helper');
@@ -191,6 +191,50 @@ describe('選択の追従', () => {
     importDraft.selectedParserName = 'parser-b';
     csvFormats.emit({ available: builtinEntries([parserA]) });
     expect(importDraft.selectedParserName).toBe('parser-a');
+  });
+
+  test('選んでいた自作の形式が消えたら、先頭に残った自作ではなく組み込みの形式を選ぶ', () => {
+    const custom = (name: string, displayName: string) =>
+      formatEntry({ ...parserA, name, displayName }, 'custom', name, 4);
+    csvFormats.emit({
+      available: [
+        custom('custom-a', 'A自作'),
+        custom('custom-b', 'B自作'),
+        ...builtinEntries([parserA, parserB]),
+      ],
+      enabled: true,
+    });
+    importDraft.selectedParserName = 'custom-b';
+
+    csvFormats.emit({
+      available: [custom('custom-a', 'A自作'), ...builtinEntries([parserA, parserB])],
+    });
+
+    expect(importDraft.selectedParserName).toBe('parser-a');
+  });
+
+  test('初期値は、先頭に自作の形式があっても組み込みの形式を選ぶ', () => {
+    const custom = formatEntry(
+      { ...parserA, name: 'custom-a', displayName: 'A自作' },
+      'custom',
+      'custom-a',
+      4,
+    );
+    csvFormats.emit({ available: [custom, ...builtinEntries([parserA, parserB])], enabled: true });
+
+    expect(new ImportDraft().selectedParserName).toBe('parser-a');
+  });
+
+  test('初期値は、組み込みの形式が無ければ先頭の形式を選ぶ', () => {
+    const custom = formatEntry(
+      { ...parserA, name: 'custom-a', displayName: 'A自作' },
+      'custom',
+      'custom-a',
+      4,
+    );
+    csvFormats.emit({ available: [custom], enabled: true });
+
+    expect(new ImportDraft().selectedParserName).toBe('custom-a');
   });
 
   test('選んでいた形式が残っていれば変えない', () => {
@@ -363,7 +407,7 @@ describe('読み込みに失敗したときの input', () => {
     expect(importDraft.rows.map((r) => r.description)).toEqual(['b']);
   });
 
-  test('取込済みのファイルは keep-input', async () => {
+  test('取込済みのファイルは clear-input（選び直すと読み直せる）', async () => {
     const text = '2026:a';
     await db.importBatches.add({
       id: 'b1',
@@ -374,7 +418,7 @@ describe('読み込みに失敗したときの input', () => {
       rowCount: 1,
     });
 
-    expect(await importDraft.loadFile(csv([text]))).toBe('keep-input');
+    expect(await importDraft.loadFile(csv([text]))).toBe('clear-input');
     expect(importDraft.error).toContain('old.csv');
   });
 

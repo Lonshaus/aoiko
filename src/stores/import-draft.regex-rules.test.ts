@@ -67,7 +67,7 @@ vi.mock('../lib/llm-adapter', () => {
     }),
   };
 });
-// 既定の runner が読み込む worker のモジュール。読み込まれた回数を数え、時間のかからない照合を返す偽の worker を作る。
+// 既定の runner が読み込む worker のモジュールの代わり。読み込まれた回数を数え、起動を知らせてから時間のかからない照合を返す偽の worker を作る。
 vi.mock('../domain/rule-regex-worker-factory', () => {
   workerModule.loaded += 1;
   return {
@@ -96,6 +96,9 @@ vi.mock('../domain/rule-regex-worker-factory', () => {
           });
         },
       };
+      void Promise.resolve().then(() =>
+        worker.onmessage?.({ data: { type: 'ready' } } as MessageEvent<RegexWorkerMessage>),
+      );
       return worker;
     },
   };

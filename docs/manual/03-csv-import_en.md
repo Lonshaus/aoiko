@@ -63,14 +63,14 @@ Click the **"2. CSV file"** field to choose a file.
 
 aoiko reads it automatically and shows a preview.
 
-If a column that the CSV format names for the description or amount is not in the CSV, that column is read as empty and a notice listing the missing column names is shown.
+If a column that the CSV format names for the description or amount is not in the CSV, that column is read as empty and a notice listing the missing column names is shown. With **"The first row is the header"**, a CSV that contains only the header row and no transactions also shows this notice when all of the required column names are present but a description or amount column is missing (zero transactions are read).
 
 #### Duplicate detection
 
 aoiko records a **file hash** (fingerprint of file contents). If you try to import the same file again, a red banner appears:
 > This file was already imported on 2026/7/1 (rakuten-2026-06.csv)
 
-This prevents accidental duplicate imports.
+This prevents accidental duplicate imports. After this error, choosing the same file again reads it again.
 
 > A re-downloaded CSV for the same period has the same hash and is caught by this check. CSVs with partially overlapping date ranges (e.g. last month-end to this month-end vs. this month) have different hashes, so instead each row is matched against existing CSV-derived entries by (date, account, debit/credit side, amount), and likely duplicates are auto-marked as **"Skip"** (a notice at the top shows the count). A genuine separate transaction with the same date and amount can be flagged by mistake — review the skipped rows and untick **"Skip"** on any that are real.
 
@@ -89,7 +89,7 @@ For a row whose amount cannot be read, or is ¥100 trillion or more, a message p
 
 #### Auto-fill badges
 
-The header shows a count such as **"48 / 50 rows will be registered"** and each row may show one of these badges:
+The header shows a count such as **"Rows to be registered: 48 / 50"** and each row may show one of these badges:
 
 | Badge | Meaning |
 |---|---|
@@ -97,7 +97,7 @@ The header shows a count such as **"48 / 50 rows will be registered"** and each 
 | **Vendor** | The description contains a registered vendor's name; that vendor's default counterpart account was filled in |
 | **AI↑** | AI suggested a counterpart with high confidence |
 | **AI↓** | AI suggested with low confidence — please verify |
-| **Rule undecided** | A regex rule could not decide this row. The counterpart stays empty (see [§ 6-4](#6-4-regex-rules-that-take-too-long)) |
+| **Rule undecided** | A regex rule could not decide this row. The counterpart stays empty. Picking a counterpart account hides the badge, but the row is still not sent to the AI (see [§ 6-4](#6-4-regex-rules-that-take-too-long)) |
 | (no badge) | Not auto-filled; pick manually |
 
 Hover over a badge for details. AI badges appear only on rows filled by **"Fill missing accounts with AI"**.
@@ -115,7 +115,7 @@ Click the button with the row count (e.g. **"Register 48"**) to convert all unti
 
 > Double-check the count and badges before submitting. Corrections are possible afterward but tedious if many entries are wrong. For bulk mistakes, the import history's **"Reverse batch"** is far more efficient (see [§ 5](#5-import-history-and-batch-reverse)).
 
-A message such as **"Created 48 journal entries"** appears at the top. If there were rows with unreadable amounts or amounts of ¥100 trillion or more, the number of rows that were not imported, including the rows of ¥100 trillion or more, is appended to the message, as in "2 rows with unreadable amounts were not imported".
+A message such as **"Journal entries created: 48."** appears at the top. If there were rows with unreadable amounts or amounts of ¥100 trillion or more, the number of rows that were not imported, including the rows of ¥100 trillion or more, is appended to the message, as in "Rows not imported because the amount is unreadable: 2".
 
 ## 4. AI classification (optional)
 <!-- only:browser -->
@@ -186,7 +186,7 @@ The **"Auto-classification rules"** section of Settings lets you register rules 
 | Field | What |
 |---|---|
 | Match type | `Description contains` / `Vendor name equals` / `Regex` |
-| Pattern | String to match (e.g. `amazon`, `^Electricity`). With the `Regex` match type, a pattern that is not a valid regular expression shows "The pattern is not a valid regular expression, so the rule cannot be registered" and the rule cannot be registered |
+| Pattern | String to match (e.g. `amazon`, `^Electricity`). With the `Regex` match type, a pattern that is not a valid regular expression shows "The pattern is not a valid regular expression, so the rule cannot be registered" and the rule cannot be registered. For every match type, a pattern that contains control characters or text-direction marks shows "Control characters and text-direction marks are not allowed" and the rule cannot be registered |
 | Counterpart account | Account to fill (e.g. `5200 消耗品費` (Consumables)) |
 | Priority | Higher priorities are evaluated first; on multiple matches, highest priority wins. Only a whole number of 0 or more is accepted; otherwise "Enter the priority as a whole number of 0 or more" appears and the rule cannot be registered |
 
@@ -210,10 +210,11 @@ The **"Auto-classification rules"** section of Settings lets you register rules 
 
 ### 6-4. Regex rules that take too long
 
-Depending on the pattern and the description, matching a regex rule can take too long. While a CSV is being loaded, regex rules are matched separately from the screen, and "Classifying with regex rules…" is shown meanwhile. When matching one row does not finish within a set time, that row is treated as undecided and matching moves on to the next row. A rule with 2 such rows is stopped there, and the rows it has not matched yet are treated as undecided too.
+Depending on the pattern and the description, matching a regex rule can take too long. While a CSV is being loaded, regex rules are matched separately from the screen, and "Classifying with regex rules…" is shown meanwhile. When matching one row does not finish within a set time, that row is treated as undecided and matching moves on to the next row. A rule with 2 such rows is stopped there, and the rows it has not matched yet are treated as undecided too. Some browsers stop a long match partway and return "no match", so a row that took long to come back as no match is treated as undecided too. However, a browser with a coarse timer can make a fast row look slow, so such a row is matched once more and treated as undecided only if both matches take long.
 
 - The import screen shows the pattern of the rule that took too long (the first 40 characters if it is long) and the number of rows that could not be decided
 - Rows that could not be decided get the **"Rule undecided"** badge and their counterpart stays empty. They are not filled by lower-priority rules or by a registered vendor's default counterpart account, and they are not sent to the AI. Pick their counterpart account by hand
+- Picking a counterpart account hides the badge, but the row is still not sent to the AI. If the counterpart account is cleared again, the badge reappears
 - When regex rules cannot be run at all, rows that could not be decided are handled the same way
 - Review or delete a rule that took too long in Settings → **"Auto-classification rules"**
 
@@ -231,19 +232,19 @@ If the setting is turned off elsewhere (for example in another tab) while the fo
 
 ### 7-2. Create a format, or edit a built-in one
 
-On the editing screen, under **"New format"**, choose a format in **"Start from"** and press the **"Create"** button to open the form. **"Blank format"** starts from nothing; choosing a built-in format starts with that format's settings filled in. Press **"Save"** and the format is added to **"Custom formats"**; on the import screen it appears in the parser list with **"(custom)"** added. To go back without saving, press **"Discard and back to list"**.
+On the editing screen, under **"New format"**, choose a format in **"Start from"** and press the **"Create"** button to open the form. **"Blank format"** starts from nothing; choosing a built-in format starts with that format's settings filled in, and the **"Display name"** is that format's name followed by **"(copy)"**. Press **"Save"** and the format is added to **"Custom formats"**; on the import screen it appears in the parser list inside the **"Custom formats"** group at the end, with **"(custom)"** added. To go back without saving, press **"Discard and back to list"**. If there are unsaved changes, the confirmation dialog **"Discard your edits?"** appears: choose **"Discard"** to return to the list, or **"Cancel"** to keep editing. With no changes, you return to the list at once.
 
 If something in the form has a problem, the reason is shown near that field, and **"Save"** stays disabled until you fix it.
 
-A **"Display name"** cannot contain invisible characters, spaces at the start or end, or two or more spaces in a row. Invisible characters are not allowed in fields where you enter a column name, either. If the **"Display name"** of a custom format is the same as a built-in format's (ignoring differences such as full-width versus half-width characters, spaces and invisible characters, and upper- versus lower-case), a warning is shown. You can still save, but a different name avoids mix-ups.
+A **"Display name"** cannot contain invisible characters, spaces at the start or end, or two or more spaces in a row. Invisible characters are not allowed in fields where you enter a column name, either. If the **"Display name"** of a custom format is the same as a built-in format's (ignoring differences such as full-width versus half-width characters, spaces and invisible characters, and upper- versus lower-case), or looks the same because it uses a different but similar-looking character (such as the CJK ideograph 力 in place of the katakana カ, or the Cyrillic Р in place of the Latin P), a warning is shown. You can still save, but a different name avoids mix-ups. If the **"Display name"** is the same as or looks like that of another existing custom format, a separate warning is shown, using the same comparison. When you edit a custom format, its own name is not counted.
 
 To change a custom format, press **"Edit"** in the **"Custom formats"** list to open the form, make your changes, and press **"Save"**. Saving overwrites that format.
 
-To adjust a built-in format, press **"Edit"** in the **"Built-in formats"** list. When you save, your changes are stored as a copy, and the import screen uses that copy in place of the built-in format. The original built-in format is kept. The list shows an **"Edited"** badge, and the parser list on the import screen shows **"(edited)"**.
+To adjust a built-in format, press **"Edit"** in the **"Built-in formats"** list. When you save, your changes are stored as a copy, and the import screen uses that copy in place of the built-in format. The original built-in format is kept. The list shows an **"Edited"** badge, and the parser list on the import screen shows **"(edited)"**, keeping the format in its place among the built-in formats.
 
 Press **"Restore built-in"**, and choose **"Restore"** in the confirmation dialog, to discard your edits and go back to the built-in format. This cannot be undone.
 
-While the form is open, the format you are editing may be deleted or restored in another tab, so that it cannot be found when you save. If an edited built-in format was restored elsewhere, your changes are saved again and a notice says so. If a custom format was deleted, a notice says that it was deleted, together with **"Save as new format"**; pressing it adds your changes as a new custom format.
+While the form is open, the format you are editing may be deleted or restored in another tab, so that it cannot be found when you save. If an edited built-in format was restored elsewhere, your changes are saved again and a notice says so. If a custom format was deleted, a notice says that it was deleted, together with **"Save as new format"**; pressing it adds what you have entered at that moment as a new custom format. Like **"Save"**, it stays disabled while the form has a problem.
 
 In the import history, the parser of a batch is labelled in the same way as in the parser list on the import screen: **"(edited)"** for an edited built-in format and **"(custom)"** for a custom format. While **"Use custom and edited CSV formats"** is unticked, a batch imported with a custom format shows **"Deleted CSV format"** as its parser, and a batch imported with an edited built-in format shows the built-in format's name without **"(edited)"**.
 
@@ -275,7 +276,7 @@ Choose **"Amount columns"** under **"Amount"** according to how the CSV holds am
 
 `三井住友カード` (SMBC Card) is an example of this setting (you can check it by choosing it under **"Start from"**). Its CSV has a column for the amount used (`ご利用金額`) and a column for the confirmed payment (`今回お支払額`). Both columns are listed in this order, and both are set to credit when there is no sign. If `ご利用金額` has a value it is used; for a row such as a cashback, where `ご利用金額` is empty, `今回お支払額` is used. If `今回お支払額` is negative, such as `-732`, the side is reversed and the row becomes a debit.
 
-**"Separate withdrawal and deposit columns"** is for CSVs that keep withdrawals and deposits in different columns. Set **"Withdrawal column (credit)"** and **"Deposit column (debit)"**, and choose what happens under **"When both have a value"**. **"Read only rows where exactly one has a value"** reads rows where only one of the two has a value, and skips rows where both have a value or both are empty. **"Prefer the withdrawal"** reads the withdrawal if it has a value, and looks at the deposit only when the withdrawal is empty. If you turn on **"Read deposits only from rows containing these words"**, a deposit is read only when the value in **"Column to search"** contains one of the **"Words"**.
+**"Separate withdrawal and deposit columns"** is for CSVs that keep withdrawals and deposits in different columns. Set **"Withdrawal column (credit)"** and **"Deposit column (debit)"**, and choose what happens under **"When both have a value"**. **"Read only rows where exactly one has a value"** reads rows where only one of the two has a value, and skips rows where both have a value or both are empty. **"Prefer the withdrawal"** reads the withdrawal if it has a value, and looks at the deposit only when the withdrawal is empty. If you turn on **"Read deposits only from rows containing a word listed here"**, a deposit is read only when the value in **"Column to search"** contains one of the **"Words"**.
 
 `PayPay（クレジット決済）` (PayPay, credit-card payments) is an example of this setting. The withdrawal column is `出金金額（円）`, the deposit column is `入金金額（円）`, and **"Prefer the withdrawal"** is chosen. Deposits are read only from rows whose `取引内容` column contains `返金`, `返品` or `キャンセル` (refund, return, cancellation). So payment rows are read as credits, refund-type rows as debits, and deposit rows such as earned points are skipped. The `-` in the withdrawal and deposit columns is listed under **"Values treated as empty"**, so those cells count as empty.
 
@@ -299,7 +300,7 @@ When you choose a sample CSV, the parsed result appears as a table of date, desc
 - Are the dates and amounts correct?
 - Is the side correct as a debit or credit of the bank or card account?
 
-If a column name you entered for the description or amount is not in the sample CSV, that column is read as empty and a notice listing those column names appears with the parsed result.
+If a column name you entered for the description or amount is not in the sample CSV, that column is read as empty and a notice listing those column names appears with the parsed result. With **"The first row is the header"**, the same notice also appears when the sample contains only the header row (zero transactions), as long as all of the required column names are present but a description or amount column is missing.
 
 If the CSV cannot be read, the reason (a required column is not found, a date cannot be read, and so on) is shown as an error. While the form has problems, no parsed result is shown. You can save a format without a sample CSV, but it is a good idea to check it against a sample at least once before saving.
 
@@ -315,10 +316,11 @@ In the **"JSON file"** section you can turn formats into a JSON file to keep the
 
 - **"Export all as JSON"** writes all custom formats and edited built-in formats into one file. **"Export JSON"** on a row writes only that format. The file holds only the format settings, never a sample CSV or transaction data
 - Choose a file under **"Import JSON"**. The file can be up to 1 MB, and one file can hold 1 to 100 formats
-- Before anything is read in, the whole file is checked. If even one format has a problem, nothing is imported
-- If there is no problem, the dialog **"Import these CSV formats?"** lists, for each format, its display name, its account (code and account name; a code that is not in the chart of accounts shows **"Not in the chart of accounts"**), and its encoding. A format whose display name is the same as a built-in format's is marked **"Same name as a built-in format"**. Press **"Add"** to add them, or **"Cancel"** to add nothing
-- Every imported format is added as a new custom format, even if it came from an edited built-in format. Existing formats and built-in formats are not changed
+- Before anything is read in, the whole file is checked. If even one format has a problem, nothing is imported. The message names which format and which field has the problem (using the same field name as the editing screen) and the reason. When an entry is not shaped like a definition, or contains an unrecognized item name, no field name is shown and the message says that the entry is not a CSV format definition. If the file contains a format exported by a newer version of aoiko than this one, the message says that format cannot be read
+- If there is no problem, the dialog **"Import this CSV format file?"** lists, for each format, its display name, its account (code and account name; a code that is not in the chart of accounts shows **"Not in the chart of accounts"**), and its encoding. A format whose display name is the same as or looks like a built-in format's is marked **"Same as or looks like a built-in format's name"**, and a format whose display name is the same as or looks like that of an existing custom format, or of another format in the same file, is marked **"Same as or looks like another custom format's name"**. Names are compared in the same way as for the warnings in the form. Neither mark stops you from adding the formats. Press **"Add"** to add them, or **"Cancel"** to add nothing
+- Every imported format is added as a new custom format, even if it came from an edited built-in format, and appears in the **"Custom formats"** group of the parser list on the import screen. Existing formats and built-in formats are not changed
 - You can keep up to 200 formats in total, counting custom formats and edited built-in formats together. If importing would take you over 200, nothing is added and an error is shown. The same limit applies to creating, duplicating, and saving a built-in format for the first time
+- Saved formats that cannot be read, or whose definition has a problem, are not shown in the list but still count toward the limit of 200. When there are any, an **"Unused CSV formats"** section appears on the editing screen with the number of such formats and their names (**"(name unreadable)"** when the name cannot be read). Press **"Delete"** on a row and choose **"Delete"** in the confirmation dialog to remove it and free up a slot
 
 ### 7-9. The account check on import
 

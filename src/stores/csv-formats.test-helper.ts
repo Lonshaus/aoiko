@@ -1,11 +1,13 @@
 // テスト専用：csv-formats.svelte の代わりに vi.mock で差し込む、外から状態を変えられる一覧。
 // アプリのコードからは import しない。
 import { createSubscriber } from 'svelte/reactivity';
-import type { FormatOrigin, ResolvedFormat } from '../parsers/_declarative/resolve';
+import type { FormatOrigin, ResolvedFormat, UnusableRow } from '../parsers/_declarative/resolve';
 import type { CsvParser } from '../parsers/types';
 
 export interface FakeCsvFormatsState {
   available: ResolvedFormat[];
+  stored: ResolvedFormat[];
+  unusable: UnusableRow[];
   enabled: boolean;
   error: string | null;
 }
@@ -36,13 +38,24 @@ export class FakeCsvFormatsStore {
   });
 
   constructor(parsers: readonly CsvParser[]) {
-    this.initial = { available: builtinEntries(parsers), enabled: false, error: null };
+    const available = builtinEntries(parsers);
+    this.initial = { available, stored: available, unusable: [], enabled: false, error: null };
     this.state = { ...this.initial };
   }
 
   get available(): ResolvedFormat[] {
     this.subscribe();
     return this.state.available;
+  }
+
+  get stored(): ResolvedFormat[] {
+    this.subscribe();
+    return this.state.stored;
+  }
+
+  get unusable(): UnusableRow[] {
+    this.subscribe();
+    return this.state.unusable;
   }
 
   get enabled(): boolean {

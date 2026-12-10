@@ -6,6 +6,7 @@ import {
   isFingerprintCurrent,
   resolveFormats,
   sameFingerprint,
+  unusableRows,
   type FormatFingerprint,
   type ResolvedFormat,
 } from './resolve';
@@ -331,5 +332,132 @@ describe('isFingerprintCurrent', () => {
     expect(isFingerprintCurrent({ ...custom, recordId: null }, true, [customRow(1, {}, 10)])).toBe(
       false,
     );
+  });
+});
+
+describe('unusableRows', () => {
+  test('使える行は含めず、形が正しくない行と定義が通らない行を id の昇順で返す', () => {
+    const rows = [
+      customRow(3),
+      customRow(2, { displayName: ' 先頭に空白' }),
+      { ...customRow(1), createdAt: 'x' },
+      editedRow('paypay', { schemaVersion: 2 } as unknown as Partial<ParserDefinition>),
+    ];
+    expect(unusableRows(rows)).toEqual([
+      { id: 'builtin:paypay', name: 'PayPay（クレジット決済）' },
+      { id: customId(1), name: '自作1' },
+      { id: customId(2), name: ' 先頭に空白' },
+    ]);
+  });
+
+  test('名前を読めない行は name が null になる', () => {
+    const rows = [
+      { id: customId(1), definition: null, createdAt: 1, updatedAt: 1 },
+      { id: customId(2), definition: { displayName: 5 }, createdAt: 1, updatedAt: 1 },
+    ];
+    expect(unusableRows(rows)).toEqual([
+      { id: customId(1), name: null },
+      { id: customId(2), name: null },
+    ]);
+  });
+
+  test('id が文字列でなくても主キーとして有効なら含め、IndexedDB の並び（数値、日付、文字列、配列）で返す', () => {
+    const date = new Date(0);
+    const rows = [
+      { id: customId(1), definition: { displayName: '文字列' }, createdAt: 1, updatedAt: 1 },
+      { id: ['a', 1], definition: { displayName: '配列' }, createdAt: 1, updatedAt: 1 },
+      { id: 7, definition: { displayName: '数値' }, createdAt: 1, updatedAt: 1 },
+      { id: -1, definition: {}, createdAt: 1, updatedAt: 1 },
+      { id: date, definition: { displayName: '日付' }, createdAt: 1, updatedAt: 1 },
+    ];
+    expect(unusableRows(rows)).toEqual([
+      { id: -1, name: null },
+      { id: 7, name: '数値' },
+      { id: date, name: '日付' },
+      { id: customId(1), name: '文字列' },
+      { id: ['a', 1], name: '配列' },
+    ]);
+  });
+
+  test('主キーにできない id の行と、行ですらないものは含めない', () => {
+    const rows = [
+      { id: undefined, definition: {}, createdAt: 1, updatedAt: 1 },
+      { id: true, definition: {}, createdAt: 1, updatedAt: 1 },
+      { id: {}, definition: {}, createdAt: 1, updatedAt: 1 },
+      { id: [undefined], definition: {}, createdAt: 1, updatedAt: 1 },
+      { definition: {}, createdAt: 1, updatedAt: 1 },
+      'custom',
+      null,
+    ];
+    expect(unusableRows(rows)).toEqual([]);
+  });
+
+  test('NaN・無効な日付と、それを含む配列、同じ配列を 2 回含む配列、深すぎる配列は主キーにできない', () => {
+    const cyclic: unknown[] = [];
+    cyclic.push(cyclic);
+    const sparse = [1, , 2];
+    const shared = ['s'];
+    let deep: unknown = 'leaf';
+    for (let i = 0; i < 20000; i++) {
+      deep = [deep];
+    }
+    const rows = [
+      NaN,
+      new Date(NaN),
+      [NaN],
+      [[new Date(NaN)]],
+      ['a', [1, [NaN]]],
+      cyclic,
+      sparse,
+      [shared, shared],
+      deep,
+    ].map((id) => ({ id, definition: { displayName: 'x' }, createdAt: 1, updatedAt: 1 }));
+    expect(unusableRows(rows)).toEqual([]);
+  });
+
+  test('有効な数値・文字列・日付・配列は主キーとして残る（無限大と入れ子の配列を含む）', () => {
+    const date = new Date(5);
+    const ids = [Infinity, 0, 'a', date, [1, ['b', date]], []];
+    const rows = ids.map((id) => ({
+      id,
+      definition: { displayName: 'x' },
+      createdAt: 1,
+      updatedAt: 1,
+    }));
+    expect(unusableRows(rows).map((r) => r.id)).toEqual([
+      0,
+      Infinity,
+      date,
+      'a',
+      [],
+      [1, ['b', date]],
+    ]);
+  });
+
+  test('行そのものに __proto__ の自前の項目がある行は、使えない行として出し、使う形式には入れない', () => {
+    // JSON.parse は __proto__ を prototype の設定ではなく自前の項目として作る（IndexedDB から読んだ行と同じ）
+    const withProto = JSON.parse(
+      JSON.stringify(customRow(1)).replace('{', '{"__proto__":{"extra":1},'),
+    ) as unknown;
+    expect(Object.getOwnPropertyDescriptor(withProto, '__proto__')).toBeDefined();
+    expect(resolveFormats(new Map(), [customRow(1)], true)).toHaveLength(1);
+    expect(unusableRows([customRow(1)])).toEqual([]);
+
+    expect(unusableRows([withProto])).toEqual([{ id: customId(1), name: '自作1' }]);
+    expect(resolveFormats(new Map(), [withProto], true)).toEqual([]);
+  });
+
+  test('画面に出す名前は、制御文字と見えない文字を置き換え、40 文字までにする', () => {
+    const rlo = String.fromCharCode(0x202e);
+    const rows = [
+      customRow(1, { displayName: `a${rlo}b\u0000c\u2028d` }),
+      customRow(2, { displayName: 'あ'.repeat(41) }),
+      customRow(3, { displayName: 'あ'.repeat(40) }),
+    ].map((r) => ({ ...r, createdAt: 'x' }));
+    expect(unusableRows(rows).map((r) => r.name)).toEqual([
+      'a\ufffdb\ufffdc\ufffdd',
+      `${'あ'.repeat(40)}…`,
+      'あ'.repeat(40),
+    ]);
   });
 });

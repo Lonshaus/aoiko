@@ -2,7 +2,7 @@ import type { JournalLine } from '../db/types';
 import { D, toIndexable } from '../lib/decimal';
 import { newId } from '../lib/id';
 import type { AmountByRate, ReceiptExtracted } from './ocr';
-import { normalizeOcrAmountText } from './receipt-total-check';
+import { isOverlongOcrLine, normalizeOcrAmountText } from './receipt-total-check';
 // 領収書の税込金額を税率ごとの行に分ける純関数。画面の行編集・仕訳行の組み立て・
 // 文字認識の行から税率別の金額を読む処理が使う。
 
@@ -58,6 +58,10 @@ export function extractAmountsByRate(
   }
   const candidates = new Map<number, Set<string>>();
   for (const raw of lines) {
+    // 読めない行があれば、税率ごとの金額は確かめられない。
+    if (isOverlongOcrLine(raw)) {
+      return undefined;
+    }
     const line = normalizeOcrAmountText(raw).replace(/\s+/g, '');
     const at = line.indexOf('対象');
     if (at < 0) {

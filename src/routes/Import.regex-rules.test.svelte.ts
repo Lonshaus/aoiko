@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
+import { DISPLAY_UNSAFE_CHARS } from '../lib/unsafe-chars';
 import type { CsvParser } from '../parsers/types';
 import { m } from '../paraglide/messages';
 import type { RowState } from '../stores/import-draft.svelte';
@@ -204,5 +205,112 @@ describe('パターンを縮めるときの境界', () => {
     expect(text().length).toBeLessThan(100_000);
     expect(split.length).toBeGreaterThan(0);
     expect(split.filter((length) => length > 81)).toEqual([]);
+  });
+});
+
+describe('表示を崩す文字と件数の上限', () => {
+  // 向きの記号を文字列リテラルに書くと Svelte のコンパイラが警告するため、符号位置から作る。
+  const ch = (cp: number) => String.fromCharCode(cp);
+  const RAW = [
+    `${ch(0x202e)}(abc`,
+    `${ch(0x2066)}[x`,
+    `a${ch(0)}(`,
+    `${ch(0x200f)}(`,
+    `${ch(0x061c)}(`,
+  ];
+  const SHOWN = ['\ufffd(abc', '\ufffd[x', 'a\ufffd(', '\ufffd(', '\ufffd('];
+  const hasUnsafe = (s: string) => new RegExp(DISPLAY_UNSAFE_CHARS.source, 'u').test(s);
+
+  test('使っていないルールの知らせでは、向きの記号や制御文字を U+FFFD にして出す', () => {
+    importDraft.invalidRegexPatterns = RAW;
+    flushSync();
+    // 置き換えると同じになる 2 件は 1 件にまとめて出す。
+    expect(text()).toContain(
+      m.import_regex_invalid_note({ patterns: [...new Set(SHOWN)].join(' / ') }),
+    );
+    expect(text()).not.toContain(m.import_regex_invalid_note({ patterns: SHOWN.join(' / ') }));
+    expect(hasUnsafe(text())).toBe(false);
+  });
+
+  test('時間がかかりすぎたルールの警告でも同じく置き換える', () => {
+    importDraft.ruleTimeouts = RAW.map((pattern, i) => ({ pattern, count: i + 1 }));
+    flushSync();
+    SHOWN.forEach((pattern, i) => {
+      expect(text()).toContain(m.import_regex_timeout_warning({ pattern, count: i + 1 }));
+    });
+    expect(hasUnsafe(text())).toBe(false);
+  });
+
+  test('先頭 40 文字の中の向きの記号は置き換え、40 文字より後ろのものは切り捨てる', () => {
+    const inside = `${'b'.repeat(10)}${ch(0x202e)}${'c'.repeat(35)}`;
+    const beyond = `${'d'.repeat(40)}${ch(0x202e)}`;
+    importDraft.invalidRegexPatterns = [inside, beyond];
+    importDraft.ruleTimeouts = [{ pattern: beyond, count: 1 }];
+    flushSync();
+    const insideShown = `${'b'.repeat(10)}\ufffd${'c'.repeat(29)}…`;
+    const beyondShown = `${'d'.repeat(40)}…`;
+    expect(text()).toContain(
+      m.import_regex_invalid_note({ patterns: `${insideShown} / ${beyondShown}` }),
+    );
+    expect(text()).toContain(m.import_regex_timeout_warning({ pattern: beyondShown, count: 1 }));
+    expect(hasUnsafe(text())).toBe(false);
+  });
+
+  test('5 件までなら「ほか」を付けない', () => {
+    importDraft.invalidRegexPatterns = ['(1', '(2', '(3', '(4', '(5'];
+    flushSync();
+    expect(text()).toContain(m.import_regex_invalid_note({ patterns: '(1 / (2 / (3 / (4 / (5' }));
+    expect(text()).not.toContain('ほか');
+  });
+
+  test('6 件なら先頭 5 件と「ほか 1 件」', () => {
+    importDraft.invalidRegexPatterns = ['(1', '(2', '(3', '(4', '(5', '(6'];
+    flushSync();
+    expect(m.import_regex_invalid_more({ count: 1 })).toBe('ほか 1 件');
+    expect(text()).toContain(
+      m.import_regex_invalid_note({ patterns: '(1 / (2 / (3 / (4 / (5 / ほか 1 件' }),
+    );
+    expect(text()).not.toContain('(6');
+  });
+
+  test('10,000 件でも残りの件数を正確に出し、表示は短いまま', () => {
+    importDraft.invalidRegexPatterns = Array.from({ length: 10_000 }, (_, i) => `(${i}`);
+    flushSync();
+    expect(text()).toContain(
+      m.import_regex_invalid_note({ patterns: '(0 / (1 / (2 / (3 / (4 / ほか 9995 件' }),
+    );
+    const note = Array.from(container.querySelectorAll('div')).find((d) =>
+      d.textContent?.includes('ほか 9995 件'),
+    );
+    expect(note?.textContent?.length ?? Infinity).toBeLessThan(400);
+    expect(text().length).toBeLessThan(5000);
+  });
+
+  test('同じパターンのルールが 3 件あっても 1 回だけ出す', () => {
+    importDraft.invalidRegexPatterns = ['[a-', '[a-', '[a-'];
+    flushSync();
+    expect(text()).toContain(m.import_regex_invalid_note({ patterns: '[a-' }));
+    expect(text().split('[a-')).toHaveLength(2);
+  });
+});
+
+describe('判定できなかった行の印と相手科目', () => {
+  function badgeIn(i: number): boolean {
+    const tr = container.querySelectorAll('tbody tr')[i];
+    return (tr?.textContent ?? '').includes(m.import_badge_rule_undetermined());
+  }
+
+  test('相手科目を選んだら印を消し、空に戻したらまた出す。フラグは残す', () => {
+    importDraft.rows = [row('slow', { ruleUndetermined: true }), row('plain')];
+    flushSync();
+    expect(badgeIn(0)).toBe(true);
+    importDraft.rows[0]!.counterpartAccountCode = '5200';
+    flushSync();
+    expect(badgeIn(0)).toBe(false);
+    expect(importDraft.rows[0]!.ruleUndetermined).toBe(true);
+    importDraft.rows[0]!.counterpartAccountCode = '';
+    flushSync();
+    expect(badgeIn(0)).toBe(true);
+    expect(badgeIn(1)).toBe(false);
   });
 });

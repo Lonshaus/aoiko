@@ -99,8 +99,43 @@ describe('取込元の表示名', () => {
       '自作の形式（自作）',
       m.import_history_deleted_format(),
       '旧銀行（編集）（自作）',
-      'sbi-hybrid',
+      m.import_history_deleted_format(),
     ]);
     expect(m.import_history_deleted_format()).toBe('削除された CSV 形式');
   });
+});
+
+describe('一覧に無い組み込みの名前', () => {
+  test.each([true, false])(
+    '設定が %s のとき、組み込みから無くなった名前の取込は「削除された CSV 形式」と出す',
+    async (enabled) => {
+      csvFormats.emit({
+        enabled,
+        available: [formatEntry(parserOf('smbc', '三井住友銀行'))],
+      });
+      await db.importBatches.bulkAdd([
+        {
+          id: 'b0',
+          parserName: 'smbc',
+          fileName: '0.csv',
+          fileHash: 'h0',
+          importedAt: 1000,
+          rowCount: 1,
+        },
+        {
+          id: 'b1',
+          parserName: 'old-bank',
+          fileName: '1.csv',
+          fileHash: 'h1',
+          importedAt: 999,
+          rowCount: 1,
+        },
+      ]);
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      instance = mount(ImportHistory, { target: container, props: {} });
+      await waitFor(() => parserCells(container!).length === 2);
+      expect(parserCells(container)).toEqual(['三井住友銀行', m.import_history_deleted_format()]);
+    },
+  );
 });

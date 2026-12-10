@@ -7,6 +7,7 @@
     type ImportRow,
   } from '../domain/import';
   import { recordRuleHit } from '../domain/rules';
+  import { displayPattern, invalidPatternList, shortPattern } from '../domain/rule-regex-display';
   import { shouldConfirmExternalSend } from '../domain/send-confirm';
   import { getSetting, setSetting } from '../lib/settings';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
@@ -56,6 +57,9 @@
   });
 
   const currentParser = $derived(csvFormats.find(draft.selectedParserName)?.parser);
+  // 自作の形式は組み込みと似た名前を付けられるので、別のまとまりに分けて並べる。
+  const builtinFormats = $derived(csvFormats.available.filter((f) => f.origin !== 'custom'));
+  const customFormats = $derived(csvFormats.available.filter((f) => f.origin === 'custom'));
   const knownAccount = $derived(
     currentParser ? ledger.accounts.find((a) => a.code === currentParser.accountCode) : null,
   );
@@ -81,12 +85,12 @@
     }
     return format.parser.displayName;
   }
-  // 長いパターンで警告が読みにくくならないよう、先頭 40 文字だけ見せる。
-  function shortPattern(pattern: string): string {
-    // 41 文字目があるかだけ分かればよいので、長いパターン全体は分けない（40 文字は UTF-16 で最大 80）。
-    const head = Array.from(pattern.slice(0, 81));
-    return head.length > 40 ? `${head.slice(0, 40).join('')}…` : pattern;
-  }
+  const invalidPatternsText = $derived.by(() => {
+    const { shown, more } = invalidPatternList(draft.invalidRegexPatterns);
+    return (more > 0 ? [...shown, m.import_regex_invalid_more({ count: more })] : shown).join(
+      ' / ',
+    );
+  });
   const pageRows = $derived(
     draft.rows
       .slice(pageRange.start, pageRange.end)
@@ -331,9 +335,16 @@
           onchange={(e) => handleParserChange((e.target as HTMLSelectElement).value)}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         >
-          {#each csvFormats.available as format (format.parser.name)}
+          {#each builtinFormats as format (format.parser.name)}
             <option value={format.parser.name}>{formatLabel(format)}</option>
           {/each}
+          {#if customFormats.length > 0}
+            <optgroup label={m.csv_formats_custom_heading()}>
+              {#each customFormats as format (format.parser.name)}
+                <option value={format.parser.name}>{formatLabel(format)}</option>
+              {/each}
+            </optgroup>
+          {/if}
         </select>
       </label>
       {#if knownAccount}
@@ -430,7 +441,7 @@
         {#each draft.ruleTimeouts as timeout, i (i)}
           <p>
             ⚠ {m.import_regex_timeout_warning({
-              pattern: shortPattern(timeout.pattern),
+              pattern: displayPattern(timeout.pattern),
               count: timeout.count,
             })}
           </p>
@@ -447,9 +458,7 @@
     {/if}
     {#if draft.invalidRegexPatterns.length > 0}
       <div class="border rounded-lg px-4 py-2 text-sm text-muted-foreground">
-        {m.import_regex_invalid_note({
-          patterns: draft.invalidRegexPatterns.map((p) => shortPattern(p)).join(' / '),
-        })}
+        {m.import_regex_invalid_note({ patterns: invalidPatternsText })}
       </div>
     {/if}
     {#if draft.missingColumns.length > 0}
@@ -597,7 +606,8 @@
                       </span>
                     {/if}
                   </div>
-                  {#if row.ruleUndetermined}
+                  <!-- 相手科目を選んだら印は消すが、AI の分類対象に戻さないためフラグは残す -->
+                  {#if row.ruleUndetermined && !row.counterpartAccountCode}
                     <span
                       class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400"
                       title={m.import_badge_rule_undetermined_title()}

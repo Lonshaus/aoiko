@@ -11,6 +11,7 @@ import { setLocale } from '../paraglide/runtime';
 import { BUILTIN_DEFINITIONS, PARSERS } from '../parsers';
 import { MAX_CSV_FORMATS } from '../parsers/_declarative/record';
 import type { ParserDefinition } from '../parsers/_declarative/types';
+import { withCopySuffix } from '../domain/csv-formats';
 import { CSV_FORMATS_FILE_MAX_BYTES } from '../domain/csv-formats-file';
 import { ACCOUNTS_2026 } from '../tax-schema/2026';
 import type { CsvFormatsStore } from '../stores/csv-formats.svelte';
@@ -300,7 +301,9 @@ describe('作成・編集・戻す・複製・削除', () => {
     setValue('csvFormatNewBase', 'paypay');
     btn('csvFormatNew').click();
     await waitFor(() => q('[name="csvFormatSave"]') !== null);
-    expect(q<HTMLInputElement>('[name="csvFormatDisplayName"]')!.value).toBe(paypay().displayName);
+    expect(q<HTMLInputElement>('[name="csvFormatDisplayName"]')!.value).toBe(
+      withCopySuffix(paypay().displayName, m.csv_formats_copy_suffix()),
+    );
     expect(q<HTMLInputElement>('[name="csvFormatRequiredColumn-1"]')!.value).toBe('出金金額（円）');
     expect(q<HTMLInputElement>('[name="csvFormatAmountMode"]:checked')!.value).toBe('split');
     setValue('csvFormatDisplayName', 'PayPay の写し');
@@ -438,16 +441,50 @@ describe('JSON の読み込み', () => {
     expect(await db.csvFormats.count()).toBe(0);
   });
 
-  test('欄の問題は従来どおりその場所を出す', async () => {
+  test('欄の問題は、フォームの見出しと理由で示し、内部のキーは出さない', async () => {
     await mountRoute();
     dispatchFile('#csvFormatImport', jsonFile([{ definition: { ...SIMPLE, displayName: '' } }]));
     await waitFor(() => q('[role="alert"]') !== null);
-    expect(q('[role="alert"]')!.textContent).toBe(
-      m.csv_formats_import_invalid_entry({ index: 1, path: 'displayName' }),
+    const message = q('[role="alert"]')!.textContent;
+    expect(message).toBe(
+      m.csv_formats_import_invalid_entry({
+        index: 1,
+        field: m.csv_format_field_display_name(),
+        reason: m.csv_format_problem_length({ min: 1, max: 40 }),
+      }),
     );
+    expect(message).toBe(
+      '1 件目の形式の「表示名」に問題があるため、何も読み込みませんでした（1〜40 文字で入力してください）。',
+    );
+    expect(message).not.toContain('displayName');
     expect(m.csv_formats_import_invalid_entry_shape({ index: 3 })).toBe(
       '3 件目は CSV 形式の定義ではないため、何も読み込みませんでした。',
     );
+  });
+
+  test('メモの書式の問題は、補足の無い短い名前で示す', async () => {
+    await mountRoute();
+    const memo = { parts: [{ column: '内容', exclude: [], template: 'なし' }], separator: ' / ' };
+    dispatchFile('#csvFormatImport', jsonFile([{ definition: { ...SIMPLE, memo } }]));
+    await waitFor(() => q('[role="alert"]') !== null);
+    expect(q('[role="alert"]')!.textContent).toBe(
+      '1 件目の形式の「メモ 1 / 書式」に問題があるため、何も読み込みませんでした（{value} をちょうど 1 回入れてください）。',
+    );
+  });
+
+  test.each([
+    ['新しい schemaVersion', { ...SIMPLE, schemaVersion: 2 }],
+    ['新しい schemaVersion と未知のキー', { ...SIMPLE, schemaVersion: 2, futureKey: 1 }],
+  ])('%s の項目は、新しいバージョンのものだと伝えて何も読み込まない', async (_, definition) => {
+    await mountRoute();
+    dispatchFile('#csvFormatImport', jsonFile([{ definition: SIMPLE }, { definition }]));
+    await waitFor(() => q('[role="alert"]') !== null);
+    expect(q('[role="alert"]')!.textContent).toBe(m.csv_formats_import_newer_entry({ index: 2 }));
+    expect(q('[role="alert"]')!.textContent).toBe(
+      '2 件目の形式はより新しいバージョンの aoiko で書き出されたものです。このバージョンでは読み込めないため、何も読み込みませんでした。',
+    );
+    expect(dialog()).toBeNull();
+    expect(await db.csvFormats.count()).toBe(0);
   });
 
   test('確認に表示名・勘定科目（無ければその旨）・文字コードを出し、取り消せば足さず、確定で足す', async () => {
@@ -555,6 +592,9 @@ describe('未保存の印', () => {
     setValue('csvFormatDisplayName', 'もう一度変更');
     expect(hasUnsavedChanges()).toBe(true);
     btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogConfirm').click();
     await waitFor(() => q('#csvFormatBuiltinList') !== null);
     expect(hasUnsavedChanges()).toBe(false);
     expect((await db.csvFormats.get(CUSTOM_ID))!.definition.displayName).toBe('変更');
@@ -671,6 +711,9 @@ describe('機能がオフになった・行が消えた場合の編集', () => {
     expect(hasUnsavedChanges()).toBe(true);
 
     btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogConfirm').click();
     await waitFor(() => q('#csvFormatsDisabled') !== null);
     expect(q('[name="csvFormatSave"]')).toBeNull();
     expect(q('#csvFormatsKeptWhileOff')).toBeNull();
@@ -755,4 +798,442 @@ describe('元にする形式の見出し', () => {
       }
     },
   );
+});
+
+function nameInput(): HTMLInputElement {
+  return q<HTMLInputElement>('[name="csvFormatDisplayName"]')!;
+}
+
+function customIdOf(n: number): string {
+  return `custom-00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+}
+
+async function discardAndConfirm(): Promise<void> {
+  btn('csvFormatDiscard').click();
+  flushSync();
+  await waitFor(() => dialog() !== null);
+  bodyBtn('csvFormatDialogConfirm').click();
+}
+
+describe('破棄の確認', () => {
+  test('未保存の変更があれば確認を出し、取り消せば編集を残し、確定で一覧に戻る', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '書きかけ');
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    expect(dialog()!.textContent).toContain(m.csv_format_discard_title());
+    expect(dialog()!.textContent).toContain(m.csv_format_discard_desc());
+    expect(bodyBtn('csvFormatDialogConfirm').textContent).toContain(m.csv_format_discard_confirm());
+    bodyBtn('csvFormatDialogCancel').click();
+    flushSync();
+    await waitFor(() => dialog() === null);
+    expect(nameInput().value).toBe('書きかけ');
+    expect(hasUnsavedChanges()).toBe(true);
+    await discardAndConfirm();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    expect(hasUnsavedChanges()).toBe(false);
+    expect((await db.csvFormats.get(CUSTOM_ID))!.definition.displayName).toBe(SIMPLE.displayName);
+  });
+
+  test('変更が無ければ確認を出さずにすぐ一覧に戻る', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    btn('csvFormatDiscard').click();
+    flushSync();
+    expect(dialog()).toBeNull();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+  });
+
+  test('設定がオフになって編集を残している間も、変更があれば確認を出す', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '編集中');
+    await setSetting('customCsvFormatsEnabled', false);
+    await waitFor(() => q('#csvFormatsKeptWhileOff') !== null);
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    expect(q('#csvFormatsKeptWhileOff')).not.toBeNull();
+    await discardAndConfirm();
+    await waitFor(() => q('#csvFormatsDisabled') !== null);
+  });
+
+  test('行が別の場所で消えた状態でも、変更があれば確認を出し、変更が無ければすぐ戻る', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '消えた形式の続き');
+    await db.csvFormats.delete(CUSTOM_ID);
+    btn('csvFormatSave').click();
+    await waitFor(() => q('[name="csvFormatSaveAsNew"]') !== null);
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogCancel').click();
+    flushSync();
+    await waitFor(() => dialog() === null);
+    setValue('csvFormatDisplayName', SIMPLE.displayName);
+    expect(hasUnsavedChanges()).toBe(false);
+    btn('csvFormatDiscard').click();
+    flushSync();
+    expect(dialog()).toBeNull();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+  });
+});
+
+describe('新しい形式として保存', () => {
+  test('行が消えたあとに名前を直して押すと、直した名前で保存する', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '保存に失敗した時の名前');
+    await db.csvFormats.delete(CUSTOM_ID);
+    btn('csvFormatSave').click();
+    await waitFor(() => q('[name="csvFormatSaveAsNew"]') !== null);
+    setValue('csvFormatDisplayName', '直したあとの名前');
+    btn('csvFormatSaveAsNew').click();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    const rows = await db.csvFormats.toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.definition.displayName).toBe('直したあとの名前');
+  });
+
+  test('入力に問題があるあいだは押せず、直すと押せる', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    await db.csvFormats.delete(CUSTOM_ID);
+    btn('csvFormatSave').click();
+    await waitFor(() => q('[name="csvFormatSaveAsNew"]') !== null);
+    setValue('csvFormatDate', '');
+    expect(btn('csvFormatSaveAsNew').disabled).toBe(true);
+    btn('csvFormatSaveAsNew').click();
+    flushSync();
+    expect(await db.csvFormats.count()).toBe(0);
+    setValue('csvFormatDate', '日付');
+    expect(btn('csvFormatSaveAsNew').disabled).toBe(false);
+  });
+
+  test('上限で保存できないときは、フォームの中に理由を出して編集を残す', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    await db.csvFormats.delete(CUSTOM_ID);
+    await db.csvFormats.bulkAdd(
+      Array.from({ length: MAX_CSV_FORMATS }, (_, i) =>
+        record(customIdOf(i + 10), { ...SIMPLE, displayName: `枠${i}` }),
+      ),
+    );
+    btn('csvFormatSave').click();
+    await waitFor(() => q('[name="csvFormatSaveAsNew"]') !== null);
+    btn('csvFormatSaveAsNew').click();
+    await waitFor(() =>
+      (c().textContent ?? '').includes(m.csv_formats_limit_error({ max: MAX_CSV_FORMATS })),
+    );
+    expect(q('[name="csvFormatSave"]')).not.toBeNull();
+    expect(await db.csvFormats.count()).toBe(MAX_CSV_FORMATS);
+  });
+});
+
+describe('名前の重なりの注意', () => {
+  test('ほかの自作と同じ名前を入れると、組み込みとは別の注意を出す。自分の名前では出さない', async () => {
+    await db.csvFormats.bulkAdd([
+      record(CUSTOM_ID, SIMPLE),
+      record(customIdOf(2), { ...SIMPLE, displayName: 'もう 1 つの銀行' }),
+    ]);
+    await waitFor(() => holder.store!.stored.filter((f) => f.origin === 'custom').length === 2);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    expect(c().textContent).not.toContain(m.csv_format_collision_custom_warning());
+    setValue('csvFormatDisplayName', 'もう１つの銀行');
+    expect(c().textContent).toContain(m.csv_format_collision_custom_warning());
+    expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+    setValue('csvFormatDisplayName', SIMPLE.displayName);
+    expect(c().textContent).not.toContain(m.csv_format_collision_custom_warning());
+  });
+
+  test('新規作成で既存の自作と同じ名前を入れると注意を出す', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    btn('csvFormatNew').click();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+    setValue('csvFormatDisplayName', SIMPLE.displayName);
+    expect(c().textContent).toContain(m.csv_format_collision_custom_warning());
+  });
+
+  test('同じ形式を 2 回複製すると、できた 2 件のどちらを開いても注意を出す', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    btn('csvFormatDuplicate', CUSTOM_ID).click();
+    await waitFor(() => holder.store!.stored.filter((f) => f.origin === 'custom').length === 2);
+    btn('csvFormatDuplicate', CUSTOM_ID).click();
+    await waitFor(() => holder.store!.stored.filter((f) => f.origin === 'custom').length === 3);
+    const copies = holder.store!.stored.filter(
+      (f) => f.origin === 'custom' && f.recordId !== CUSTOM_ID,
+    );
+    expect(copies).toHaveLength(2);
+    expect(copies[0]!.parser.displayName).toBe(copies[1]!.parser.displayName);
+    await openEditor(copies[0]!.parser.name);
+    expect(c().textContent).toContain(m.csv_format_collision_custom_warning());
+  });
+
+  test('読み込みの確認で、すでにある自作と同じ名前・ファイル内で同じ名前の項目に印を付ける', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    dispatchFile(
+      '#csvFormatImport',
+      jsonFile([
+        { definition: { ...SIMPLE, displayName: SIMPLE.displayName } },
+        { definition: { ...SIMPLE, displayName: '新しい名前' } },
+        { definition: { ...SIMPLE, displayName: '新しい　名前' } },
+        { definition: { ...SIMPLE, displayName: '別の名前' } },
+      ]),
+    );
+    await waitFor(() => dialog() !== null);
+    const items = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-testid="csv-format-import-entries"] li'),
+    );
+    expect(items.map((li) => li.dataset.duplicate)).toEqual(['true', 'true', 'true', 'false']);
+    expect(items[0]!.textContent).toContain(m.csv_formats_import_duplicate());
+    expect(items[3]!.textContent).not.toContain(m.csv_formats_import_duplicate());
+    expect(items.map((li) => li.dataset.collision)).toEqual(['false', 'false', 'false', 'false']);
+    bodyBtn('csvFormatImportCancel').click();
+    flushSync();
+    await waitFor(() => dialog() === null);
+  });
+
+  test('設定が別の場所でオフになって編集を残している間も、編集済みの組み込みの名前との重なりを出す', async () => {
+    await db.csvFormats.bulkAdd([
+      record('builtin:paypay', { ...paypay(), displayName: '編集後の名前' }),
+      record(CUSTOM_ID, SIMPLE),
+    ]);
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '編集後の名前');
+    expect(c().textContent).toContain(m.csv_format_collision_warning());
+    await setSetting('customCsvFormatsEnabled', false);
+    await waitFor(() => q('#csvFormatsKeptWhileOff') !== null);
+    expect(c().textContent).toContain(m.csv_format_collision_warning());
+  });
+
+  test('似た形の別の文字で、ほかの自作と同じに見える名前に注意を出す', async () => {
+    await db.csvFormats.bulkAdd([
+      record(CUSTOM_ID, { ...SIMPLE, displayName: '自作のカード' }),
+      record(customIdOf(2), { ...SIMPLE, displayName: '自作の\u529bード' }),
+    ]);
+    await waitFor(() => holder.store!.stored.filter((f) => f.origin === 'custom').length === 2);
+    await mountRoute();
+    await openEditor(customIdOf(2));
+    expect(c().textContent).toContain(m.csv_format_collision_custom_warning());
+    expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+  });
+
+  test('編集した組み込みの名前と似た形の名前にも、組み込みとの重なりの注意を出す', async () => {
+    await db.csvFormats.add(record('builtin:paypay', { ...paypay(), displayName: '自分のPayPay' }));
+    await waitFor(() => holder.store!.find('paypay')?.origin === 'edited');
+    await mountRoute();
+    btn('csvFormatNew').click();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+    setValue('csvFormatDisplayName', '自分のP\u0430yPay');
+    expect(c().textContent).toContain(m.csv_format_collision_warning());
+    setValue('csvFormatDisplayName', '自分の楽天');
+    expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+  });
+
+  test('読み込みの確認で、似た形の文字で組み込みや他の項目と同じに見える項目に印を付ける', async () => {
+    await mountRoute();
+    dispatchFile(
+      '#csvFormatImport',
+      jsonFile([
+        { definition: { ...SIMPLE, displayName: 'JCB\u529bード' } },
+        { definition: { ...SIMPLE, displayName: '\u0420ay銀行' } },
+        { definition: { ...SIMPLE, displayName: 'Pay銀行' } },
+        { definition: { ...SIMPLE, displayName: '別の名前' } },
+      ]),
+    );
+    await waitFor(() => dialog() !== null);
+    const items = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-testid="csv-format-import-entries"] li'),
+    );
+    expect(items.map((li) => li.dataset.collision)).toEqual(['true', 'false', 'false', 'false']);
+    expect(items[0]!.textContent).toContain(m.csv_formats_import_collision());
+    expect(items.map((li) => li.dataset.duplicate)).toEqual(['false', 'true', 'true', 'false']);
+    expect(items[1]!.textContent).toContain(m.csv_formats_import_duplicate());
+    expect(items[3]!.textContent).not.toContain(m.csv_formats_import_collision());
+    expect(items[3]!.textContent).not.toContain(m.csv_formats_import_duplicate());
+    bodyBtn('csvFormatImportCancel').click();
+    flushSync();
+    await waitFor(() => dialog() === null);
+  });
+
+  test('組み込みを元に新規作成すると、名前に（コピー）が付き、重なりの注意は出ない', async () => {
+    await mountRoute();
+    setValue('csvFormatNewBase', 'paypay');
+    btn('csvFormatNew').click();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+    expect(nameInput().value.endsWith(m.csv_formats_copy_suffix())).toBe(true);
+    expect(c().textContent).not.toContain(m.csv_format_collision_warning());
+    expect(c().textContent).not.toContain(m.csv_format_collision_custom_warning());
+    expect(hasUnsavedChanges()).toBe(false);
+  });
+});
+
+describe('設定がオフの間の保存の通知', () => {
+  test('オフのまま保存すると保存の通知を出し、あとでオンにしたときは古い通知を残さない', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', 'オフの間に保存');
+    await setSetting('customCsvFormatsEnabled', false);
+    await waitFor(() => q('#csvFormatsKeptWhileOff') !== null);
+    btn('csvFormatSave').click();
+    await waitFor(() => q('#csvFormatsDisabled') !== null);
+    expect(c().textContent).toContain(m.csv_formats_saved());
+    expect((await db.csvFormats.get(CUSTOM_ID))!.definition.displayName).toBe('オフの間に保存');
+    await setSetting('customCsvFormatsEnabled', true);
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    expect(c().textContent).not.toContain(m.csv_formats_saved());
+  });
+
+  test('設定が切り替わったら、一覧に出ていた通知も消える', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    btn('csvFormatDuplicate', CUSTOM_ID).click();
+    await waitFor(() => (c().textContent ?? '').includes(m.csv_formats_duplicated()));
+    await setSetting('customCsvFormatsEnabled', false);
+    await waitFor(() => q('#csvFormatsDisabled') !== null);
+    await setSetting('customCsvFormatsEnabled', true);
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    expect(c().textContent).not.toContain(m.csv_formats_duplicated());
+  });
+});
+
+describe('使えない保存済みの形式', () => {
+  async function seedWithInvalid(valid: number, invalid: number): Promise<void> {
+    const rows: CsvFormatRecord[] = [];
+    for (let i = 0; i < valid + invalid; i++) {
+      const bad = i < invalid;
+      rows.push(
+        record(customIdOf(i), {
+          ...SIMPLE,
+          displayName: bad ? ` 壊れた${i}` : `使える${i}`,
+        }),
+      );
+    }
+    await db.csvFormats.bulkAdd(rows);
+  }
+
+  test('一覧に出ない行の件数と名前と削除を出し、削除すると枠が空いて複製できる', async () => {
+    await seedWithInvalid(MAX_CSV_FORMATS - 3, 3);
+    await waitFor(() => holder.store!.unusable.length === 3);
+    await mountRoute();
+    expect(c().querySelectorAll('#csvFormatCustomList > li')).toHaveLength(MAX_CSV_FORMATS - 3);
+    expect(c().querySelectorAll('#csvFormatUnusableList > li')).toHaveLength(3);
+    expect(q('#csvFormatUnusable')!.textContent).toContain(
+      m.csv_formats_unusable_notice({ count: 3, max: MAX_CSV_FORMATS }),
+    );
+    expect(q('#csvFormatUnusableList')!.textContent).toContain('壊れた0');
+
+    btn('csvFormatDuplicate', customIdOf(10)).click();
+    await waitFor(() => q('[role="alert"]') !== null);
+    expect(q('[role="alert"]')!.textContent).toContain(
+      m.csv_formats_limit_error({ max: MAX_CSV_FORMATS }),
+    );
+
+    btn('csvFormatUnusableDelete', customIdOf(0)).click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    expect(dialog()!.textContent).toContain(m.csv_formats_delete_desc({ name: ' 壊れた0' }));
+    bodyBtn('csvFormatDialogConfirm').click();
+    await waitForDb(async () => (await db.csvFormats.count()) === MAX_CSV_FORMATS - 1);
+    await waitFor(() => c().querySelectorAll('#csvFormatUnusableList > li').length === 2);
+
+    btn('csvFormatDuplicate', customIdOf(10)).click();
+    await waitForDb(async () => (await db.csvFormats.count()) === MAX_CSV_FORMATS);
+  });
+
+  test('id が数値の行も一覧に出て、その行を削除できる', async () => {
+    await db
+      .table('csvFormats')
+      .bulkAdd([
+        { id: 42, definition: { ...SIMPLE, displayName: '数値の id' }, createdAt: 1, updatedAt: 1 },
+        record(CUSTOM_ID, SIMPLE),
+      ]);
+    await waitFor(() => holder.store!.unusable.length === 1);
+    await mountRoute();
+    expect(q('#csvFormatUnusableList')!.textContent).toContain('数値の id');
+    expect(c().querySelectorAll('#csvFormatUnusableList > li')).toHaveLength(1);
+
+    btn('csvFormatUnusableDelete', '42').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    expect(dialog()!.textContent).toContain(m.csv_formats_delete_desc({ name: '数値の id' }));
+    bodyBtn('csvFormatDialogConfirm').click();
+    await waitForDb(async () => (await db.csvFormats.count()) === 1);
+    await waitFor(() => q('#csvFormatUnusable') === null);
+    expect(await db.csvFormats.get(CUSTOM_ID)).toBeDefined();
+  });
+
+  test('行そのものに __proto__ がある行は、自作の一覧ではなく使えない行に出る', async () => {
+    const withProto = JSON.parse(
+      JSON.stringify(record(CUSTOM_ID, { ...SIMPLE, displayName: '手で足した行' })).replace(
+        '{',
+        '{"__proto__":{"x":1},',
+      ),
+    ) as CsvFormatRecord;
+    await db.csvFormats.add(withProto);
+    await waitFor(() => holder.store!.unusable.length === 1);
+    await mountRoute();
+    expect(row(CUSTOM_ID)).toBeNull();
+    expect(q('#csvFormatCustomList')).toBeNull();
+    expect(q('#csvFormatUnusableList')!.textContent).toContain('手で足した行');
+    btn('csvFormatUnusableDelete', CUSTOM_ID).click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogConfirm').click();
+    await waitForDb(async () => (await db.csvFormats.count()) === 0);
+  });
+
+  test('使えない行が無ければ、この欄は出さない', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    expect(q('#csvFormatUnusable')).toBeNull();
+  });
+
+  test('定義の名前が読めない行も、IDで削除できる。名前の制御文字は置き換えて出す', async () => {
+    await db.csvFormats.bulkAdd([
+      record(customIdOf(1), { ...SIMPLE, displayName: `a${RLO}b`, schemaVersion: 2 }),
+      record(customIdOf(2), 'broken'),
+    ]);
+    await waitFor(() => holder.store!.unusable.length === 2);
+    await mountRoute();
+    const text = q('#csvFormatUnusableList')!.textContent ?? '';
+    expect(text).toContain('a\ufffdb');
+    expect(text).not.toContain(RLO);
+    expect(text).toContain(m.csv_formats_unusable_unnamed());
+    btn('csvFormatUnusableDelete', customIdOf(2)).click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogConfirm').click();
+    await waitForDb(async () => (await db.csvFormats.count()) === 1);
+  });
 });

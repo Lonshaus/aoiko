@@ -859,6 +859,39 @@ describe('見えない文字と空白の並び', () => {
     expectProblem(edit(named(), 'displayName', v), 'displayName', 'bad_spacing');
   });
 
+  function codesAt(input: unknown, path: string): string[] {
+    const r = validateParserDefinition(input);
+    return r.ok ? [] : r.problems.filter((p) => p.path === path).map((p) => p.code);
+  }
+
+  test.each(['\u2028', '\u2029', '\ufeff'].map((c) => [hex(c), c]))(
+    '表示名の先頭の U+%s は invisible_char だけを出し、bad_spacing は重ねない',
+    (_, c) => {
+      expect(codesAt(edit(named(), 'displayName', `${c}テスト銀行`), 'displayName')).toEqual([
+        'invisible_char',
+      ]);
+    },
+  );
+
+  test.each(['\u2028', '\u2029', '\ufeff'].map((c) => [hex(c), c]))(
+    '表示名の末尾と連続した U+%s は invisible_char だけを出す',
+    (_, c) => {
+      expect(codesAt(edit(named(), 'displayName', `テスト銀行${c}`), 'displayName')).toEqual([
+        'invisible_char',
+      ]);
+      expect(codesAt(edit(named(), 'displayName', `テスト${c}${c}銀行`), 'displayName')).toEqual([
+        'invisible_char',
+      ]);
+    },
+  );
+
+  test('見えない文字に本物の末尾の空白が重なれば、両方の問題を出す', () => {
+    expect(codesAt(edit(named(), 'displayName', '\ufeffテスト銀行 '), 'displayName')).toEqual([
+      'invisible_char',
+      'bad_spacing',
+    ]);
+  });
+
   test.each(['\u2028', '\u2029', '\ufeff'].map((c) => [hex(c), c]))(
     '科目コードの U+%s は従来どおり whitespace_or_control で弾く',
     (_, c) => {

@@ -19,6 +19,14 @@ interface Script {
   invalid?: boolean;
   // この添字の行で worker が異常終了する（error イベント）。
   crashAt?: number;
+  // 不一致に時間がかかったと worker が報告する行。
+  slow?: (description: string) => boolean;
+  // 起動してから ready を送るまでの時間（ms）。Infinity は送らない。
+  readyAfter?: number;
+  // slow の行で 2 回目の照合にかかる時間（ms）。1 回目は delay で決める。
+  rerunMs?: number;
+  // false なら 2 回目の前の報告をしない（旧実装の worker）。
+  rearmBeforeRerun?: boolean;
 }
 
 class FakeWorker implements RegexWorkerLike {
@@ -29,7 +37,14 @@ class FakeWorker implements RegexWorkerLike {
   terminated = false;
   stillRunningAfterTerminate = false;
 
-  constructor(private readonly script: Script) {}
+  constructor(private readonly script: Script) {
+    const after = script.readyAfter ?? 0;
+    if (after === 0) {
+      void Promise.resolve().then(() => this.send({ type: 'ready' }));
+    } else if (after !== Number.POSITIVE_INFINITY) {
+      setTimeout(() => this.send({ type: 'ready' }), after);
+    }
+  }
 
   postMessage(request: RegexWorkerRequest): void {
     this.requests.push(request);
@@ -70,6 +85,27 @@ class FakeWorker implements RegexWorkerLike {
           this.stillRunningAfterTerminate = true;
           return;
         }
+      }
+      if (this.script.slow?.(d) === true && !this.script.matches(d)) {
+        // 実物の worker と同じく、2 回目の照合の前に直前の位置を（報告済みでも）報告し直す。
+        if (this.script.rearmBeforeRerun !== false) {
+          this.send({ type: 'progress', ruleIndex, lastCompletedIndex: i - 1, matched: pending });
+          pending = [];
+          lastReported = i - 1;
+        }
+        const rerun = this.script.rerunMs ?? 0;
+        if (rerun > 0) {
+          await new Promise((r) => setTimeout(r, rerun));
+          if (this.terminated) {
+            this.stillRunningAfterTerminate = true;
+            return;
+          }
+        }
+        if (lastReported !== i - 1) {
+          this.send({ type: 'progress', ruleIndex, lastCompletedIndex: i - 1, matched: pending });
+        }
+        this.send({ type: 'slow', ruleIndex, index: i });
+        return;
       }
       if (this.script.matches(d)) {
         all.push(i);
@@ -420,7 +456,11 @@ class ReplyWorker implements RegexWorkerLike {
   requests: RegexWorkerRequest[] = [];
   terminated = false;
 
-  constructor(private readonly reply: (request: RegexWorkerRequest) => Reply) {}
+  constructor(private readonly reply: (request: RegexWorkerRequest) => Reply) {
+    void Promise.resolve().then(() =>
+      this.onmessage?.({ data: { type: 'ready' } } as MessageEvent<RegexWorkerMessage>),
+    );
+  }
 
   postMessage(request: RegexWorkerRequest): void {
     this.requests.push(request);
@@ -596,5 +636,344 @@ describe('(i) パターンが正しいかだけを確かめる check', () => {
     });
     await expect(settleCheck(runner.check('p'))).resolves.toBe('unknown');
     expect(workers[0]!.terminated).toBe(true);
+  });
+});
+
+describe('(j) 不一致に時間がかかった行（JavaScriptCore の打ち切りなど）', () => {
+  test('その行だけを判定できなかったことにし、worker は止めずに次の行から続ける', async () => {
+    const { workers, createWorker } = factory({
+      matches: hit,
+      coarseEvery: 2,
+      slow: (d) => d === 'SLOW',
+    });
+    const runner = createRegexRunner({ createWorker });
+    const result = done(await settle(runner.evaluate('p', ['a0', 'b1', 'a2', 'SLOW', 'a4', 'b5'])));
+    expect(result).toEqual({
+      matched: [0, 2, 4],
+      undetermined: [3],
+      invalid: false,
+      timedOut: true,
+      unavailable: false,
+    });
+    expect(createWorker).toHaveBeenCalledTimes(1);
+    expect(workers[0]!.requests.map((r) => [r.startIndex, r.mode])).toEqual([
+      [0, 'coarse'],
+      [4, 'coarse'],
+    ]);
+    expect(workers[0]!.terminated).toBe(false);
+  });
+
+  test('1 回目と 2 回目の合計が制限時間を越えても、それぞれが収まれば worker を止めずに slow として扱う', async () => {
+    const { workers, createWorker } = factory({
+      matches: hit,
+      slow: (d) => d === 'SLOW',
+      delay: (d) => (d === 'SLOW' ? 700 : 0),
+      rerunMs: 700,
+    });
+    const runner = createRegexRunner({ createWorker, timeoutMs: 1000 });
+    const result = done(await settle(runner.evaluate('p', ['a0', 'SLOW', 'a2'])));
+    expect(result).toEqual({
+      matched: [0, 2],
+      undetermined: [1],
+      invalid: false,
+      timedOut: true,
+      unavailable: false,
+    });
+    expect(createWorker).toHaveBeenCalledTimes(1);
+    expect(workers[0]!.terminated).toBe(false);
+    expect(workers[0]!.requests.map((r) => [r.startIndex, r.mode])).toEqual([
+      [0, 'coarse'],
+      [2, 'coarse'],
+    ]);
+  });
+
+  test('2 回目の前の報告が無ければ（旧実装）、同じ行が制限時間を越えて worker を止める', async () => {
+    const { workers, createWorker } = factory({
+      matches: hit,
+      slow: (d) => d === 'SLOW',
+      delay: (d) => (d === 'SLOW' ? 700 : 0),
+      rerunMs: 700,
+      rearmBeforeRerun: false,
+    });
+    const runner = createRegexRunner({ createWorker, timeoutMs: 1000 });
+    await settle(runner.evaluate('p', ['a0', 'SLOW', 'a2']));
+    expect(workers[0]!.terminated).toBe(true);
+  });
+
+  test('すでに報告した位置の空の報告が届いても、一致を重ねて数えず、報告済みの位置も戻らない', async () => {
+    const { createWorker } = factory({
+      matches: hit,
+      coarseEvery: 2,
+      slow: (d) => d === 'SLOW',
+    });
+    const runner = createRegexRunner({ createWorker });
+    const result = done(await settle(runner.evaluate('p', ['a0', 'a1', 'SLOW', 'a3'])));
+    expect(result).toEqual({
+      matched: [0, 1, 3],
+      undetermined: [2],
+      invalid: false,
+      timedOut: true,
+      unavailable: false,
+    });
+  });
+
+  test('2 回目で打ち切り、残りの行も判定できなかったことにする', async () => {
+    const { createWorker } = factory({ matches: hit, slow: (d) => d.startsWith('SLOW') });
+    const runner = createRegexRunner({ createWorker });
+    const result = done(
+      await settle(runner.evaluate('p', ['a0', 'SLOW1', 'a2', 'SLOW3', 'a4', 'a5'])),
+    );
+    expect(result).toEqual({
+      matched: [0, 2],
+      undetermined: [1, 3, 4, 5],
+      invalid: false,
+      timedOut: true,
+      unavailable: false,
+    });
+  });
+
+  test('途絶えた行と時間のかかった不一致は合わせて数える', async () => {
+    const { createWorker } = factory({
+      matches: hit,
+      slow: (d) => d === 'SLOW',
+      delay: (d) => (d === 'HANG' ? Number.POSITIVE_INFINITY : 0),
+    });
+    const runner = createRegexRunner({ createWorker });
+    const result = done(await settle(runner.evaluate('p', ['HANG', 'a1', 'SLOW', 'a3'])));
+    expect(result).toEqual({
+      matched: [1],
+      undetermined: [0, 2, 3],
+      invalid: false,
+      timedOut: true,
+      unavailable: false,
+    });
+  });
+
+  test('上限を 3 にすれば 3 回目まで続ける', async () => {
+    const { createWorker } = factory({ matches: hit, slow: (d) => d.startsWith('SLOW') });
+    const runner = createRegexRunner({ createWorker, maxTimeoutsPerRule: 3 });
+    const result = done(
+      await settle(runner.evaluate('p', ['SLOW0', 'a1', 'SLOW2', 'a3', 'SLOW4', 'a5'])),
+    );
+    expect(result.matched).toEqual([1, 3]);
+    expect(result.undetermined).toEqual([0, 2, 4, 5]);
+  });
+});
+
+describe('(k) worker の起動を待つ', () => {
+  test('ready が届くまで要求を送らず、1 行の制限時間を越えて起動しても途絶えたことにしない', async () => {
+    const { workers, createWorker } = factory({ matches: hit, readyAfter: 4000 });
+    const runner = createRegexRunner({ createWorker, timeoutMs: 1500, startupTimeoutMs: 10_000 });
+    let resolved: RegexRuleResult | null = null;
+    void runner.evaluate('p', ['a0', 'b1']).then((r) => {
+      resolved = r;
+    });
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(workers[0]!.requests).toEqual([]);
+    expect(resolved).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(workers[0]!.requests).toHaveLength(1);
+    await vi.runAllTimersAsync();
+    expect(done(resolved!)).toEqual({
+      matched: [0],
+      undetermined: [],
+      invalid: false,
+      timedOut: false,
+      unavailable: false,
+    });
+    expect(createWorker).toHaveBeenCalledTimes(1);
+  });
+
+  test('起動を待つのは新しい worker の最初だけ', async () => {
+    const { workers, createWorker } = factory({ matches: hit, readyAfter: 4000 });
+    const runner = createRegexRunner({ createWorker, timeoutMs: 1500 });
+    await settle(runner.evaluate('p', ['a0']));
+    let second: RegexRuleResult | null = null;
+    void runner.evaluate('q', ['a1']).then((r) => {
+      second = r;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workers[0]!.requests).toHaveLength(2);
+    expect(done(second!).matched).toEqual([0]);
+  });
+
+  test('check も起動を待ってから送り、1 行の制限時間を越えても unknown にしない', async () => {
+    const { workers, createWorker } = factory({ matches: hit, readyAfter: 4000 });
+    const runner = createRegexRunner({ createWorker, timeoutMs: 1500 });
+    let answer: string | null = null;
+    void runner.check('p').then((a) => {
+      answer = a;
+    });
+    await vi.advanceTimersByTimeAsync(3999);
+    expect(workers[0]!.requests).toEqual([]);
+    expect(answer).toBeNull();
+    await vi.runAllTimersAsync();
+    expect(answer).toBe('valid');
+    expect(workers[0]!.terminated).toBe(false);
+  });
+
+  test('起動の枠を過ぎても ready が来なければ、worker を使えないものとして扱う', async () => {
+    const { workers, createWorker } = factory({
+      matches: hit,
+      readyAfter: Number.POSITIVE_INFINITY,
+    });
+    const runner = createRegexRunner({ createWorker, timeoutMs: 1500, startupTimeoutMs: 10_000 });
+    let resolved: RegexRuleResult | null = null;
+    void runner.evaluate('p', ['a0', 'b1', 'a2']).then((r) => {
+      resolved = r;
+    });
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(resolved).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done(resolved!)).toEqual({
+      matched: [],
+      undetermined: [0, 1, 2],
+      invalid: false,
+      timedOut: false,
+      unavailable: true,
+    });
+    expect(workers[0]!.requests).toEqual([]);
+    expect(workers[0]!.terminated).toBe(true);
+    expect(done(await settle(runner.evaluate('q', ['a']))).unavailable).toBe(true);
+    expect(await settleCheck(runner.check('q'))).toBe('unknown');
+    expect(createWorker).toHaveBeenCalledTimes(1);
+  });
+
+  test('check で起動の枠を過ぎたら unknown、以後の evaluate は worker を作らない', async () => {
+    const { workers, createWorker } = factory({
+      matches: hit,
+      readyAfter: Number.POSITIVE_INFINITY,
+    });
+    const runner = createRegexRunner({ createWorker });
+    expect(await settleCheck(runner.check('p'))).toBe('unknown');
+    expect(workers[0]!.terminated).toBe(true);
+    expect(done(await settle(runner.evaluate('q', ['a', 'b'])))).toEqual({
+      matched: [],
+      undetermined: [0, 1],
+      invalid: false,
+      timedOut: false,
+      unavailable: true,
+    });
+    expect(createWorker).toHaveBeenCalledTimes(1);
+  });
+
+  test('起動を待っている間に取り消せば aborted', async () => {
+    const controller = new AbortController();
+    const { workers, createWorker } = factory({
+      matches: hit,
+      readyAfter: Number.POSITIVE_INFINITY,
+    });
+    const runner = createRegexRunner({ createWorker, signal: controller.signal });
+    const pending = runner.evaluate('p', ['a']);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    expect(await pending).toEqual({ kind: 'aborted' });
+    expect(workers[0]!.terminated).toBe(true);
+  });
+});
+
+describe('(l) タイマー操作が投げたとき', () => {
+  // 待ちが終わらない（旧実装の固まり方）ときも、テストが止まらず失敗として出るようにする。
+  async function settled<T>(promise: Promise<T>): Promise<T | 'pending'> {
+    let value: T | 'pending' = 'pending';
+    void promise.then((v) => {
+      value = v;
+    });
+    await vi.runAllTimersAsync();
+    return value;
+  }
+
+  const clearThrows = () => {
+    throw new Error('clear boom');
+  };
+  // 起動のタイマーを止める 1 回目は通し、結果を受け取って片付けるときの clearTimeout から投げる。
+  const clearThrowsInFinish = () => {
+    let calls = 0;
+    return (handle: unknown) => {
+      calls += 1;
+      if (calls > 1) {
+        throw new Error('clear boom');
+      }
+      globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>);
+    };
+  };
+
+  test('clearTimeout が投げても evaluate は解決し、取消しの監視と worker の handler を外す', async () => {
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const { workers, createWorker } = replies(rowsDone);
+    const runner = createRegexRunner({
+      createWorker,
+      signal: controller.signal,
+      clearTimeout: clearThrowsInFinish(),
+    });
+    const result = await settled(runner.evaluate('p', ['a0', 'b1', 'a2']));
+    expect(result).not.toBe('pending');
+    expect(done(result as RegexRuleResult).matched).toEqual([0, 2]);
+    expect(removed).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(workers[0]!.onmessage).toBeNull();
+    expect(workers[0]!.onerror).toBeNull();
+    expect(workers[0]!.onmessageerror).toBeNull();
+  });
+
+  test('clearTimeout が投げても check は解決し、取消しの監視と worker の handler を外す', async () => {
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const { workers, createWorker } = replies(rowsDone);
+    const runner = createRegexRunner({
+      createWorker,
+      signal: controller.signal,
+      clearTimeout: clearThrowsInFinish(),
+    });
+    expect(await settled(runner.check('p'))).toBe('valid');
+    expect(removed).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(workers[0]!.onmessage).toBeNull();
+  });
+
+  test('clearTimeout がいつでも投げるときも、evaluate と check は解決して後始末を終える', async () => {
+    const controller = new AbortController();
+    const removed = vi.spyOn(controller.signal, 'removeEventListener');
+    const { workers, createWorker } = replies(rowsDone);
+    const runner = createRegexRunner({
+      createWorker,
+      signal: controller.signal,
+      clearTimeout: clearThrows,
+    });
+    const result = await settled(runner.evaluate('p', ['a0', 'b1']));
+    expect(result).not.toBe('pending');
+    expect(await settled(runner.check('p'))).toBe('unknown');
+    expect(removed).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(workers.every((w) => w.onmessage === null)).toBe(true);
+  });
+
+  test('途中経過の後にタイマーを仕掛け直せなければ、worker を使えないものとして解決する', async () => {
+    let calls = 0;
+    const { workers, createWorker } = replies((request) =>
+      request.descriptions.length > 0
+        ? { type: 'progress', ruleIndex: request.ruleIndex, lastCompletedIndex: 0, matched: [0] }
+        : 'silent',
+    );
+    const runner = createRegexRunner({
+      createWorker,
+      setTimeout: (callback, ms) => {
+        calls += 1;
+        if (calls >= 3) {
+          throw new Error('no timers');
+        }
+        return globalThis.setTimeout(callback, ms);
+      },
+    });
+    const result = await settled(runner.evaluate('p', ['a0', 'b1', 'a2']));
+    expect(result).not.toBe('pending');
+    expect(done(result as RegexRuleResult)).toEqual({
+      matched: [0],
+      undetermined: [1, 2],
+      invalid: false,
+      timedOut: false,
+      unavailable: true,
+    });
+    expect(calls).toBe(3);
+    expect(workers[0]!.terminated).toBe(true);
+    expect(workers[0]!.onmessage).toBeNull();
   });
 });

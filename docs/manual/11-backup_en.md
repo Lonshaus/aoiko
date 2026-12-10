@@ -242,7 +242,7 @@ If a backup folder is already configured, click **"Restore from backup folder"**
    >
    > For the selected items, the data on this device is deleted and replaced with the backup's. Items you didn't select stay as they are. This cannot be undone.
 7. **"Replace and restore"** to execute
-8. On success the app reloads itself automatically, and the Settings screen then shows the result, such as "Restored 12 tables / 5,432 rows." (plus a warning if any receipt photos had no image data). You do not need to reload manually
+8. On success the app reloads itself automatically, and the Settings screen then shows the result, such as "Restored tables: 12 / rows: 5,432." (plus a warning if any receipt photos had no image data). You do not need to reload manually
 
 ### 5-4. Cautions
 
@@ -252,7 +252,7 @@ If a backup folder is already configured, click **"Restore from backup folder"**
 - **Backups without item information**: for a backup written by an earlier version, the contained items are worked out from its contents. "Bookkeeping data", "Business and filing settings", and "AI and external sending settings" are always listed, "Receipt photos" when it has a receipts table, and "API keys" and "Filer info" when it has those setting values. So selecting "AI and external sending settings" from a backup that has no AI settings returns the AI engine and endpoint to their defaults
 - **Receipt photos in a legacy (plain-JSON) backup**: a legacy plain-JSON backup does not contain the photo files themselves. If it holds only the photo records, "Receipt photos" is selected from the start, and restoring as is replaces this device's photos with empty ones. Uncheck "Receipt photos" to keep this device's photos. The ledger data itself — entries, amounts, etc. — restores normally
 - **Device-specific settings do not move**: the disclaimer consent, confirmations you turned off with "Don't ask again" and similar, the backup folder and the choice of items to include in backups, the "Got it" of the stored data check, and the like are not in backups, and restoring leaves this device's values unchanged
-- **CSV formats**: custom and edited CSV formats are restored together with "Bookkeeping data", and this device's CSV formats are replaced by the backup's. The following are not restored, and their total count is shown on the Settings screen after the restore: formats this version cannot read, all but the last readable copy when the same format appears more than once, and formats beyond the limit of 200. Edited versions of built-in formats this version does not have are restored as custom formats, and that count is shown too. Neither count is shown when it is 0. The on/off setting **"Use custom and edited CSV formats"** is restored together with "Business and filing settings"
+- **CSV formats**: custom and edited CSV formats are restored together with "Bookkeeping data", and this device's CSV formats are replaced by the backup's. The following are not restored, and their total count is shown on the Settings screen after the restore: formats this version cannot read, all but the last readable copy when the same format appears more than once, and formats beyond the limit of 200 (when the same format appears more than once, it is counted at the position of its first appearance). Edited versions of built-in formats this version does not have are restored as custom formats, and that count is shown too. Neither count is shown when it is 0. When a backup is created, saved CSV format rows that would make the restore reject the whole backup (for example rows that are malformed and cannot be read) are left out. Rows whose definition this version cannot read (for example a format from a newer version) are still written, as long as the row itself is well formed. The on/off setting **"Use custom and edited CSV formats"** is restored together with "Business and filing settings"
 - **Always export manually first** if work is in progress
 - After restoring, do the BS consistency check ([06. § 4-1](06-reports_en.md#4-1-mismatch-warning))
 - If the restored data has an amount of ¥100 trillion or more, or an unreadable amount, the stored data check ([§ 5-5](#5-5-stored-data-check)) lists the items concerned after the app reloads
@@ -261,8 +261,8 @@ If a backup folder is already configured, click **"Restore from backup folder"**
 
 The **Settings > "Stored data check"** section checks the data stored on this device with the same rules used when restoring a backup. It looks for values that can be restored but are not counted correctly, such as entries with unreadable dates. The check itself never changes your data.
 
-- The result is shown as "No values that break the rules were found." or "N values don't match the rules.", with the count and examples per table, and **"Check again"** runs it again
-- If any value breaks the rules, the Home screen shows a notice: "N stored values can't be handled correctly by this version of aoiko." **"View details"** opens this section, and after you have looked, press **"Got it"**. The notice then stops appearing for that check result, and appears again if the result changes
+- The result is shown as "No values that break the rules were found." or "Values that do not match the rules: N.", with the count and examples per table, and **"Check again"** runs it again
+- If any value breaks the rules, the Home screen shows a notice: "Stored values that this version of aoiko can't handle correctly: N." **"View details"** opens this section, and after you have looked, press **"Got it"**. The notice then stops appearing for that check result, and appears again if the result changes
 - Entries with unreadable dates (entries that the receipt reader of an earlier version saved with a date not in YYYY-MM-DD form) can be fixed in the list in the same section: choose the correct date and press **"Register again"**. The original entry is cancelled by a correcting entry and kept on record, and its receipt photos are attached to the re-registered entry too
 - Other values that break the rules can't be fixed from this screen. If you have a backup exported with valid data, you can restore from it
 
@@ -320,7 +320,7 @@ When an export stops, it depends on the file.
 
 - Yayoi-format CSV and generic CSV: if the target year has an amount of ¥100 trillion or more or an unreadable amount, or if a fixed asset has an acquisition cost of ¥100 trillion or more, the export stops and a list of the items is shown
 - Yayoi-format CSV only: it also stops when the consumption tax settings hold an unreadable value or an amount of ¥100 trillion or more, and when an entry's "taxable transfer consideration" cannot be read ([07. Consumption tax § 4-5](07-consumption-tax_en.md#4-5-consumption-tax-on-selling-a-fixed-asset))
-- Reversal (cancellation) history CSV: it stops only when a reversed entry has an item whose amount cannot be read, showing "Cannot export: {count} items in reversed entries have unreadable amounts:" followed by the items. An amount of ¥100 trillion or more does not stop it
+- Reversal (cancellation) history CSV: it stops only when a reversed entry has an item whose amount cannot be read, showing "Cannot export. Items with unreadable amounts in reversed entries: {count}" followed by the items in parentheses. An amount of ¥100 trillion or more does not stop it
 
 **How the export behaves**
 

@@ -317,7 +317,7 @@ export interface CsvFormatRestoreReport {
   converted: number;
 }
 // checkRow を通った行の id と builtinName の対応を確かめる。
-function csvFormatRowProblem(r: Record<string, unknown>): string | null {
+export function csvFormatRowProblem(r: Record<string, unknown>): string | null {
   const id = r.id as string;
   const builtinName = Object.hasOwn(r, 'builtinName') ? r.builtinName : undefined;
   if (BUILTIN_FORMAT_ID.test(id)) {
@@ -330,6 +330,19 @@ function csvFormatRowProblem(r: Record<string, unknown>): string | null {
   }
   return builtinName === undefined ? null : 'builtinName は builtin: の id にしか付けられません';
 }
+// 復元が受け取る形（JSON を通ったあと）の 1 行について、バックアップごと断る理由を返す。
+// 書き出しも同じ関数で、復元が受け取るのと同じ形にした行を判定する。
+export function csvFormatRowRejection(r: unknown): string | null {
+  if (!isObject(r)) {
+    return 'オブジェクトではありません';
+  }
+  try {
+    assertPlainTree({ tables: { csvFormats: [r] } });
+  } catch (e) {
+    return e instanceof BackupValidationError ? e.message : String(e);
+  }
+  return checkRow('csvFormats', r) ?? csvFormatRowProblem(r);
+}
 /**
  * 形の崩れた行はバックアップごと断る。形は正しくてもこのバージョンで読めない定義
  * （新しい schemaVersion を含む）は、帳簿の復元を止めずに飛ばして数える。
@@ -338,13 +351,8 @@ function csvFormatRowProblem(r: Record<string, unknown>): string | null {
  */
 function acceptCsvFormat(
   r: Record<string, unknown>,
-  i: number,
   report: CsvFormatRestoreReport,
 ): CsvFormatRecord | null {
-  const problem = csvFormatRowProblem(r);
-  if (problem !== null) {
-    fail('csvFormats', i, problem);
-  }
   const checked = validateParserDefinition(r.definition);
   if (!checked.ok) {
     report.skipped += 1;
@@ -362,8 +370,8 @@ function acceptCsvFormat(
   return { id: r.id as string, builtinName, ...base };
 }
 /**
- * 読めた行は同じ id なら後の行だけを残し、残った行のうち上限を超えた分をバックアップの順に
- * 飛ばして数える。重複を先に除くので、同じ id の行が上限の枠を使わない。
+ * 同じ id の行は最初の行の位置に後の行の中身を残し、残った行のうち上限を超えた分を
+ * バックアップの順に飛ばして数える。重複を先に除くので、同じ id の行が上限の枠を使わない。
  */
 function finishCsvFormats(
   accepted: readonly CsvFormatRecord[],
@@ -371,9 +379,10 @@ function finishCsvFormats(
 ): CsvFormatRecord[] {
   const byId = new Map<string, CsvFormatRecord>();
   for (const format of accepted) {
-    if (byId.delete(format.id)) {
+    if (byId.has(format.id)) {
       report.skipped += 1;
     }
+    // 既にある id への set は元の位置のまま中身だけを置き換える
     byId.set(format.id, format);
   }
   const survivors = [...byId.values()];
@@ -418,12 +427,12 @@ function validateRows(
     if (!upgradeLegacyRow(name, r)) {
       return;
     }
-    const detail = checkRow(name, r);
+    const detail = name === 'csvFormats' ? csvFormatRowRejection(r) : checkRow(name, r);
     if (detail !== null) {
       fail(name, i, detail);
     }
     if (name === 'csvFormats') {
-      const format = acceptCsvFormat(r, i, report);
+      const format = acceptCsvFormat(r, report);
       if (format !== null) {
         formats.push(format);
       }

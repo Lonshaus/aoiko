@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { mount, unmount, flushSync } from 'svelte';
 import { db } from '../db/db';
+import { computeFileHash } from '../domain/import';
 import type { Account, CsvFormatRecord } from '../db/types';
 import { setSetting } from '../lib/settings';
 import { filedYearGuard } from '../lib/filed-year-guard.svelte';
@@ -185,7 +186,6 @@ async function useCustomFormat(definition: ParserDefinition = CUSTOM_DEFINITION)
   changeParser(CUSTOM_ID);
   expect(importDraft.selectedParserName).toBe(CUSTOM_ID);
 }
-
 // happy-dom は file input の value 代入を常に '' に固定し呼び出し自体を記録しないため、プロトタイプの setter に委譲するインスタンス直下の accessor で呼び出しを記録する。
 function spyOnValueSetter(input: HTMLInputElement): string[] {
   const proto = Object.getPrototypeOf(input) as object;
@@ -270,6 +270,39 @@ describe('取込元の一覧', () => {
     expect(m.import_format_suffix_custom()).toBe('（自作）');
   });
 
+  test('自作の形式は「自作の形式」のまとまりに入れ、組み込みと編集済みはその外に並べる', () => {
+    expect(parserSelect().querySelector('optgroup')).toBeNull();
+
+    csvFormats.emit({
+      enabled: true,
+      available: [
+        formatEntry(
+          { ...parserA, name: CUSTOM_ID, displayName: 'パーサーA' },
+          'custom',
+          CUSTOM_ID,
+          4,
+        ),
+        formatEntry({ ...parserA, displayName: '編集したA' }, 'edited', 'builtin:parser-a', 3),
+        formatEntry(parserB),
+      ],
+    });
+    flushSync();
+
+    const groups = parserSelect().querySelectorAll('optgroup');
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.label).toBe(m.csv_formats_custom_heading());
+    expect(m.csv_formats_custom_heading()).toBe('自作の形式');
+    expect(Array.from(groups[0]!.querySelectorAll('option')).map((o) => o.value)).toEqual([
+      CUSTOM_ID,
+    ]);
+    const outside = Array.from(parserSelect().children).filter((el) => el.tagName === 'OPTION');
+    expect(outside.map((o) => (o as HTMLOptionElement).value)).toEqual(['parser-a', 'parser-b']);
+
+    changeParser(CUSTOM_ID);
+    expect(importDraft.selectedParserName).toBe(CUSTOM_ID);
+    expect(parserSelect().value).toBe(CUSTOM_ID);
+  });
+
   test('選んでいた形式が消えたら先頭の形式を選び直す', () => {
     changeParser('parser-b');
     expect(parserSelect().value).toBe('parser-b');
@@ -280,6 +313,32 @@ describe('取込元の一覧', () => {
     expect(importDraft.selectedParserName).toBe('parser-a');
     expect(parserSelect().value).toBe('parser-a');
     expect(options().map((o) => o.value)).toEqual(['parser-a']);
+  });
+});
+
+describe('選んでいた自作の形式が消えたとき', () => {
+  test('先頭に残った自作ではなく、組み込みの形式を選び直す', () => {
+    const custom = (name: string, displayName: string) =>
+      formatEntry({ ...parserA, name, displayName }, 'custom', name, 4);
+    csvFormats.emit({
+      enabled: true,
+      available: [
+        custom('custom-a', 'A自作'),
+        custom('custom-b', 'B自作'),
+        ...builtinEntries([parserA, parserB]),
+      ],
+    });
+    flushSync();
+    changeParser('custom-b');
+    expect(parserSelect().value).toBe('custom-b');
+
+    csvFormats.emit({
+      available: [custom('custom-a', 'A自作'), ...builtinEntries([parserA, parserB])],
+    });
+    flushSync();
+
+    expect(importDraft.selectedParserName).toBe('parser-a');
+    expect(parserSelect().value).toBe('parser-a');
   });
 });
 
@@ -398,6 +457,30 @@ describe('読み込みに失敗したとき', () => {
   });
 });
 
+describe('取込済みのファイル', () => {
+  test('重複のエラーを出したあとは input を空にして、同じファイルを選び直せる', async () => {
+    await useCustomFormat();
+    const text = CUSTOM_CSV.join('\n');
+    await db.importBatches.add({
+      id: 'b1',
+      parserName: CUSTOM_ID,
+      fileName: 'old.csv',
+      fileHash: await computeFileHash(text),
+      importedAt: Date.UTC(2026, 0, 2),
+      rowCount: 2,
+    });
+    const input = c().querySelector('input[type="file"]') as HTMLInputElement;
+    const calls = spyOnValueSetter(input);
+    const file = new File([text], 'a.csv', { type: 'text/csv' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => importDraft.error !== '');
+
+    expect(importDraft.error).toContain('old.csv');
+    expect(calls).toEqual(['']);
+  });
+});
+
 describe('ヘッダーに無い列', () => {
   const definition: ParserDefinition = {
     ...CUSTOM_DEFINITION,
@@ -429,6 +512,28 @@ describe('ヘッダーに無い列', () => {
     importDraft.reset();
     flushSync();
     expect(c().querySelector('[data-testid="import-missing-columns"]')).toBeNull();
+  });
+
+  test('ヘッダーだけの CSV は取引 0 件で、使う列が足りなければ通知する', async () => {
+    const headerOnly: ParserDefinition = {
+      ...definition,
+      header: { mode: 'firstRow', requiredColumns: ['日付'] },
+      description: ['摘要'],
+      amount: { mode: 'signed', sources: [{ column: '金額', defaultSide: 'credit' }] },
+    };
+    await useCustomFormat(headerOnly);
+    const input = c().querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(['日付,その他'], 'a.csv', { type: 'text/csv' });
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => importDraft.missingColumns.length > 0);
+    flushSync();
+
+    expect(importDraft.rows).toHaveLength(0);
+    const notice = c().querySelector('[data-testid="import-missing-columns"]');
+    expect(notice?.textContent?.trim()).toBe(
+      `⚠ ${m.import_missing_columns_notice({ columns: '摘要, 金額' })}`,
+    );
   });
 
   test('列名は文字として出し、長い名前は先頭 40 文字に縮める', async () => {

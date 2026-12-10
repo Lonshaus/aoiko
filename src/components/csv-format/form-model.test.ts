@@ -2,7 +2,14 @@ import { describe, expect, test } from 'vitest';
 import { BUILTIN_DEFINITIONS } from '../../parsers';
 import type { ParserDefinition } from '../../parsers/_declarative/types';
 import { validateParserDefinition } from '../../parsers/_declarative/validate';
-import { blankFormModel, fromFormModel, switchHeaderMode, toFormModel } from './form-model';
+import {
+  appendDescriptionRef,
+  blankFormModel,
+  dropDescriptionRef,
+  fromFormModel,
+  switchHeaderMode,
+  toFormModel,
+} from './form-model';
 
 describe('定義とフォームの値の往復', () => {
   for (const [name, def] of BUILTIN_DEFINITIONS) {
@@ -226,6 +233,90 @@ describe('ヘッダーの有無の切り替え', () => {
         expect(model.description).toEqual(['', '1']);
         switchHeaderMode(model, 'firstRow');
         expect(model.description).toEqual(['詳細', '内容']);
+      });
+
+      const removeAndAdd = (model: ReturnType<typeof toFormModel>, index: number): void => {
+        model.description.splice(index, 1);
+        dropDescriptionRef(model, index);
+        model.description.push('');
+        appendDescriptionRef(model);
+      };
+
+      test('摘要の行を消して足してから戻しても、消した行の列名は戻らない', () => {
+        const model = toFormModel({
+          ...base(),
+          header: { mode: 'firstRow', requiredColumns: ['日付', 'A', '金額'] },
+          description: ['A', 'B'],
+        });
+        switchHeaderMode(model, 'none');
+        expect(model.description).toEqual(['1', '']);
+        removeAndAdd(model, 1);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['A', '']);
+      });
+
+      test('2 行とも空になっていて先頭を消して足すと、残った行は自分の列名が戻る', () => {
+        const model = toFormModel({
+          ...base(),
+          header: { mode: 'firstRow', requiredColumns: ['日付', '金額'] },
+          description: ['B', 'C'],
+        });
+        switchHeaderMode(model, 'none');
+        expect(model.description).toEqual(['', '']);
+        removeAndAdd(model, 0);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['C', '']);
+      });
+
+      test('2 行とも空になっていて 2 行目を消して足すと、残った行は自分の列名が戻る', () => {
+        const model = toFormModel({
+          ...base(),
+          header: { mode: 'firstRow', requiredColumns: ['日付', '金額'] },
+          description: ['B', 'C'],
+        });
+        switchHeaderMode(model, 'none');
+        removeAndAdd(model, 1);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['B', '']);
+      });
+
+      test('行を足すだけなら、元の行の列名はそのまま戻る', () => {
+        const model = toFormModel({
+          ...base(),
+          header: { mode: 'firstRow', requiredColumns: ['日付', '金額'] },
+          description: ['B', 'C'],
+        });
+        switchHeaderMode(model, 'none');
+        model.description.push('');
+        appendDescriptionRef(model);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['B', 'C', '']);
+      });
+
+      test('行を消すだけなら、後ろの行の覚えが 1 つ前へ詰まる。消した行の覚えは残らない', () => {
+        const model = toFormModel({
+          ...base(),
+          header: { mode: 'firstRow', requiredColumns: ['日付', '金額'] },
+          description: ['A', 'B', 'C'],
+          balance: '残高',
+        });
+        switchHeaderMode(model, 'none');
+        expect(Object.keys(model.clearedRefs).sort()).toEqual([
+          'balance',
+          'description:0',
+          'description:1',
+          'description:2',
+        ]);
+        model.description.splice(1, 1);
+        dropDescriptionRef(model, 1);
+        expect(Object.keys(model.clearedRefs).sort()).toEqual([
+          'balance',
+          'description:0',
+          'description:1',
+        ]);
+        switchHeaderMode(model, 'firstRow');
+        expect(model.description).toEqual(['A', 'C']);
+        expect(model.balance).toBe('残高');
       });
 
       test('摘要の並びを入れ替えたら、摘要の覚えは捨てる', () => {

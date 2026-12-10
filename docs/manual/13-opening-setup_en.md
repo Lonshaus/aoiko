@@ -170,7 +170,7 @@ The result is shown as follows.
 
 | Display | Situation |
 |---|---|
-| "Restored 2 opening entries." | Restored (the number is how many entries were created) |
+| "Opening entries restored: 2." | Restored (the number is how many entries were created) |
 | "This year is no longer in the state left by an interrupted redo, so nothing was changed." | The state changed while you were confirming |
 | "The original entry of a reversing entry is missing or was not created by Opening Setup, so the entries cannot be restored. Nothing was changed." | The target to restore is not valid |
 | "An amount in the original entries cannot be read, so they cannot be restored. Nothing was changed." | An amount in the original entries cannot be read |

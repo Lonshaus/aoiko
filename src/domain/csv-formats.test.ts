@@ -166,6 +166,22 @@ describe('検証を通した定義だけを書く', () => {
     expect(await db.csvFormats.count()).toBe(0);
   });
 
+  test('id が文字列でない行も、その id で削除できる', async () => {
+    const date = new Date(5);
+    await db
+      .table('csvFormats')
+      .bulkAdd([
+        { id: 7, definition: {}, createdAt: 1, updatedAt: 1 },
+        { id: date, definition: {}, createdAt: 1, updatedAt: 1 },
+        { id: ['x', 2], definition: {}, createdAt: 1, updatedAt: 1 },
+        { ...row(CUSTOM_ID, named('自作')) },
+      ]);
+    await deleteFormat(7);
+    await deleteFormat(date);
+    await deleteFormat(['x', 2]);
+    expect((await db.csvFormats.toArray()).map((r) => r.id)).toEqual([CUSTOM_ID]);
+  });
+
   test('保存済みの定義は検証を通したものだけを読み、通らなければ null', async () => {
     await db.csvFormats.bulkAdd([
       row(CUSTOM_ID, named('自作')),
@@ -247,6 +263,31 @@ describe(`件数の上限（${MAX_CSV_FORMATS} 件）`, () => {
       duplicateFormat('custom-00000000-0000-4000-8000-000000000000', SUFFIX),
     ).rejects.toBeInstanceOf(CsvFormatLimitError);
     expect(await db.csvFormats.count()).toBe(MAX_CSV_FORMATS);
+  });
+
+  test('同じ id の読めない行が枠を使っているときは、組み込みの初回保存がその行を置き換える', async () => {
+    await fill(MAX_CSV_FORMATS - 1);
+    await db.csvFormats.put({
+      ...row('builtin:paypay', paypay()),
+      createdAt: 'x',
+    } as unknown as CsvFormatRecord);
+    expect(await db.csvFormats.count()).toBe(MAX_CSV_FORMATS);
+
+    await expect(saveEditedBuiltin('paypay', named('PayPay 改'))).resolves.toBe('builtin:paypay');
+
+    expect(await db.csvFormats.count()).toBe(MAX_CSV_FORMATS);
+    const saved = await db.csvFormats.get('builtin:paypay');
+    expect(saved).toMatchObject({ builtinName: 'paypay', definition: named('PayPay 改') });
+    expect(typeof saved?.createdAt).toBe('number');
+  });
+
+  test('読めない行が別の id なら、上限は従来どおり断る', async () => {
+    await fill(MAX_CSV_FORMATS - 1);
+    await db.csvFormats.put({ id: 'builtin:smbc', definition: 'x' } as unknown as CsvFormatRecord);
+
+    await expect(saveEditedBuiltin('paypay', named('x'))).rejects.toBeInstanceOf(
+      CsvFormatLimitError,
+    );
   });
 
   test('上限の 1 件手前なら足せる', async () => {

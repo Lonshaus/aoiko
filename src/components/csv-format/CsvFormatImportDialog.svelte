@@ -3,13 +3,14 @@
   import { m } from '../../paraglide/messages';
   import type { ParserEncoding } from '../../parsers/types';
   import { ENCODING_LABEL } from './form-model';
-  // 読み込む前に、何が足されるか（表示名・勘定科目・文字コード・組み込みとの名前の重なり）を見せる。
+  // 読み込む前に何が足されるか（表示名・勘定科目・文字コード・名前の重なり）を見せる。
   interface Entry {
     displayName: string;
     accountCode: string;
     accountName: string | null;
     encoding: ParserEncoding;
     collides: boolean;
+    duplicates: boolean;
   }
 
   interface Props {
@@ -39,11 +40,20 @@
     </AlertDialog.Header>
     <ul class="space-y-2 text-sm" data-testid="csv-format-import-entries">
       {#each entries as entry, i (i)}
-        <li class="space-y-1 border rounded px-3 py-2" data-collision={entry.collides}>
+        <li
+          class="space-y-1 border rounded px-3 py-2"
+          data-collision={entry.collides}
+          data-duplicate={entry.duplicates}
+        >
           <div class="font-medium break-all">{entry.displayName}</div>
           {#if entry.collides}
             <div class="text-xs font-semibold text-destructive">
               {m.csv_formats_import_collision()}
+            </div>
+          {/if}
+          {#if entry.duplicates}
+            <div class="text-xs font-semibold text-destructive">
+              {m.csv_formats_import_duplicate()}
             </div>
           {/if}
           <div class="flex flex-wrap gap-x-2 text-xs text-muted-foreground">

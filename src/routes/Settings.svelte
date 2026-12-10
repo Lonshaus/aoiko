@@ -5,6 +5,7 @@
   import { clearUnsavedGuard, link, setUnsavedGuard } from '../router.svelte';
   import { db, ensureAccountsForYears } from '../db';
   import { newId } from '../lib/id';
+  import { hasDisplayUnsafeChars, replaceDisplayUnsafeChars } from '../lib/unsafe-chars';
   import { assignInputNumberOrEmpty, assignInputString } from '../lib/number-input';
   import {
     isFilerZipInvalid,
@@ -1448,6 +1449,10 @@
     }
     if (!pattern || !newRuleAccountCode) {
       ruleError = m.settings_rule_error_required();
+      return;
+    }
+    if (hasDisplayUnsafeChars(pattern)) {
+      ruleError = m.csv_format_problem_unsafe();
       return;
     }
     if (newRuleMatchType === 'regex') {
@@ -4828,7 +4833,9 @@
             class="flex flex-wrap gap-3 items-center border rounded px-3 py-2 bg-background text-sm"
           >
             <span class="text-xs text-muted-foreground">{matchTypeLabel(r.matchType)}</span>
-            <span class="font-mono flex-1 min-w-32 break-all">{r.pattern}</span>
+            <span class="font-mono flex-1 min-w-32 break-all">
+              {replaceDisplayUnsafeChars(r.pattern)}
+            </span>
             <span class="font-mono text-xs text-muted-foreground">→ {r.accountCode}</span>
             <span class="text-xs text-muted-foreground tabular-nums">
               {m.settings_rule_priority_short({ n: r.priority })}
@@ -4838,7 +4845,8 @@
             </span>
             <button
               type="button"
-              onclick={() => askDelete(r.pattern, () => deleteRule(r.id))}
+              onclick={() =>
+                askDelete(replaceDisplayUnsafeChars(r.pattern), () => deleteRule(r.id))}
               class="ml-auto text-xs text-muted-foreground hover:text-destructive"
             >
               {m.settings_action_delete()}

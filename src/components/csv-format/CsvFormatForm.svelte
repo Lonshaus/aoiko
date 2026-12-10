@@ -9,7 +9,8 @@
   import { parseCsv } from '../../lib/csv';
   import { decodeCsv } from '../../lib/encoding';
   import { formatBytesOverLimit, MAX_CSV_BYTES } from '../../lib/file-limit';
-  import { collidesWithBuiltin } from '../../domain/csv-formats-file';
+  import { collidesWithAny } from '../../domain/csv-formats-file';
+  import type { Skeleton } from '../../lib/confusables';
   import { definitionParser } from '../../parsers/_declarative/engine';
   import type { ParserDefinition, Side } from '../../parsers/_declarative/types';
   import {
@@ -20,6 +21,8 @@
   import {
     blankFormModel,
     ENCODING_LABEL,
+    appendDescriptionRef,
+    dropDescriptionRef,
     fromFormModel,
     switchHeaderMode,
     toFormModel,
@@ -32,11 +35,24 @@
     editing: boolean;
     custom: boolean;
     builtinDisplayNames: readonly string[];
+    otherCustomNames: readonly string[];
+    skeleton: Skeleton | null;
     onsave: (definition: ParserDefinition) => Promise<string | null>;
+    onsaveasnew?: ((definition: ParserDefinition) => Promise<string | null>) | undefined;
     ondiscard: () => void;
   }
 
-  let { initial, editing, custom, builtinDisplayNames, onsave, ondiscard }: Props = $props();
+  let {
+    initial,
+    editing,
+    custom,
+    builtinDisplayNames,
+    otherCustomNames,
+    skeleton,
+    onsave,
+    onsaveasnew,
+    ondiscard,
+  }: Props = $props();
 
   const SAMPLE_ROWS = 10;
   const PREVIEW_ROWS = 20;
@@ -51,7 +67,12 @@
   const validation = $derived(validateParserDefinition(fromFormModel(snapshot)));
   const problems = $derived(validation.ok ? [] : validation.problems);
   const dirty = $derived(JSON.stringify(snapshot) !== startJson);
-  const collides = $derived(custom && collidesWithBuiltin(model.displayName, builtinDisplayNames));
+  const collides = $derived(
+    custom && collidesWithAny(model.displayName, builtinDisplayNames, skeleton),
+  );
+  const duplicatesCustom = $derived(
+    custom && !collides && collidesWithAny(model.displayName, otherCustomNames, skeleton),
+  );
   const named = $derived(model.headerMode !== 'none');
   const selectedAccount = $derived(ledger.accounts.find((a) => a.code === model.accountCode));
 
@@ -192,18 +213,22 @@
   let saving = $state(false);
   let saveError = $state('');
 
-  async function save(e: SubmitEvent) {
-    e.preventDefault();
+  async function submit(handler: (definition: ParserDefinition) => Promise<string | null>) {
     if (!validation.ok || saving) {
       return;
     }
     saving = true;
     saveError = '';
     try {
-      saveError = (await onsave(validation.definition)) ?? '';
+      saveError = (await handler(validation.definition)) ?? '';
     } finally {
       saving = false;
     }
+  }
+
+  function save(e: SubmitEvent) {
+    e.preventDefault();
+    void submit(onsave);
   }
 
   const inputClass = 'w-full px-3 h-10 bg-background border rounded text-foreground';
@@ -259,6 +284,10 @@
       {#if collides}
         <p class="text-xs text-amber-700 dark:text-amber-400" role="status">
           {m.csv_format_collision_warning()}
+        </p>
+      {:else if duplicatesCustom}
+        <p class="text-xs text-amber-700 dark:text-amber-400" role="status">
+          {m.csv_format_collision_custom_warning()}
         </p>
       {/if}
       <div class="space-y-1">
@@ -440,6 +469,8 @@
         {problemId}
         {describedBy}
         onedit={schedulePreview}
+        onadd={() => appendDescriptionRef(model)}
+        onremove={(i) => dropDescriptionRef(model, i)}
         numeric={!named}
         list={named ? COLUMN_OPTIONS_ID : undefined}
       />
@@ -846,6 +877,17 @@
       >
         {m.csv_format_discard()}
       </button>
+      {#if onsaveasnew}
+        <button
+          type="button"
+          name="csvFormatSaveAsNew"
+          disabled={!validation.ok || saving}
+          onclick={() => void submit(onsaveasnew)}
+          class="px-4 h-11 border rounded hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          {m.csv_formats_save_as_new()}
+        </button>
+      {/if}
       <button
         type="submit"
         name="csvFormatSave"

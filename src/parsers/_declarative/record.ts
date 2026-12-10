@@ -23,6 +23,9 @@ export function isWellFormedFormatRecord(row: unknown): row is WellFormedFormatR
   if (typeof row !== 'object' || row === null || Array.isArray(row)) {
     return false;
   }
+  if (Object.getOwnPropertyDescriptor(row, '__proto__') !== undefined) {
+    return false;
+  }
   const own = new Map<string, unknown>();
   for (const key of FIELDS) {
     const descriptor = Object.getOwnPropertyDescriptor(row, key);
