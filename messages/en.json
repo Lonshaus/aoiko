@@ -884,7 +884,7 @@
   "csv_formats_custom_heading": "Custom formats",
   "csv_formats_custom_empty": "No custom formats yet.",
   "csv_formats_unusable_heading": "Unused CSV formats",
-  "csv_formats_unusable_notice": "Saved CSV formats that cannot be read or have a problem in their definition: {count}. An unreadable or faulty format is not used for import, but still counts toward the limit of {max} formats. You can delete it if you do not need it.",
+  "csv_formats_unusable_notice": "Saved CSV formats that cannot be read or have a problem in their definition: {count}. Unreadable or faulty formats are not used for import, but still count toward the limit of {max} formats. Formats you do not need can be deleted.",
   "csv_formats_unusable_unnamed": "(name unreadable)",
   "csv_formats_badge_edited": "Edited",
   "csv_formats_action_edit": "Edit",
