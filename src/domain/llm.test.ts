@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import {
   describeLlmError,
+  FENCED_JSON_RE,
   GeminiAdapter,
   isAbortError,
   hostOf,
@@ -11,6 +12,7 @@ import {
   OpenAICompatibleAdapter,
   pickDefaultGeminiModel,
 } from './llm';
+import { elapsedMs, randomStrings, TIME_LIMIT_MS } from './regex-differential.test-helper';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -383,5 +385,45 @@ describe('isAbortError', () => {
     expect(isAbortError(new LlmError('x'))).toBe(false);
     expect(isAbortError(null)).toBe(false);
     expect(isAbortError('AbortError')).toBe(false);
+  });
+});
+// 書き換える前の式。書き換えた式が呼び出し側の使う値で同じ結果を返すかを比べる基準にする。
+const OLD_FENCED_JSON_RE = /```(?:json)?\s*([\s\S]*?)```/;
+// parseLooseJson が使う値：一致の有無と、中身を trim() したもの
+function fencedUse(re: RegExp, text: string): string | null {
+  const m = text.match(re);
+  return m ? m[1]!.trim() : null;
+}
+
+describe('```json フェンスの式', () => {
+  test('元の式と同じ値を返す', () => {
+    const inputs = randomStrings(
+      ['```', '```json', 'json', 'js', '{', '}', '"a"', ':', '1', ' ', '\n', '\t', 'x', '`'],
+      184,
+    );
+    let matched = 0;
+    for (const s of inputs) {
+      const expected = fencedUse(OLD_FENCED_JSON_RE, s);
+      expect(fencedUse(FENCED_JSON_RE, s), JSON.stringify(s)).toBe(expected);
+      if (expected !== null) {
+        matched += 1;
+      }
+    }
+    expect(matched).toBeGreaterThan(5_000);
+  });
+
+  test('閉じの無い長い空白でも照合の手間が膨らまない', async () => {
+    mockFetch(() => ({
+      choices: [{ message: { content: '```json' + ' '.repeat(250_000) + 'x' } }],
+    }));
+    const a = new OpenAICompatibleAdapter('http://localhost:11434/v1', 'm');
+    const start = performance.now();
+    await expect(a.generateJson('x')).rejects.toBeInstanceOf(LlmError);
+    expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test('式だけでも照合の手間が膨らまない', () => {
+    const s = '```json' + ' '.repeat(250_000) + 'x';
+    expect(elapsedMs(() => s.match(FENCED_JSON_RE))).toBeLessThan(TIME_LIMIT_MS);
   });
 });

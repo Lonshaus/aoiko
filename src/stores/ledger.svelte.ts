@@ -133,6 +133,8 @@ class LedgerStore {
   currentYear = $state<number>(DEFAULT_YEAR);
   // 不動産所得を使うか（Settings.svelte のオプトイン設定、既定 false）。
   realEstateIncomeEnabled = $state<boolean>(false);
+  // 自作・編集した CSV 形式を使うか（Settings.svelte のオプトイン設定、既定 false）。
+  customCsvFormatsEnabled = $state<boolean>(false);
   inventoryItems = $state<InventoryItem[]>([]);
   // 部門タグ。既存の journalEntries.department に実際に使われている値の一覧
   // （入力補完用、マスタテーブルは持たない——軽量な自由記述タグのため）。
@@ -177,6 +179,12 @@ class LedgerStore {
         () => db.settings.get('realEstateIncomeEnabled'),
         (v) => {
           this.realEstateIncomeEnabled = v?.value === true;
+        },
+      ),
+      this.sub(
+        () => db.settings.get('customCsvFormatsEnabled'),
+        (v) => {
+          this.customCsvFormatsEnabled = v?.value === true;
         },
       ),
       this.sub(

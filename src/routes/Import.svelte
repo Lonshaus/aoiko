@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { commitImport, DuplicateImportError, type ImportRow } from '../domain/import';
+  import {
+    commitImport,
+    DuplicateImportError,
+    ImportFormatChangedError,
+    type ImportRow,
+  } from '../domain/import';
   import { recordRuleHit } from '../domain/rules';
+  import { displayPattern, invalidPatternList, shortPattern } from '../domain/rule-regex-display';
   import { shouldConfirmExternalSend } from '../domain/send-confirm';
   import { getSetting, setSetting } from '../lib/settings';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
@@ -10,8 +16,9 @@
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import DiscardCandidatesDialog from '../components/DiscardCandidatesDialog.svelte';
   import ScrollX from '../components/ScrollX.svelte';
-  import { PARSERS, findParser } from '../parsers';
+  import { sameFingerprint, type ResolvedFormat } from '../parsers/_declarative/resolve';
   import { analysis } from '../stores/analysis.svelte';
+  import { csvFormats } from '../stores/csv-formats.svelte';
   import {
     defaultTaxRateFor,
     importDraft,
@@ -49,7 +56,10 @@
     return () => analysis.leave('classify');
   });
 
-  const currentParser = $derived(findParser(draft.selectedParserName));
+  const currentParser = $derived(csvFormats.find(draft.selectedParserName)?.parser);
+  // 自作の形式は組み込みと似た名前を付けられるので、別のまとまりに分けて並べる。
+  const builtinFormats = $derived(csvFormats.available.filter((f) => f.origin !== 'custom'));
+  const customFormats = $derived(csvFormats.available.filter((f) => f.origin === 'custom'));
   const knownAccount = $derived(
     currentParser ? ledger.accounts.find((a) => a.code === currentParser.accountCode) : null,
   );
@@ -66,6 +76,21 @@
   const totalPages = $derived(pageCount(draft.rows.length, PAGE_SIZE));
   const currentPage = $derived(clampPage(draft.page, draft.rows.length, PAGE_SIZE));
   const pageRange = $derived(pageBounds(draft.rows.length, PAGE_SIZE, currentPage));
+  function formatLabel(format: ResolvedFormat): string {
+    if (format.origin === 'edited') {
+      return `${format.parser.displayName}${m.import_format_suffix_edited()}`;
+    }
+    if (format.origin === 'custom') {
+      return `${format.parser.displayName}${m.import_format_suffix_custom()}`;
+    }
+    return format.parser.displayName;
+  }
+  const invalidPatternsText = $derived.by(() => {
+    const { shown, more } = invalidPatternList(draft.invalidRegexPatterns);
+    return (more > 0 ? [...shown, m.import_regex_invalid_more({ count: more })] : shown).join(
+      ' / ',
+    );
+  });
   const pageRows = $derived(
     draft.rows
       .slice(pageRange.start, pageRange.end)
@@ -206,17 +231,28 @@
       pending.input.value = '';
     }
   }
-
+  // 確認ダイアログを待つ間に形式が変わることがあるので、書き込む内容は最初の await の前に控え、
+  // 取込元の名前と既知側科目は読み込んだときの形式から渡す。
   async function submit() {
-    if (!currentParser) {
+    const loaded = draft.loadedFormat;
+    if (
+      !currentParser ||
+      loaded === null ||
+      !draft.isLoadedFormatCurrent() ||
+      draft.missingAccount !== null
+    ) {
       return;
     }
+    const rows = draft.rows;
+    const fileName = draft.fileName;
+    const fileHash = draft.fileHash;
+    const knownSubAccountId = draft.knownSubAccountId;
     draft.importing = true;
     draft.error = '';
     draft.success = '';
     try {
-      const excludedCount = draft.rows.filter((r) => r.amountIssue !== undefined).length;
-      const importRows: ImportRow[] = draft.rows.map((r) => ({
+      const excludedCount = rows.filter((r) => r.amountIssue !== undefined).length;
+      const importRows: ImportRow[] = rows.map((r) => ({
         transaction: r.transaction,
         counterpartAccountCode: r.counterpartAccountCode,
         ...(r.counterpartSubAccountId
@@ -232,20 +268,28 @@
       if (!consent) {
         return;
       }
+      // 待つ間に形式が変わっていれば、下書きはもう破棄されている。
+      if (
+        draft.loadedFormat === null ||
+        !sameFingerprint(draft.loadedFormat, loaded) ||
+        !draft.isLoadedFormatCurrent()
+      ) {
+        return;
+      }
       const result = await commitImport(
         {
-          parserName: currentParser.name,
-          fileName: draft.fileName,
-          fileHash: draft.fileHash,
-          knownAccountCode: currentParser.accountCode,
-          ...(draft.knownSubAccountId ? { knownSubAccountId: draft.knownSubAccountId } : {}),
+          parserName: loaded.name,
+          fileName,
+          fileHash,
+          knownAccountCode: loaded.accountCode,
+          ...(knownSubAccountId ? { knownSubAccountId } : {}),
         },
         importRows,
-        { allowedFiledYears: consent },
+        { allowedFiledYears: consent, expectedFormat: loaded },
       );
       // 採用されたルールの hitCount をインクリメント
       const ruleIds = new Set(
-        draft.rows
+        rows
           .filter(
             (r) => !r.skip && r.matchedRuleId.length > 0 && r.counterpartAccountCode.length > 0,
           )
@@ -260,7 +304,9 @@
           : m.import_success({ count: result.entryCount });
       draft.reset();
     } catch (e) {
-      if (e instanceof DuplicateImportError) {
+      if (e instanceof ImportFormatChangedError) {
+        draft.discardForFormatChange();
+      } else if (e instanceof DuplicateImportError) {
         draft.error = e.message;
       } else {
         draft.error = e instanceof Error ? e.message : String(e);
@@ -289,9 +335,16 @@
           onchange={(e) => handleParserChange((e.target as HTMLSelectElement).value)}
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
         >
-          {#each PARSERS as p (p.name)}
-            <option value={p.name}>{p.displayName}</option>
+          {#each builtinFormats as format (format.parser.name)}
+            <option value={format.parser.name}>{formatLabel(format)}</option>
           {/each}
+          {#if customFormats.length > 0}
+            <optgroup label={m.csv_formats_custom_heading()}>
+              {#each customFormats as format (format.parser.name)}
+                <option value={format.parser.name}>{formatLabel(format)}</option>
+              {/each}
+            </optgroup>
+          {/if}
         </select>
       </label>
       {#if knownAccount}
@@ -326,12 +379,26 @@
             {m.import_file_selected({ name: draft.fileName })}
           </span>
         {/if}
+        {#if draft.regexRunning}
+          <span class="text-xs text-muted-foreground mt-1 block" role="status">
+            {m.import_regex_running()}
+          </span>
+        {/if}
       </label>
     </div>
 
+    {#if draft.missingAccount}
+      <div
+        class="border border-destructive bg-destructive/10 text-destructive rounded-lg px-4 py-2 text-sm"
+        role="alert"
+      >
+        {draft.missingAccountMessage}
+      </div>
+    {/if}
     {#if draft.error}
       <div
         class="border border-destructive bg-destructive/10 text-destructive rounded-lg px-4 py-2 text-sm"
+        role="alert"
       >
         {draft.error}
       </div>
@@ -366,6 +433,44 @@
         ⚠ {draft.duplicateNotice}
       </div>
     {/if}
+    {#if draft.ruleTimeouts.length > 0}
+      <div
+        class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm space-y-1"
+        role="alert"
+      >
+        {#each draft.ruleTimeouts as timeout, i (i)}
+          <p>
+            ⚠ {m.import_regex_timeout_warning({
+              pattern: displayPattern(timeout.pattern),
+              count: timeout.count,
+            })}
+          </p>
+        {/each}
+      </div>
+    {/if}
+    {#if draft.regexUnavailable}
+      <div
+        class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm"
+        role="alert"
+      >
+        ⚠ {m.import_regex_unavailable_warning()}
+      </div>
+    {/if}
+    {#if draft.invalidRegexPatterns.length > 0}
+      <div class="border rounded-lg px-4 py-2 text-sm text-muted-foreground">
+        {m.import_regex_invalid_note({ patterns: invalidPatternsText })}
+      </div>
+    {/if}
+    {#if draft.missingColumns.length > 0}
+      <div
+        class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm"
+        data-testid="import-missing-columns"
+      >
+        ⚠ {m.import_missing_columns_notice({
+          columns: draft.missingColumns.map((c) => shortPattern(c)).join(', '),
+        })}
+      </div>
+    {/if}
     {#if draft.parserChangedNotice}
       <div
         class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm"
@@ -388,7 +493,7 @@
         <button
           type="button"
           onclick={classifyRemainingWithLlm}
-          disabled={running || busyOther}
+          disabled={running || busyOther || draft.missingAccount !== null}
           class="px-3 py-1 border rounded hover:bg-accent disabled:opacity-50"
         >
           {running ? m.import_llm_button_running() : m.import_llm_button()}
@@ -414,13 +519,13 @@
       </div>
 
       <ScrollX>
-        <table class="w-full min-w-[916px] table-fixed text-sm">
+        <table class="w-full min-w-[1028px] table-fixed text-sm">
           <thead>
             <tr class="text-xs text-muted-foreground">
               <th class="text-left font-normal px-3 py-2 w-[6.5rem]">{m.journal_th_date()}</th>
               <th class="text-left font-normal px-3 py-2">{m.journal_th_description()}</th>
               <th class="text-right font-normal px-3 py-2 w-[7.5rem]">{m.journal_th_amount()}</th>
-              <th class="text-left font-normal px-3 py-2 w-64">{m.import_th_counterpart()}</th>
+              <th class="text-left font-normal px-3 py-2 w-[23rem]">{m.import_th_counterpart()}</th>
               <th class="text-left font-normal px-3 py-2 w-36">{m.import_th_tax()}</th>
               <th class="text-center font-normal px-3 py-2 w-[3.5rem]">{m.import_th_skip()}</th>
             </tr>
@@ -469,7 +574,7 @@
                       ariaLabel={m.import_th_counterpart()}
                       onchange={() => onCounterpartAccountChange(row)}
                       disabled={row.skip}
-                      class="w-48 shrink-0 px-2 py-1 bg-background border rounded text-foreground text-sm disabled:opacity-50"
+                      class="w-72 shrink-0 px-2 py-1 bg-background border rounded text-foreground text-sm disabled:opacity-50"
                     />
                     {#if row.matchedRuleId}
                       <span
@@ -501,6 +606,15 @@
                       </span>
                     {/if}
                   </div>
+                  <!-- 相手科目を選んだら印は消すが、AI の分類対象に戻さないためフラグは残す -->
+                  {#if row.ruleUndetermined && !row.counterpartAccountCode}
+                    <span
+                      class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                      title={m.import_badge_rule_undetermined_title()}
+                    >
+                      {m.import_badge_rule_undetermined()}
+                    </span>
+                  {/if}
                   {#if subs.length > 0}
                     <select
                       bind:value={row.counterpartSubAccountId}
@@ -602,7 +716,7 @@
         <button
           type="button"
           onclick={submit}
-          disabled={draft.importing || validCount === 0}
+          disabled={draft.importing || validCount === 0 || draft.missingAccount !== null}
           class="px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50"
         >
           {draft.importing ? m.import_submit_running() : m.import_submit({ count: validCount })}

@@ -13,6 +13,10 @@ export interface RestoreNotice {
   tables: number;
   rows: number;
   missingBlobCount: number;
+  // 復元しなかった CSV 形式と、自作の形式として復元した CSV 形式の件数。これらを持たない
+  // バージョンで預けた通知も読めるよう省略可にする。
+  csvFormatsSkipped?: number;
+  csvFormatsConverted?: number;
 }
 
 function isRestoreNotice(v: unknown): v is RestoreNotice {
@@ -25,6 +29,21 @@ function isRestoreNotice(v: unknown): v is RestoreNotice {
     typeof o.rows === 'number' &&
     typeof o.missingBlobCount === 'number'
   );
+}
+// 数値でない省略可の欄は捨てる。
+function toRestoreNotice(o: RestoreNotice): RestoreNotice {
+  const notice: RestoreNotice = {
+    tables: o.tables,
+    rows: o.rows,
+    missingBlobCount: o.missingBlobCount,
+  };
+  if (typeof o.csvFormatsSkipped === 'number') {
+    notice.csvFormatsSkipped = o.csvFormatsSkipped;
+  }
+  if (typeof o.csvFormatsConverted === 'number') {
+    notice.csvFormatsConverted = o.csvFormatsConverted;
+  }
+  return notice;
 }
 
 export function stashRestoreNotice(notice: RestoreNotice): void {
@@ -48,7 +67,7 @@ export function takeRestoreNotice(): RestoreNotice | null {
   }
   try {
     const parsed: unknown = JSON.parse(raw);
-    return isRestoreNotice(parsed) ? parsed : null;
+    return isRestoreNotice(parsed) ? toRestoreNotice(parsed) : null;
   } catch {
     return null;
   }

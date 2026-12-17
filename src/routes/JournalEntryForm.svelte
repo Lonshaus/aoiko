@@ -9,7 +9,7 @@
   import { todayISO } from '../lib/date';
   import { assignInputString } from '../lib/number-input';
   import { newId } from '../lib/id';
-  import { formatBytes, MAX_IMAGE_BYTES } from '../lib/file-limit';
+  import { formatBytesOverLimit, MAX_IMAGE_BYTES } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
   import { getSetting, setSetting } from '../lib/settings';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
@@ -218,9 +218,9 @@
       return;
     }
     if (f.size > MAX_IMAGE_BYTES) {
+      const sizes = formatBytesOverLimit(f.size, MAX_IMAGE_BYTES);
       attachmentError = m.common_file_too_large({
-        size: formatBytes(f.size),
-        limit: formatBytes(MAX_IMAGE_BYTES),
+        ...sizes,
       });
       input.value = '';
       return;

@@ -134,4 +134,32 @@ describe('AccountSelect', () => {
     expect(changeCount).toBe(1);
     expect(select.value).toBe('103');
   });
+
+  it('ariaInvalid・ariaDescribedby を渡すと select に付く', () => {
+    const select = mountSelect({
+      value: '',
+      groups,
+      ariaInvalid: 'true',
+      ariaDescribedby: 'problem-0 problem-1',
+    });
+    expect(select.getAttribute('aria-invalid')).toBe('true');
+    expect(select.getAttribute('aria-describedby')).toBe('problem-0 problem-1');
+  });
+
+  it('ariaInvalid・ariaDescribedby を渡さなければ属性を出さない', () => {
+    const select = mountSelect({ value: '102', groups, ariaLabel: '科目' });
+    expect(select.hasAttribute('aria-invalid')).toBe(false);
+    expect(select.hasAttribute('aria-describedby')).toBe(false);
+  });
+
+  it('undefined を渡しても属性を出さない', () => {
+    const select = mountSelect({
+      value: '',
+      groups,
+      ariaInvalid: undefined,
+      ariaDescribedby: undefined,
+    });
+    expect(select.hasAttribute('aria-invalid')).toBe(false);
+    expect(select.hasAttribute('aria-describedby')).toBe(false);
+  });
 });

@@ -72,10 +72,13 @@ const { parserA, parserB, parserC, parserD, parserE } = vi.hoisted(() => {
   return { parserA, parserB, parserC, parserD, parserE };
 });
 
-vi.mock('../parsers', () => ({
-  PARSERS: [parserA, parserB, parserC, parserD, parserE],
-  findParser: (name: string) =>
-    [parserA, parserB, parserC, parserD, parserE].find((p) => p.name === name) ?? null,
+vi.mock('../stores/csv-formats.svelte', async () => {
+  const { FakeCsvFormatsStore } = await import('../stores/csv-formats.test-helper');
+  return { csvFormats: new FakeCsvFormatsStore([parserA, parserB, parserC, parserD, parserE]) };
+});
+vi.mock('../db/year-accounts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../db/year-accounts')>()),
+  findYearsMissingAccount: async () => [],
 }));
 // 失敗行数表示テスト専用。ローカルエンジンの分類結果を模し、確認ダイアログを経由させない external: false。
 vi.mock('../lib/llm-adapter', () => {
