@@ -1379,7 +1379,7 @@ describe('保存や読み込みが遅いとき', () => {
     expect(q('[name="csvFormatSaveAsNew"]')).toBeNull();
   });
 
-  test('破棄の確認中に保存が終わったら、確認も閉じて一覧は元の位置のまま', async () => {
+  test('破棄の確認中に保存が終わったら、確認も閉じて元の位置の一覧を操作できる', async () => {
     await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
     await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
     await mountRoute();
@@ -1396,7 +1396,9 @@ describe('保存や読み込みが遅いとき', () => {
     await settle();
     expect(window.scrollY).toBe(640);
     expect(document.body.style.overflow).not.toBe('hidden');
+    expect(document.body.style.pointerEvents).not.toBe('none');
     expect(c().textContent).toContain(m.csv_formats_saved());
+    await openEditor(CUSTOM_ID);
   });
 
   test('破棄の後に出した削除の確認は、前の保存が終わっても閉じない', async () => {
