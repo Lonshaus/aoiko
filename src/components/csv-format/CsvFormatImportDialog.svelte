@@ -47,19 +47,28 @@
         >
           <div class="font-medium break-all">{entry.displayName}</div>
           {#if entry.collides}
-            <div class="text-xs font-semibold text-destructive">
+            <div
+              class="text-xs font-semibold text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300"
+            >
               {m.csv_formats_import_collision()}
             </div>
           {/if}
           {#if entry.duplicates}
-            <div class="text-xs font-semibold text-destructive">
+            <div
+              class="text-xs font-semibold text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300"
+            >
               {m.csv_formats_import_duplicate()}
             </div>
           {/if}
           <div class="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
             <span>{m.csv_format_field_account()}</span>
             <span class="font-mono">{entry.accountCode}</span>
-            <span class:text-destructive={entry.accountName === null}>
+            <span
+              class={[
+                entry.accountName === null &&
+                  'text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300',
+              ]}
+            >
               {entry.accountName ?? m.csv_format_account_not_in_chart()}
             </span>
           </div>

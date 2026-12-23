@@ -1221,3 +1221,167 @@ describe('大きすぎる見本の文', () => {
     expect(c().textContent).toContain(m.common_file_too_large(sizes));
   });
 });
+
+describe('保存中の入力', () => {
+  function pendingSave(): (result: string | null) => void {
+    let finish = (_: string | null): void => {};
+    onsave.mockImplementation(
+      () =>
+        new Promise<string | null>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    return (result) => finish(result);
+  }
+
+  function nameInput(): HTMLInputElement {
+    return field('csvFormatDisplayName');
+  }
+
+  function submitForm(): void {
+    c().querySelector('form')!.requestSubmit();
+    flushSync();
+  }
+
+  test('保存中は欄を受け付けず、破棄は使える。失敗したら入力と元のフォーカスを戻す', async () => {
+    mountForm(SIMPLE);
+    const finish = pendingSave();
+    nameInput().focus();
+    setValue('csvFormatDisplayName', '入力した名前');
+    submitForm();
+    expect(nameInput().closest('[inert]')).not.toBeNull();
+    expect(document.activeElement).not.toBe(nameInput());
+    expect(button('csvFormatDiscard').closest('[inert]')).toBeNull();
+    expect(button('csvFormatDiscard').disabled).toBe(false);
+    finish('保存に失敗しました');
+    await waitFor(() => document.activeElement === nameInput());
+    expect(nameInput().closest('[inert]')).toBeNull();
+    expect(nameInput().value).toBe('入力した名前');
+  });
+
+  test('失敗の文が無くても編集が続くなら、入力できる状態とフォーカスを戻す', async () => {
+    mountForm(SIMPLE);
+    const finish = pendingSave();
+    nameInput().focus();
+    submitForm();
+    finish(null);
+    await waitFor(() => document.activeElement === nameInput());
+    expect(nameInput().closest('[inert]')).toBeNull();
+  });
+
+  test('保存中に別の場所へ移したフォーカスは奪わない', async () => {
+    mountForm(SIMPLE);
+    const finish = pendingSave();
+    nameInput().focus();
+    submitForm();
+    button('csvFormatDiscard').focus();
+    finish('保存に失敗しました');
+    await waitFor(() => nameInput().closest('[inert]') === null);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(document.activeElement).toBe(button('csvFormatDiscard'));
+  });
+});
+
+describe('見本の読み込みの失敗', () => {
+  test('ファイルが読めなければ、その旨を出す', async () => {
+    mountForm(SIMPLE);
+    const file = new File(['x'], 's.csv', { type: 'text/csv' });
+    vi.spyOn(file, 'arrayBuffer').mockRejectedValue(new Error('読めない'));
+    dispatchFile(file);
+    await waitFor(() => (c().textContent ?? '').includes(m.csv_formats_import_unreadable()));
+  });
+});
+
+describe('続けて選んだ見本ファイル', () => {
+  // ファイルの中身が届くのを止める
+  function slowSample(text: string): { file: File; arrive: () => void; fail: () => void } {
+    const file = new File([text], 'slow.csv', { type: 'text/csv' });
+    let resolve = (_: ArrayBuffer): void => {};
+    let reject = (_: Error): void => {};
+    vi.spyOn(file, 'arrayBuffer').mockReturnValue(
+      new Promise<ArrayBuffer>((ok, ng) => {
+        resolve = ok;
+        reject = ng;
+      }),
+    );
+    return {
+      file,
+      arrive: () => resolve(new TextEncoder().encode(text).buffer),
+      fail: () => reject(new Error('読めない')),
+    };
+  }
+
+  function csvFile(text: string): File {
+    return new File([text], 'sample.csv', { type: 'text/csv' });
+  }
+
+  const FIRST = '日付,内容,金額\n2026/04/01,先のファイル,100';
+  const LAST = '日付,内容,金額\n2026/04/02,後のファイル,200';
+
+  function sampleText(): string {
+    return c().querySelector('[data-testid="csv-format-sample"]')?.textContent ?? '';
+  }
+
+  async function settle(): Promise<void> {
+    await new Promise((r) => setTimeout(r, 400));
+    flushSync();
+  }
+
+  test.each(['arrive', 'fail'] as const)(
+    '先のファイルが後から終わっても、後のファイルだけを扱う（%s）',
+    async (outcome) => {
+      mountForm(SIMPLE);
+      const first = slowSample(FIRST);
+      dispatchFile(first.file);
+      dispatchFile(csvFile(LAST));
+      await waitFor(() => sampleText().includes('後のファイル'));
+      first[outcome]();
+      await settle();
+      expect(sampleText()).toContain('後のファイル');
+      expect(sampleText()).not.toContain('先のファイル');
+      expect(c().textContent).not.toContain(m.csv_formats_import_unreadable());
+    },
+  );
+
+  test('後のファイルが大きすぎるときは、その失敗だけを出す', async () => {
+    mountForm(SIMPLE);
+    const first = slowSample(FIRST);
+    dispatchFile(first.file);
+    const large = csvFile(LAST);
+    Object.defineProperty(large, 'size', { value: MAX_CSV_BYTES + 1 });
+    dispatchFile(large);
+    const message = m.common_file_too_large(formatBytesOverLimit(MAX_CSV_BYTES + 1, MAX_CSV_BYTES));
+    first.arrive();
+    await settle();
+    expect(c().textContent).toContain(message);
+    expect(c().querySelector('[data-testid="csv-format-sample"]')).toBeNull();
+    expect(c().querySelector('[data-testid="csv-format-preview"]')).toBeNull();
+  });
+
+  test('後のファイルが読めないときは、先のファイルが後から届いても失敗の文のまま', async () => {
+    mountForm(SIMPLE);
+    const first = slowSample(FIRST);
+    const second = slowSample(LAST);
+    dispatchFile(first.file);
+    dispatchFile(second.file);
+    second.fail();
+    await settle();
+    first.arrive();
+    await settle();
+    expect(c().textContent).toContain(m.csv_formats_import_unreadable());
+    expect(c().querySelector('[data-testid="csv-format-sample"]')).toBeNull();
+    expect(c().querySelector('[data-testid="csv-format-preview"]')).toBeNull();
+  });
+
+  test('画面を閉じた後に届いたファイルは、読み取りの予約もしない', async () => {
+    mountForm(SIMPLE);
+    const first = slowSample(FIRST);
+    dispatchFile(first.file);
+    unmount(instance!);
+    instance = undefined;
+    const timer = vi.spyOn(globalThis, 'setTimeout');
+    first.arrive();
+    await settle();
+    expect(timer.mock.calls.filter(([, delay]) => delay === 300)).toEqual([]);
+  });
+});

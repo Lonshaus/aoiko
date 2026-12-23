@@ -200,3 +200,100 @@ describe('設定に関わらない保存済みの形式', () => {
     expect(store.unusable.map((u) => u.id)).toEqual([CUSTOM_ID]);
   });
 });
+
+describe('refresh', () => {
+  // 次の 1 回だけ、設定の読み取りを開くまで止める。行はその時点ですでに読み終えている
+  function holdNextRead(): { open: () => void; held: () => boolean } {
+    let open = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const original = db.settings.get.bind(db.settings);
+    const spy = vi.spyOn(db.settings, 'get').mockImplementationOnce((async (key: string) => {
+      await gate;
+      return original(key);
+    }) as never);
+    return { open, held: () => spy.mock.calls.length > 0 };
+  }
+
+  async function readyStore(): Promise<void> {
+    await setSetting('customCsvFormatsEnabled', true);
+    store = createCsvFormatsStore();
+    await store.whenReady();
+  }
+
+  test('解決した時点で最新の行が反映され、onChange も呼ばれる', async () => {
+    await readyStore();
+    const listener = vi.fn();
+    store!.onChange(listener);
+    await db.csvFormats.add(customRecord());
+    await store!.refresh();
+    expect(names()).toContain(CUSTOM_ID);
+    expect(listener).toHaveBeenCalled();
+  });
+
+  test('先に始めた読み取りが後から終わっても、古い一覧に戻さない', async () => {
+    await readyStore();
+    const read = holdNextRead();
+    const older = store!.refresh();
+    await waitFor(read.held);
+    await db.csvFormats.add(customRecord());
+    await waitFor(() => names().includes(CUSTOM_ID));
+    read.open();
+    await older;
+    expect(names()).toContain(CUSTOM_ID);
+  });
+
+  test('refresh の後に届く古い liveQuery の結果は使わない', async () => {
+    await readyStore();
+    const read = holdNextRead();
+    await db.csvFormats.add(customRecord(1));
+    await waitFor(read.held);
+    await db.csvFormats.put(customRecord(2));
+    await store!.refresh();
+    const seen: (number | undefined)[] = [];
+    store!.onChange(() => seen.push(store!.find(CUSTOM_ID)?.updatedAt));
+    read.open();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(store!.find(CUSTOM_ID)?.updatedAt).toBe(2);
+    expect(seen).not.toContain(1);
+  });
+
+  test('dispose の後は読まず、何も変えない', async () => {
+    await readyStore();
+    const listener = vi.fn();
+    store!.onChange(listener);
+    store!.dispose();
+    await db.csvFormats.add(customRecord());
+    const toArray = vi.spyOn(db.csvFormats, 'toArray');
+    await store!.refresh();
+    expect(toArray).not.toHaveBeenCalled();
+    expect(names()).toEqual(BUILTIN_NAMES);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  test('読み取りの途中で dispose されたら反映しない', async () => {
+    await readyStore();
+    await db.csvFormats.add(customRecord());
+    await waitFor(() => names().includes(CUSTOM_ID));
+    await db.csvFormats.delete(CUSTOM_ID);
+    await waitFor(() => !names().includes(CUSTOM_ID));
+    const read = holdNextRead();
+    await db.csvFormats.add(customRecord());
+    await waitFor(read.held);
+    const pending = store!.refresh();
+    store!.dispose();
+    const before = names();
+    read.open();
+    await pending;
+    expect(names()).toEqual(before);
+  });
+
+  test('読み取りに失敗しても拒否せず、一覧と error はそのまま', async () => {
+    await readyStore();
+    vi.spyOn(db.csvFormats, 'toArray').mockRejectedValueOnce(new Error('読めない'));
+    await expect(store!.refresh()).resolves.toBeUndefined();
+    expect(names()).toEqual(BUILTIN_NAMES);
+    expect(store!.error).toBeNull();
+  });
+});

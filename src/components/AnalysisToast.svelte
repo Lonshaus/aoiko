@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { router } from '../router.svelte';
   import { analysis, ANALYSIS_ROUTE, type AnalysisKind } from '../stores/analysis.svelte';
   import { updateCard } from '../stores/update-card.svelte';
+  import { analysisToastStack } from '../stores/analysis-toast.svelte';
   import { m } from '../paraglide/messages';
 
   const SCREEN_NAME: Record<AnalysisKind, () => string> = {
@@ -10,6 +12,11 @@
     classify: m.nav_import,
   };
 
+  analysisToastStack.isShown = () => analysis.notices.length > 0;
+  onDestroy(() => {
+    analysisToastStack.isShown = null;
+  });
+
   function open(id: number, kind: AnalysisKind) {
     analysis.dismissNotice(id);
     router.goto(ANALYSIS_ROUTE[kind]);
@@ -17,6 +24,7 @@
 </script>
 
 <div
+  bind:offsetHeight={analysisToastStack.height}
   role="status"
   aria-live="polite"
   class="print:hidden pointer-events-none fixed inset-x-0 bottom-0 z-30 flex flex-col items-center gap-2 px-4"

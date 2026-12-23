@@ -65,13 +65,18 @@
           onedit?.();
         }}
         aria-label={m.csv_format_remove_aria({ label, n: i + 1 })}
-        class="text-destructive hover:opacity-70 text-xs px-2 h-10 disabled:opacity-30 disabled:cursor-not-allowed"
+        class="text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300 hover:underline text-xs px-2 h-10 disabled:opacity-30 disabled:cursor-not-allowed"
       >
         ✕
       </button>
     </div>
     {#each problemsAt(itemPath) as text, j (j)}
-      <p id={problemId(itemPath, j)} class="text-xs text-destructive">{text}</p>
+      <p
+        id={problemId(itemPath, j)}
+        class="text-xs text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300"
+      >
+        {text}
+      </p>
     {/each}
   {/each}
   <button
@@ -89,6 +94,11 @@
     + {m.csv_format_add_row()}
   </button>
   {#each problemsAt(path) as text, j (j)}
-    <p id={problemId(path, j)} class="text-xs text-destructive">{text}</p>
+    <p
+      id={problemId(path, j)}
+      class="text-xs text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300"
+    >
+      {text}
+    </p>
   {/each}
 </div>

@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import Dexie from 'dexie';
 import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
 import type { CsvFormatRecord } from '../db/types';
@@ -40,6 +41,8 @@ vi.mock('../lib/save-file', async (importOriginal) => ({
 const { default: CsvFormats } = await import('./CsvFormats.svelte');
 const { createCsvFormatsStore } = await import('../stores/csv-formats.svelte');
 const { ledger } = await import('../stores/ledger.svelte');
+const { updateCard } = await import('../stores/update-card.svelte');
+const { analysisToastStack } = await import('../stores/analysis-toast.svelte');
 
 const CUSTOM_ID = 'custom-00000000-0000-4000-8000-000000000001';
 const ORPHAN_ID = 'builtin:old-bank';
@@ -775,6 +778,930 @@ describe('機能がオフになった・行が消えた場合の編集', () => {
     expect(rows[0]!.definition).toEqual({ ...SIMPLE, displayName: '消えた形式の続き' });
     expect(c().textContent).toContain(m.csv_formats_saved());
     expect(hasUnsavedChanges()).toBe(false);
+  });
+});
+
+describe('編集画面のスクロール位置', () => {
+  async function openAt(y: number, open: () => void): Promise<void> {
+    window.scrollTo(0, y);
+    expect(window.scrollY).toBe(y);
+    open();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null && window.scrollY === 0);
+  }
+
+  async function expectListAt(y: number): Promise<void> {
+    await waitFor(() => q('#csvFormatBuiltinList') !== null && window.scrollY === y);
+  }
+
+  async function mountWithCustom(): Promise<void> {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+  }
+
+  afterEach(() => {
+    window.scrollTo(0, 0);
+  });
+
+  test.each([
+    ['組み込み', 'paypay'],
+    ['保存済み', CUSTOM_ID],
+  ])('%sの形式は先頭で開き、変更せずに破棄すると元の位置へ戻る', async (_, name) => {
+    await mountWithCustom();
+    await openAt(640, () => btn('csvFormatEdit', name).click());
+    window.scrollTo(0, 900);
+    btn('csvFormatDiscard').click();
+    await expectListAt(640);
+  });
+
+  test('新規作成は先頭で開き、保存すると元の位置へ戻る', async () => {
+    await mountRoute();
+    setValue('csvFormatNewBase', 'paypay');
+    await openAt(120, () => btn('csvFormatNew').click());
+    setValue('csvFormatDisplayName', 'PayPay の写し');
+    window.scrollTo(0, 900);
+    btn('csvFormatSave').click();
+    await expectListAt(120);
+  });
+
+  test('別の場所で行が消えた後に新しい形式として保存しても、元の位置へ戻る', async () => {
+    await mountWithCustom();
+    await openAt(480, () => btn('csvFormatEdit', CUSTOM_ID).click());
+    setValue('csvFormatDisplayName', '消えた形式の続き');
+    await db.csvFormats.delete(CUSTOM_ID);
+    btn('csvFormatSave').click();
+    await waitFor(() => q('[name="csvFormatSaveAsNew"]') !== null);
+    window.scrollTo(0, 900);
+    btn('csvFormatSaveAsNew').click();
+    await expectListAt(480);
+  });
+
+  test('破棄の確認を取り消すと位置は動かず、確定すると元の位置へ戻る', async () => {
+    await mountWithCustom();
+    await openAt(640, () => btn('csvFormatEdit', CUSTOM_ID).click());
+    setValue('csvFormatDisplayName', '変更');
+    window.scrollTo(0, 900);
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogCancel').click();
+    flushSync();
+    await waitFor(() => dialog() === null);
+    expect(window.scrollY).toBe(900);
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogConfirm').click();
+    await expectListAt(640);
+  });
+
+  test('読み込みが重なって二度開いても、一覧の位置を保つ', async () => {
+    await mountWithCustom();
+    await openAt(640, () => {
+      btn('csvFormatEdit', CUSTOM_ID).click();
+      btn('csvFormatEdit', CUSTOM_ID).click();
+    });
+    // 二度目の読み込みが終わるのを待つ
+    await new Promise((r) => setTimeout(r, 100));
+    btn('csvFormatDiscard').click();
+    await expectListAt(640);
+  });
+});
+
+describe('画面を離れた後', () => {
+  async function mountWithCustom(): Promise<void> {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+  }
+
+  test('保存済みの形式の読み込みが後から終わっても、移った先をスクロールしない', async () => {
+    await mountWithCustom();
+    const scrollTo = vi.spyOn(window, 'scrollTo');
+    const get = vi.spyOn(db.csvFormats, 'get');
+    btn('csvFormatEdit', CUSTOM_ID).click();
+    unmountRoute();
+    await waitFor(() => get.mock.results.length === 1);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  test('保存が後から終わっても、移った先をスクロールしない', async () => {
+    await mountWithCustom();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '離れる直前に保存');
+    const scrollTo = vi.spyOn(window, 'scrollTo');
+    btn('csvFormatSave').click();
+    unmountRoute();
+    await waitForDb(
+      async () =>
+        (await db.csvFormats.get(CUSTOM_ID))?.definition.displayName === '離れる直前に保存',
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe('保存後の一覧の反映', () => {
+  function holdRefresh(): { open: () => void; calls: () => number } {
+    let open = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const original = holder.store!.refresh.bind(holder.store);
+    const spy = vi.spyOn(holder.store!, 'refresh').mockImplementation(async () => {
+      await gate;
+      await original();
+    });
+    return { open, calls: () => spy.mock.calls.length };
+  }
+
+  async function editCustom(): Promise<void> {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '反映を待つ銀行');
+  }
+
+  test('反映が終わるまで閉じず、二度押しても 1 件だけ保存し、閉じた時点で一覧に出ている', async () => {
+    await mountRoute();
+    setValue('csvFormatNewBase', 'paypay');
+    btn('csvFormatNew').click();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+    const refresh = holdRefresh();
+    btn('csvFormatSave').click();
+    await waitFor(() => refresh.calls() === 1);
+    expect(btn('csvFormatSave').disabled).toBe(true);
+    btn('csvFormatSave').click();
+    expect(q('#csvFormatBuiltinList')).toBeNull();
+    refresh.open();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    expect(c().querySelectorAll('#csvFormatCustomList > li')).toHaveLength(1);
+    expect(await db.csvFormats.count()).toBe(1);
+    expect(refresh.calls()).toBe(1);
+  });
+
+  test('反映の読み取りに失敗しても、保存できたものとして閉じる', async () => {
+    await editCustom();
+    vi.spyOn(db.settings, 'get').mockRejectedValue(new Error('読めない'));
+    await save();
+    expect(c().textContent).toContain(m.csv_formats_saved());
+    expect(q('[role="alert"]')).toBeNull();
+    expect((await db.csvFormats.get(CUSTOM_ID))!.definition.displayName).toBe('反映を待つ銀行');
+  });
+
+  test('反映を待つ間に画面を離れても、スクロールしない', async () => {
+    await editCustom();
+    const refresh = holdRefresh();
+    const scrollTo = vi.spyOn(window, 'scrollTo');
+    btn('csvFormatSave').click();
+    await waitFor(() => refresh.calls() === 1);
+    unmountRoute();
+    refresh.open();
+    await new Promise((r) => setTimeout(r, 100));
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe('保存や読み込みが遅いとき', () => {
+  // csvFormats への書き込みを握ったままにして、保存を終わらせない。before は握る側で先に行う
+  function holdWrites(before: () => Promise<unknown> = async () => {}): () => Promise<void> {
+    let open = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const held = db.transaction('rw', db.csvFormats, async () => {
+      await before();
+      await Dexie.waitFor(gate);
+    });
+    return async () => {
+      open();
+      await held;
+    };
+  }
+
+  async function settle(): Promise<void> {
+    await new Promise((r) => setTimeout(r, 200));
+    flushSync();
+  }
+
+  async function editCustom(): Promise<void> {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '遅い保存');
+  }
+
+  async function discardChanges(): Promise<void> {
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogConfirm').click();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+  }
+  // 行の読み込みは握った書き込みの後ろに並ぶため、読み込まずに開ける新規作成を使う
+  async function openNewFromMufg(): Promise<void> {
+    setValue('csvFormatNewBase', 'mufg');
+    btn('csvFormatNew').click();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+  }
+
+  async function openOtherAndType(): Promise<void> {
+    await openNewFromMufg();
+    setValue('csvFormatDisplayName', '二つ目の入力');
+  }
+
+  async function expectOneMore(expected: Record<string, string>, name: string): Promise<void> {
+    const rows = await names();
+    const added = Object.keys(rows).filter((id) => !(id in expected));
+    expect(added).toHaveLength(1);
+    expect(rows).toEqual({ ...expected, [added[0]!]: name });
+  }
+
+  function expectOtherUntouched(): void {
+    expect(q<HTMLInputElement>('[name="csvFormatDisplayName"]')?.value).toBe('二つ目の入力');
+    expect(hasUnsavedChanges()).toBe(true);
+    expect(q('#csvFormatOrphaned')).toBeNull();
+  }
+
+  async function savedName(): Promise<string | undefined> {
+    return (await db.csvFormats.get(CUSTOM_ID))?.definition.displayName;
+  }
+
+  afterEach(() => {
+    window.scrollTo(0, 0);
+  });
+
+  const SAVED_IDS = [1, 2, 3].map((n) => `custom-00000000-0000-4000-8000-00000000000${n}`);
+
+  async function mountThree(): Promise<void> {
+    await db.csvFormats.bulkAdd(
+      SAVED_IDS.map((id, i) => record(id, { ...SIMPLE, displayName: `自作${i + 1}` }, 10 + i)),
+    );
+    await waitFor(() => holder.store!.find(SAVED_IDS[2]!) !== undefined);
+    await mountRoute();
+  }
+
+  async function names(): Promise<Record<string, string>> {
+    const rows = await db.csvFormats.toArray();
+    return Object.fromEntries(rows.map((r) => [r.id, r.definition.displayName]));
+  }
+
+  const THREE = Object.fromEntries(SAVED_IDS.map((id, i) => [id, `自作${i + 1}`]));
+
+  function nameValue(): string | undefined {
+    return q<HTMLInputElement>('[name="csvFormatDisplayName"]')?.value;
+  }
+
+  async function saveAndDiscard(): Promise<() => Promise<void>> {
+    await openEditor('paypay');
+    setValue('csvFormatDisplayName', '一つ目');
+    const release = holdWrites();
+    btn('csvFormatSave').click();
+    await discardChanges();
+    return release;
+  }
+
+  test('保存の後で押した行の読み込みは、後から開いた新規作成を置き換えない', async () => {
+    await mountThree();
+    const release = await saveAndDiscard();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    await openNewFromMufg();
+    setValue('csvFormatDisplayName', '別物');
+    await release();
+    await settle();
+    expect(nameValue()).toBe('別物');
+    await save();
+    await expectOneMore({ ...THREE, 'builtin:paypay': '一つ目' }, '別物');
+  });
+
+  test('読み込み中に開いた新規作成を保存しても、保存済みの形式は変わらない', async () => {
+    await mountThree();
+    const release = holdWrites();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    await openNewFromMufg();
+    setValue('csvFormatDisplayName', '別物');
+    await release();
+    await settle();
+    expect(nameValue()).toBe('別物');
+    await save();
+    await expectOneMore(THREE, '別物');
+  });
+
+  test('読み込み中に組み込みを押すと、後に押した組み込みだけが開く', async () => {
+    await mountThree();
+    const release = holdWrites();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    btn('csvFormatEdit', 'mufg').click();
+    await release();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+    await settle();
+    expect(nameValue()).toBe(BUILTIN_DEFINITIONS.get('mufg')!.displayName);
+    await save();
+    expect(await names()).toEqual({
+      ...THREE,
+      'builtin:mufg': BUILTIN_DEFINITIONS.get('mufg')!.displayName,
+    });
+  });
+
+  test('続けて二つの行を押すと後の行が開き、そのまま保存しても中身は入れ替わらない', async () => {
+    await mountThree();
+    const release = await saveAndDiscard();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    btn('csvFormatEdit', SAVED_IDS[1]!).click();
+    await release();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+    await settle();
+    expect(nameValue()).toBe('自作2');
+    await save();
+    expect(await names()).toEqual({ ...THREE, 'builtin:paypay': '一つ目' });
+  });
+
+  test('同じ行を二度押しても一度だけ開き、一覧の位置を保つ', async () => {
+    await mountThree();
+    window.scrollTo(0, 640);
+    const scrollTo = vi.spyOn(window, 'scrollTo');
+    const release = holdWrites();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    await release();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+    await settle();
+    expect(scrollTo.mock.calls).toEqual([[0, 0]]);
+    btn('csvFormatDiscard').click();
+    await waitFor(() => window.scrollY === 640);
+  });
+  // 次の 1 回の行の読み込みだけを、開くまで止める
+  function holdNextLoad(): { open: () => void; finished: () => Promise<void> } {
+    let open = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const original = db.csvFormats.get.bind(db.csvFormats);
+    const get = vi.spyOn(db.csvFormats, 'get').mockImplementationOnce((async (id: string) => {
+      await gate;
+      return original(id);
+    }) as never);
+    return {
+      open,
+      finished: async () => {
+        await waitFor(() => get.mock.results[0]?.type === 'return');
+        await get.mock.results[0]!.value;
+        await settle();
+      },
+    };
+  }
+
+  test('別の形式を開いた後で行が無いと分かっても、失敗の文を出さない', async () => {
+    await mountThree();
+    const load = holdNextLoad();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    await openEditor('mufg');
+    setValue('csvFormatDisplayName', '二つ目の入力');
+    await db.csvFormats.delete(SAVED_IDS[0]!);
+    load.open();
+    await load.finished();
+    expectOtherUntouched();
+    await discardChanges();
+    expect(q('[role="alert"]')).toBeNull();
+  });
+
+  test('読み込み中に設定がオフになったら、戻しても編集画面は開かない', async () => {
+    await mountThree();
+    const load = holdNextLoad();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    await setSetting('customCsvFormatsEnabled', false);
+    await waitFor(() => q('#csvFormatsDisabled') !== null);
+    load.open();
+    await load.finished();
+    await setSetting('customCsvFormatsEnabled', true);
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    expect(q('[name="csvFormatSave"]')).toBeNull();
+  });
+
+  function alertText(): string | null | undefined {
+    return q('[role="alert"]')?.textContent;
+  }
+
+  function failNext(method: 'put' | 'add'): void {
+    vi.spyOn(db.csvFormats, method).mockRejectedValueOnce(new Error('書けない'));
+  }
+
+  const WRITE_FAILED = () => m.csv_formats_action_error({ message: '書けない' });
+
+  test.each([
+    ['自作', async () => editCustom()],
+    [
+      '組み込み',
+      async () => {
+        await mountRoute();
+        await openEditor('paypay');
+        setValue('csvFormatDisplayName', '遅い保存');
+      },
+    ],
+  ])('%sの保存が破棄の後で失敗したら、一覧に失敗を出し、スクロールしない', async (_, open) => {
+    await open();
+    failNext('put');
+    const release = holdWrites();
+    btn('csvFormatSave').click();
+    await discardChanges();
+    window.scrollTo(0, 100);
+    const scrollTo = vi.spyOn(window, 'scrollTo');
+    await release();
+    await settle();
+    expect(alertText()).toBe(WRITE_FAILED());
+    expect(c().textContent).not.toContain(m.csv_formats_saved());
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(window.scrollY).toBe(100);
+  });
+
+  test('新しい形式としての保存が破棄の後で失敗したら、一覧に失敗を出す', async () => {
+    await editCustom();
+    await db.csvFormats.delete(CUSTOM_ID);
+    btn('csvFormatSave').click();
+    await waitFor(() => q('[name="csvFormatSaveAsNew"]') !== null);
+    failNext('add');
+    const release = holdWrites();
+    btn('csvFormatSaveAsNew').click();
+    await discardChanges();
+    await release();
+    await settle();
+    expect(alertText()).toBe(WRITE_FAILED());
+  });
+
+  test('破棄の後で行が消えていたと分かったら、一覧に失敗を出す', async () => {
+    await editCustom();
+    const release = holdWrites(() => db.csvFormats.delete(CUSTOM_ID));
+    btn('csvFormatSave').click();
+    await discardChanges();
+    await release();
+    await settle();
+    expect(alertText()).toBe(m.csv_formats_not_found_error());
+  });
+
+  test('別の編集画面を開いていれば、前の保存の失敗は出さない', async () => {
+    await editCustom();
+    failNext('put');
+    const release = holdWrites();
+    btn('csvFormatSave').click();
+    await discardChanges();
+    await openOtherAndType();
+    await release();
+    await settle();
+    expectOtherUntouched();
+    expect(alertText()).toBeUndefined();
+    await discardChanges();
+    expect(alertText()).toBeUndefined();
+  });
+
+  test('画面を離れた後の失敗は、何もしない', async () => {
+    await editCustom();
+    failNext('put');
+    const release = holdWrites();
+    const scrollTo = vi.spyOn(window, 'scrollTo');
+    btn('csvFormatSave').click();
+    unmountRoute();
+    await release();
+    await settle();
+    expect(scrollTo).not.toHaveBeenCalled();
+  });
+
+  async function seedForDialogs(): Promise<void> {
+    await db.csvFormats.add(
+      record('builtin:paypay', { ...paypay(), displayName: '編集した PayPay' }),
+    );
+    await db.csvFormats.add(record('custom-broken', { ...SIMPLE, extra: 'x' }));
+    await mountThree();
+  }
+
+  test.each([
+    ['組み込みに戻す確認', () => btn('csvFormatRestore', 'paypay').click()],
+    ['削除の確認', () => btn('csvFormatDelete', SAVED_IDS[1]!).click()],
+    ['使えない行の削除の確認', () => btn('csvFormatUnusableDelete', 'custom-broken').click()],
+    ['読み込みの確認', () => dispatchFile('#csvFormatImport', jsonFile([{ definition: SIMPLE }]))],
+  ])('%sを出すと、読み込み中の行は後ろで開かない。取り消せば一覧のまま', async (_, ask) => {
+    await seedForDialogs();
+    const load = holdNextLoad();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    ask();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    load.open();
+    await load.finished();
+    expect(q('[name="csvFormatSave"]')).toBeNull();
+    dialog()!.querySelector<HTMLButtonElement>('[name$="Cancel"]')!.click();
+    flushSync();
+    await waitFor(() => dialog() === null);
+    await settle();
+    expect(q('#csvFormatBuiltinList')).not.toBeNull();
+    expect(q('[name="csvFormatSave"]')).toBeNull();
+    expect(alertText()).toBeUndefined();
+    expect(await db.csvFormats.count()).toBe(5);
+  });
+
+  test('読み込むファイルを読んでいる間に終わった行の読み込みも、開かない', async () => {
+    await mountThree();
+    const load = holdNextLoad();
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    let read = (_: string): void => {};
+    const file = jsonFile([{ definition: SIMPLE }]);
+    const text = await file.text();
+    vi.spyOn(file, 'text').mockReturnValue(
+      new Promise<string>((resolve) => {
+        read = resolve;
+      }),
+    );
+    dispatchFile('#csvFormatImport', file);
+    load.open();
+    await load.finished();
+    expect(q('[name="csvFormatSave"]')).toBeNull();
+    read(text);
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatImportCancel').click();
+    await waitFor(() => dialog() === null);
+  });
+
+  test('一覧に戻った後で終わると、スクロールせずに保存の通知を出す', async () => {
+    await editCustom();
+    const release = holdWrites();
+    btn('csvFormatSave').click();
+    await discardChanges();
+    window.scrollTo(0, 100);
+    const scrollTo = vi.spyOn(window, 'scrollTo');
+    await release();
+    await waitFor(() => (c().textContent ?? '').includes(m.csv_formats_saved()));
+    await settle();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(window.scrollY).toBe(100);
+    expect(await savedName()).toBe('遅い保存');
+  });
+
+  test('別の編集画面を開いていれば、入力も未保存の印も残し、通知を出さない', async () => {
+    await editCustom();
+    const release = holdWrites();
+    btn('csvFormatSave').click();
+    await discardChanges();
+    await openOtherAndType();
+    await release();
+    await waitForDb(async () => (await savedName()) === '遅い保存');
+    await settle();
+    expectOtherUntouched();
+    await discardChanges();
+    expect(c().textContent).not.toContain(m.csv_formats_saved());
+  });
+
+  test('新しい形式としての保存が後から終わっても、別の編集画面は変わらない', async () => {
+    await editCustom();
+    await db.csvFormats.delete(CUSTOM_ID);
+    btn('csvFormatSave').click();
+    await waitFor(() => q('[name="csvFormatSaveAsNew"]') !== null);
+    const release = holdWrites();
+    btn('csvFormatSaveAsNew').click();
+    await discardChanges();
+    await openOtherAndType();
+    await release();
+    await waitForDb(async () => (await db.csvFormats.count()) === 1);
+    await settle();
+    expectOtherUntouched();
+  });
+
+  test('行が消えていたと後で分かっても、別の編集画面にはその案内を出さない', async () => {
+    await editCustom();
+    const release = holdWrites(() => db.csvFormats.delete(CUSTOM_ID));
+    btn('csvFormatSave').click();
+    await discardChanges();
+    await openOtherAndType();
+    await release();
+    await settle();
+    expectOtherUntouched();
+    expect(q('[name="csvFormatSaveAsNew"]')).toBeNull();
+  });
+
+  test('破棄の確認中に保存が終わったら、確認も閉じて一覧は元の位置のまま', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    window.scrollTo(0, 640);
+    await openEditor(CUSTOM_ID);
+    setValue('csvFormatDisplayName', '遅い保存');
+    const release = holdWrites();
+    btn('csvFormatSave').click();
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    await release();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null && dialog() === null);
+    await settle();
+    expect(window.scrollY).toBe(640);
+    expect(document.body.style.overflow).not.toBe('hidden');
+    expect(c().textContent).toContain(m.csv_formats_saved());
+  });
+
+  test('破棄の後に出した削除の確認は、前の保存が終わっても閉じない', async () => {
+    await editCustom();
+    const release = holdWrites();
+    btn('csvFormatSave').click();
+    await discardChanges();
+    btn('csvFormatDelete', CUSTOM_ID).click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    await release();
+    await waitFor(() => (c().textContent ?? '').includes(m.csv_formats_saved()));
+    await settle();
+    expect(dialog()!.textContent).toContain(m.csv_formats_delete_title());
+    bodyBtn('csvFormatDialogCancel').click();
+    await waitFor(() => dialog() === null);
+  });
+  // ファイルの中身が届くのを止める
+  function slowFile(file: File): { arrive: () => Promise<void>; fail: () => Promise<void> } {
+    let resolve = (_: string): void => {};
+    let reject = (_: Error): void => {};
+    const text = new Promise<string>((ok, ng) => {
+      resolve = ok;
+      reject = ng;
+    });
+    const body = file.text();
+    vi.spyOn(file, 'text').mockReturnValue(text);
+    return {
+      arrive: async () => {
+        resolve(await body);
+        await settle();
+      },
+      fail: async () => {
+        reject(new Error('読めない'));
+        await settle();
+      },
+    };
+  }
+
+  const VALID = () => jsonFile([{ definition: SIMPLE }]);
+
+  test.each([
+    ['行を開いた', async () => openEditor('mufg')],
+    ['新規作成した', async () => openNewFromMufg()],
+    [
+      '削除の確認を出した',
+      async () => {
+        btn('csvFormatDelete', SAVED_IDS[0]!).click();
+        await waitFor(() => dialog() !== null);
+        bodyBtn('csvFormatDialogCancel').click();
+        await waitFor(() => dialog() === null);
+      },
+    ],
+  ])('ファイルの読み込み中に%sら、結果も失敗も出さない', async (_, act) => {
+    for (const outcome of ['arrive', 'fail'] as const) {
+      await mountThree();
+      const file = VALID();
+      const pending = slowFile(file);
+      dispatchFile('#csvFormatImport', file);
+      await act();
+      await pending[outcome]();
+      expect(dialog()).toBeNull();
+      expect(alertText()).toBeUndefined();
+      unmountRoute();
+      await db.csvFormats.clear();
+    }
+  });
+
+  test('ファイルを続けて選んだら、後のファイルだけを扱う', async () => {
+    await mountRoute();
+    const first = jsonFile([{ definition: { ...SIMPLE, displayName: '先のファイル' } }]);
+    const slow = slowFile(first);
+    dispatchFile('#csvFormatImport', first);
+    dispatchFile(
+      '#csvFormatImport',
+      jsonFile([{ definition: { ...SIMPLE, displayName: '後のファイル' } }]),
+    );
+    await waitFor(() => dialog() !== null);
+    await slow.arrive();
+    expect(dialog()!.textContent).toContain('後のファイル');
+    expect(dialog()!.textContent).not.toContain('先のファイル');
+    bodyBtn('csvFormatImportCancel').click();
+    await waitFor(() => dialog() === null);
+  });
+
+  test('ファイルの読み込み中に設定がオフになったら、戻しても何も出さない', async () => {
+    await mountRoute();
+    const file = VALID();
+    const slow = slowFile(file);
+    dispatchFile('#csvFormatImport', file);
+    await setSetting('customCsvFormatsEnabled', false);
+    await waitFor(() => q('#csvFormatsDisabled') !== null);
+    await slow.arrive();
+    await setSetting('customCsvFormatsEnabled', true);
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    expect(dialog()).toBeNull();
+    expect(alertText()).toBeUndefined();
+  });
+
+  test('ファイルの読み込み中に画面を離れたら、何も出さない', async () => {
+    await mountRoute();
+    const file = VALID();
+    const slow = slowFile(file);
+    dispatchFile('#csvFormatImport', file);
+    unmountRoute();
+    await slow.arrive();
+    expect(dialog()).toBeNull();
+  });
+
+  const READ_FAILED = () => m.csv_formats_action_error({ message: '読めない' });
+
+  test.each([
+    ['保存済みの形式', SAVED_IDS[0]!],
+    ['組み込みの形式', 'paypay'],
+  ])('%sの行が読めなければ、失敗を一覧に出して何も開かない', async (_, name) => {
+    await mountThree();
+    vi.spyOn(db.csvFormats, 'get').mockRejectedValueOnce(new Error('読めない'));
+    btn('csvFormatEdit', name).click();
+    await waitFor(() => q('[role="alert"]') !== null);
+    expect(alertText()).toBe(READ_FAILED());
+    expect(q('[name="csvFormatSave"]')).toBeNull();
+  });
+
+  test('後で別の画面を開いていれば、前の行の読み込みの失敗は出さない', async () => {
+    await mountThree();
+    let fail = (): void => {};
+    const gate = new Promise<never>((_, reject) => {
+      fail = () => reject(new Error('読めない'));
+    });
+    vi.spyOn(db.csvFormats, 'get').mockReturnValueOnce(gate as never);
+    btn('csvFormatEdit', SAVED_IDS[0]!).click();
+    await openNewFromMufg();
+    fail();
+    await settle();
+    btn('csvFormatDiscard').click();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    expect(alertText()).toBeUndefined();
+  });
+});
+
+describe('組み込みの形式を開くときの行の読み込み', () => {
+  const PAYPAY_ROW = 'builtin:paypay';
+  // before を済ませて書き込みを握ってから返る
+  async function holdWrites(
+    before: () => Promise<unknown> = async () => {},
+  ): Promise<() => Promise<void>> {
+    let started = (): void => {};
+    const begun = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let open = (): void => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const held = db.transaction('rw', db.csvFormats, async () => {
+      await before();
+      started();
+      await Dexie.waitFor(gate);
+    });
+    await begun;
+    return async () => {
+      open();
+      await held;
+    };
+  }
+
+  function nameValue(): string | undefined {
+    return q<HTMLInputElement>('[name="csvFormatDisplayName"]')?.value;
+  }
+
+  async function savedName(): Promise<string | undefined> {
+    return (await db.csvFormats.get(PAYPAY_ROW))?.definition.displayName;
+  }
+
+  async function openPaypayAfter(release: () => Promise<void>): Promise<void> {
+    btn('csvFormatEdit', 'paypay').click();
+    await new Promise((r) => setTimeout(r, 50));
+    await release();
+    await waitFor(() => q('[name="csvFormatSave"]') !== null);
+  }
+
+  test('最初の保存の途中で開き直すと保存した内容が出て、もう一度保存しても戻らない', async () => {
+    await mountRoute();
+    await openEditor('paypay');
+    setValue('csvFormatDisplayName', '一回目の保存');
+    const release = await holdWrites();
+    btn('csvFormatSave').click();
+    btn('csvFormatDiscard').click();
+    flushSync();
+    await waitFor(() => dialog() !== null);
+    bodyBtn('csvFormatDialogConfirm').click();
+    await waitFor(() => q('#csvFormatBuiltinList') !== null);
+    await openPaypayAfter(release);
+    expect(nameValue()).toBe('一回目の保存');
+    await save();
+    expect(await savedName()).toBe('一回目の保存');
+  });
+
+  test('一覧にまだ出ていない別のタブの行も、開くと読み込む', async () => {
+    await mountRoute();
+    const release = await holdWrites(() =>
+      db.csvFormats.add(record(PAYPAY_ROW, { ...paypay(), displayName: '別のタブの保存' })),
+    );
+    await openPaypayAfter(release);
+    expect(nameValue()).toBe('別のタブの保存');
+    await save();
+    expect(await savedName()).toBe('別のタブの保存');
+  });
+
+  test('読めない行は、組み込みの定義を開いて保存で置き換える', async () => {
+    await db.csvFormats.add(record(PAYPAY_ROW, { ...paypay(), extra: 'x' }));
+    await mountRoute();
+    await openEditor('paypay');
+    expect(nameValue()).toBe(paypay().displayName);
+    expect(q('[role="alert"]')).toBeNull();
+    await save();
+    expect((await db.csvFormats.get(PAYPAY_ROW))!.definition).toEqual(paypay());
+  });
+
+  test('行が別の場所で消えた直後に開くと、組み込みの定義を開く', async () => {
+    await db.csvFormats.add(record(PAYPAY_ROW, { ...paypay(), displayName: '編集済み' }));
+    await waitFor(() => holder.store!.find('paypay')?.origin === 'edited');
+    await mountRoute();
+    const release = await holdWrites(() => db.csvFormats.delete(PAYPAY_ROW));
+    await openPaypayAfter(release);
+    expect(nameValue()).toBe(paypay().displayName);
+    expect(q('[role="alert"]')).toBeNull();
+  });
+});
+
+describe('一覧の結果の文', () => {
+  afterEach(() => {
+    updateCard.height = 0;
+    updateCard.isShown = null;
+    analysisToastStack.height = 0;
+    analysisToastStack.isShown = null;
+  });
+
+  async function duplicated(): Promise<HTMLElement> {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    btn('csvFormatDuplicate', CUSTOM_ID).click();
+    await waitFor(() => q('#csvFormatMessages') !== null);
+    return q<HTMLElement>('#csvFormatMessages')!;
+  }
+
+  function showCard(height: number): void {
+    updateCard.height = height;
+    updateCard.isShown = () => true;
+    flushSync();
+  }
+
+  function showToast(height: number): void {
+    analysisToastStack.height = height;
+    analysisToastStack.isShown = () => true;
+    flushSync();
+  }
+
+  function bottomOf(box: HTMLElement): string {
+    return (box.parentElement!.getAttribute('style') ?? '').replace(/;$/, '');
+  }
+
+  test('通知もカードも無ければ下端の余白と safe area だけ空ける', async () => {
+    const box = await duplicated();
+    expect(bottomOf(box)).toBe('bottom: calc(1rem + env(safe-area-inset-bottom) + 0px)');
+  });
+
+  test('更新案内カードだけならカードの高さと間隔のぶん上げる', async () => {
+    const box = await duplicated();
+    showCard(50);
+    expect(bottomOf(box)).toBe('bottom: calc(1rem + env(safe-area-inset-bottom) + 58px)');
+  });
+
+  test('解析の通知があれば通知の上に置き、消えれば戻す', async () => {
+    const box = await duplicated();
+    showToast(70);
+    expect(bottomOf(box)).toBe('bottom: 78px');
+    analysisToastStack.isShown = () => false;
+    flushSync();
+    expect(bottomOf(box)).toBe('bottom: calc(1rem + env(safe-area-inset-bottom) + 0px)');
+  });
+
+  test('両方あるときは、カードのぶんを含む通知の高さだけを使う', async () => {
+    const box = await duplicated();
+    showCard(50);
+    showToast(128);
+    expect(bottomOf(box)).toBe('bottom: 136px');
+  });
+
+  test('結果が無ければ何も置かず、通知と失敗の両方があれば一つの入れ物に縦に並べる', async () => {
+    await db.csvFormats.add(record(CUSTOM_ID, SIMPLE));
+    await waitFor(() => holder.store!.find(CUSTOM_ID) !== undefined);
+    await mountRoute();
+    expect(q('#csvFormatMessages')).toBeNull();
+    expect(q('[role="status"]')).toBeNull();
+    saveTextFile.mockRejectedValueOnce(new Error('書き出し失敗'));
+    btn('csvFormatDuplicate', CUSTOM_ID).click();
+    btn('csvFormatExportAll').click();
+    await waitFor(() => q('[role="status"]') !== null && q('[role="alert"]') !== null);
+    const box = q<HTMLElement>('#csvFormatMessages')!;
+    expect(Array.from(box.children).map((el) => el.getAttribute('role'))).toEqual([
+      'status',
+      'alert',
+    ]);
   });
 });
 

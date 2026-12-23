@@ -389,7 +389,7 @@
 
     {#if draft.missingAccount}
       <div
-        class="border border-destructive bg-destructive/10 text-destructive rounded-lg px-4 py-2 text-sm"
+        class="border border-destructive bg-destructive/10 text-red-700 [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300 rounded-lg px-4 py-2 text-sm"
         role="alert"
       >
         {draft.missingAccountMessage}
@@ -397,7 +397,7 @@
     {/if}
     {#if draft.error}
       <div
-        class="border border-destructive bg-destructive/10 text-destructive rounded-lg px-4 py-2 text-sm"
+        class="border border-destructive bg-destructive/10 text-red-700 [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300 rounded-lg px-4 py-2 text-sm"
         role="alert"
       >
         {draft.error}
@@ -535,7 +535,14 @@
               {@const subs = row.counterpartAccountCode
                 ? ledger.subAccountsFor(row.counterpartAccountCode)
                 : []}
-              <tr class="border-t border-border/50 align-top" class:opacity-50={row.skip}>
+              <!-- 金額を読めない行は、除外の理由が読めるよう金額の欄を薄くしない。 -->
+              <tr
+                class={[
+                  'border-t border-border/50 align-top',
+                  row.skip &&
+                    (row.amountIssue ? '[&>td:not(:nth-child(3))]:opacity-50' : 'opacity-50'),
+                ]}
+              >
                 <td class="px-3 py-2 text-muted-foreground tabular-nums whitespace-nowrap">
                   {row.transaction.date}
                 </td>
@@ -551,13 +558,20 @@
                 </td>
                 <td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">
                   {#if row.amountIssue}
-                    <span class="text-destructive text-xs whitespace-normal">
+                    <span
+                      class="text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300 text-xs whitespace-normal"
+                    >
                       {row.amountIssue.reason === 'too_large'
                         ? m.common_amount_too_large()
                         : m.common_stored_amount_unreadable()}
                     </span>
                   {:else}
-                    <span class:text-destructive={row.transaction.side === 'credit'}>
+                    <span
+                      class={[
+                        row.transaction.side === 'credit' &&
+                          'text-destructive [@media_screen_and_(prefers-color-scheme:dark)]:text-red-300',
+                      ]}
+                    >
                       {row.transaction.side === 'debit' ? '+' : '-'}{formatJPY(
                         row.transaction.amount,
                       )}
@@ -609,7 +623,7 @@
                   <!-- 相手科目を選んだら印は消すが、AI の分類対象に戻さないためフラグは残す -->
                   {#if row.ruleUndetermined && !row.counterpartAccountCode}
                     <span
-                      class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                      class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 [@media_screen_and_(prefers-color-scheme:dark)]:text-amber-400"
                       title={m.import_badge_rule_undetermined_title()}
                     >
                       {m.import_badge_rule_undetermined()}
@@ -701,7 +715,9 @@
 
       <div class="flex flex-wrap items-center justify-end gap-3 p-4 border-t border-border/50">
         {#if unclassifiedCount > 0}
-          <span class="text-xs text-amber-600 dark:text-amber-500">
+          <span
+            class="text-xs text-amber-700 [@media_screen_and_(prefers-color-scheme:dark)]:text-amber-400"
+          >
             {m.import_unclassified_notice({ count: unclassifiedCount })}
           </span>
         {/if}
