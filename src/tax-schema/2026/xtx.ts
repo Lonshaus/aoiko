@@ -289,6 +289,7 @@ export function personalDeductionsToCtx(
           ? { livesWithLinealAscendant: d.livesWithLinealAscendant }
           : {}),
         ...(d.disability !== undefined ? { disability: d.disability } : {}),
+        ...(d.claimedByOther !== undefined ? { claimedByOther: d.claimedByOther } : {}),
       })),
     ...(stored.dividendDeductionAmount !== undefined
       ? { dividendDeductionAmount: toDec(stored.dividendDeductionAmount) }

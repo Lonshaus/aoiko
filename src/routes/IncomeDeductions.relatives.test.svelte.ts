@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { mount, unmount } from 'svelte';
 import { db } from '../db/db';
 import { m } from '../paraglide/messages';
-import { D, formatJPY } from '../lib/decimal';
+import { D, formatJPY, toIndexable } from '../lib/decimal';
 import { computeIncomeDeductions, computeIncomeTax } from '../tax-schema/2026/income-deductions';
 import { salaryIncomeAmount } from '../tax-schema/2026/other-income';
 
@@ -169,6 +169,209 @@ describe('配偶者・扶養親族の障害の区分', () => {
     );
     expect(dependentSelect(el)!.value).toBe('none');
     expect(resultValue(el, m.income_deductions_result_disability())).toBe(formatJPY(0));
+  });
+});
+
+describe('ほかの人が控除を受ける扶養親族と生命保険料控除の特例', () => {
+  const claimedBox = (el: HTMLElement) =>
+    el.querySelector<HTMLInputElement>('input[name$="-claimedByOther"]');
+  const shows = (el: HTMLElement, text: string) => (el.textContent ?? '').includes(text);
+  function toggle(box: HTMLInputElement): void {
+    box.checked = !box.checked;
+    box.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  test('チェックは保存して再読込しても残り、注記は条件に合わせて出し入れする', async () => {
+    const el = await render();
+    expect(shows(el, m.income_deductions_life_insurance_raised_note())).toBe(false);
+    Array.from(el.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === m.income_deductions_dependent_add())!
+      .click();
+    await waitFor(() => claimedBox(el) !== null);
+    // 追加した行の初期値は18歳・所得0
+    await waitFor(() => shows(el, m.income_deductions_life_insurance_raised_note()));
+    expect(shows(el, m.income_deductions_dependent_claimed_by_other_note())).toBe(false);
+
+    type(el, 'lifeNewGeneral', '120000');
+    toggle(claimedBox(el)!);
+    await waitFor(() => shows(el, m.income_deductions_dependent_claimed_by_other_note()));
+    expect(resultValue(el, m.income_deductions_result_life_insurance())).toBe(formatJPY(60_000));
+    expect(resultValue(el, m.income_deductions_result_dependent())).toBe(formatJPY(0));
+
+    saveButton(el).click();
+    await waitFor(() => shows(el, m.income_deductions_saved()));
+    expect((await db.personalDeductions.get(2026))?.dependents[0]?.claimedByOther).toBe(true);
+
+    const reloaded = await remount();
+    await waitFor(() => claimedBox(reloaded)?.checked === true);
+    expect(shows(reloaded, m.income_deductions_dependent_claimed_by_other_note())).toBe(true);
+    toggle(claimedBox(reloaded)!);
+    await waitFor(() => !shows(reloaded, m.income_deductions_dependent_claimed_by_other_note()));
+    type(
+      reloaded,
+      `dependent-${(await db.personalDeductions.get(2026))!.dependents[0]!.id}-age`,
+      '23',
+    );
+    await waitFor(() => !shows(reloaded, m.income_deductions_life_insurance_raised_note()));
+    expect(resultValue(reloaded, m.income_deductions_result_life_insurance())).toBe(
+      formatJPY(40_000),
+    );
+  });
+
+  test('値を持たない既存の記録は未チェックで読み込み、保存しても項目を足さない', async () => {
+    await db.personalDeductions.put({
+      year: 2026,
+      socialInsurancePaid: '0',
+      smallBusinessMutualAidPaid: '0',
+      lifeInsurance: {},
+      earthquakeInsurancePaid: '0',
+      oldLongTermInsurancePaid: '0',
+      medicalExpensePaid: '0',
+      medicalInsuranceReimbursement: '0',
+      donationAmount: '0',
+      casualtyLossDeduction: '0',
+      isDisabled: false,
+      isSpecialDisabled: false,
+      isSingleParent: false,
+      isWidow: false,
+      isWorkingStudent: false,
+      dependents: [{ id: 'd1', name: '子', age: 10, totalIncome: '0' }],
+      updatedAt: 0,
+    });
+    const el = await render();
+    await waitFor(() => claimedBox(el) !== null);
+    expect(claimedBox(el)!.checked).toBe(false);
+    saveButton(el).click();
+    await waitFor(() => shows(el, m.income_deductions_saved()));
+    const stored = await db.personalDeductions.get(2026);
+    expect(stored!.updatedAt).not.toBe(0);
+    expect('claimedByOther' in stored!.dependents[0]!).toBe(false);
+  });
+});
+
+describe('年齢や従事月数に誤りがある人は試算に含めない', () => {
+  const shows = (el: HTMLElement, text: string) => (el.textContent ?? '').includes(text);
+  const nameEndingWith = (el: HTMLElement, prefix: string, suffix: string) =>
+    Array.from(el.querySelectorAll<HTMLInputElement>(`input[name^="${prefix}-"]`))
+      .filter((i) => i.name.endsWith(`-${suffix}`))
+      .map((i) => i.name);
+  // 追加ボタンは同じ文言が並ぶため、見出しと同じ行のものを押す。
+  async function addRow(el: HTMLElement, heading: string, prefix: string): Promise<string> {
+    const count = nameEndingWith(el, prefix, 'age').length;
+    Array.from(el.querySelectorAll('h4'))
+      .find((h) => h.textContent?.trim() === heading)!
+      .parentElement!.querySelector('button')!
+      .click();
+    await waitFor(() => nameEndingWith(el, prefix, 'age').length > count);
+    return nameEndingWith(el, prefix, 'age')[count]!.replace(/-age$/, '');
+  }
+  const addDependent = (el: HTMLElement) =>
+    addRow(el, m.income_deductions_dependents_title(), 'dependent');
+  const addEmployee = (el: HTMLElement) =>
+    addRow(el, m.income_deductions_family_employees_title(), 'familyEmployee');
+  const expectValue = (el: HTMLElement, label: string, amount: number) =>
+    waitFor(() => resultValue(el, label) === formatJPY(amount));
+
+  test('扶養親族の年齢が空欄なら数えず、入力すると数える', async () => {
+    const el = await render();
+    type(el, 'lifeNewGeneral', '120000');
+    const dep = await addDependent(el);
+    type(el, `${dep}-age`, '');
+    await expectValue(el, m.income_deductions_result_life_insurance(), 40_000);
+    expect(shows(el, m.income_deductions_life_insurance_raised_note())).toBe(false);
+    await expectValue(el, m.income_deductions_result_dependent(), 0);
+
+    type(el, `${dep}-age`, '10');
+    await expectValue(el, m.income_deductions_result_life_insurance(), 60_000);
+    expect(shows(el, m.income_deductions_life_insurance_raised_note())).toBe(true);
+  });
+
+  test('範囲外の年齢の扶養親族は扶養控除の対象にしない', async () => {
+    const el = await render();
+    const dep = await addDependent(el);
+    type(el, `${dep}-age`, '200');
+    await expectValue(el, m.income_deductions_result_dependent(), 0);
+    type(el, `${dep}-age`, '17');
+    await expectValue(el, m.income_deductions_result_dependent(), 380_000);
+  });
+
+  test('誤りのある扶養親族だけを除く', async () => {
+    const el = await render();
+    const first = await addDependent(el);
+    const second = await addDependent(el);
+    type(el, `${first}-age`, '');
+    type(el, `${second}-age`, '17');
+    await expectValue(el, m.income_deductions_result_dependent(), 380_000);
+  });
+
+  test('配偶者の年齢が空欄なら配偶者控除を出さない', async () => {
+    const el = await render();
+    check(el, m.income_deductions_spouse_checkbox());
+    await waitFor(() => el.querySelector('input[name="spouseAge"]') !== null);
+    type(el, 'spouseAge', '');
+    await expectValue(el, m.income_deductions_result_spouse(), 0);
+    type(el, 'spouseAge', '40');
+    await expectValue(el, m.income_deductions_result_spouse(), 380_000);
+  });
+
+  test('専従者の年齢や従事月数が範囲外なら事業専従者控除を出さない', async () => {
+    await db.settings.put({ key: 'filingType', value: 'white', updatedAt: 0 });
+    await db.accounts.bulkAdd([
+      { code: '1130', year: 2026, name: '普通預金', category: 'asset', displayOrder: 130 },
+      { code: '4110', year: 2026, name: '売上高', category: 'revenue', displayOrder: 110 },
+    ]);
+    await db.journalEntries.add({
+      id: 'sales',
+      date: '2026-05-01',
+      year: 2026,
+      description: '売上',
+      status: 'confirmed',
+      source: 'manual',
+      createdAt: 0,
+      confirmedAt: 0,
+    });
+    await db.journalLines.bulkAdd(
+      (['debit', 'credit'] as const).map((side) => ({
+        id: side,
+        entryId: 'sales',
+        side,
+        accountCode: side === 'debit' ? '1130' : '4110',
+        amount: '5000000',
+        amountIndexed: toIndexable('5000000'),
+        taxRate: 0 as const,
+        taxIncluded: true,
+        invoiceCompliant: false,
+      })),
+    );
+    const el = await render();
+    const employee = await addEmployee(el);
+    const total = () => estimate(el, m.income_deductions_result_family_employee());
+    type(el, `${employee}-age`, '30');
+    type(el, `${employee}-monthsWorked`, '12');
+    await waitFor(() => total() === formatJPY(500_000));
+    type(el, `${employee}-age`, '200');
+    await waitFor(() => total() === undefined);
+    type(el, `${employee}-age`, '30');
+    type(el, `${employee}-monthsWorked`, '13');
+    await waitFor(() => total() === undefined);
+    type(el, `${employee}-monthsWorked`, '12');
+    await waitFor(() => total() === formatJPY(500_000));
+  });
+
+  test('年齢が範囲外の専従者は配偶者控除を打ち消さず、注記も出さない', async () => {
+    const el = await render();
+    check(el, m.income_deductions_spouse_checkbox());
+    await waitFor(() => el.querySelector('input[name="spouseAge"]') !== null);
+    type(el, 'spouseAge', '40');
+    const employee = await addEmployee(el);
+    choose(el.querySelector<HTMLSelectElement>(`select[name="${employee}-relation"]`)!, 'spouse');
+    type(el, `${employee}-monthsWorked`, '12');
+    type(el, `${employee}-age`, '200');
+    await expectValue(el, m.income_deductions_result_spouse(), 380_000);
+    expect(shows(el, m.income_deductions_family_employee_spouse_excluded_note())).toBe(false);
+    type(el, `${employee}-age`, '40');
+    await expectValue(el, m.income_deductions_result_spouse(), 0);
+    expect(shows(el, m.income_deductions_family_employee_spouse_excluded_note())).toBe(true);
   });
 });
 

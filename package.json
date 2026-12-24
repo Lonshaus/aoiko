@@ -7,7 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "predev": "node scripts/copy-tesseract-assets.js && node scripts/gen-third-party-licenses.js",
+    "predev": "node scripts/copy-tesseract-assets.js && node scripts/gen-third-party-licenses.js && npm run paraglide:compile",
     "dev": "vite",
     "prebuild": "node scripts/copy-tesseract-assets.js && node scripts/gen-third-party-licenses.js",
     "build": "vite build",
@@ -17,7 +17,7 @@
     "test": "npm run paraglide:compile && vitest run",
     "test:watch": "vitest",
     "test:ui": "vitest --ui",
-    "test:e2e": "playwright test",
+    "test:e2e": "npm run paraglide:compile && playwright test",
     "test:e2e:ui": "playwright test --ui",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
