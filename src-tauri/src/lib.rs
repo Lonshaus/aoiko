@@ -683,6 +683,17 @@ pub fn run() {
                 #[cfg(target_os = "windows")]
                 if let WindowEvent::ThemeChanged(_) = event {
                     apply_titlebar_icon(&event_target);
+                    // メニューバーは set_menu した時点のウィンドウのテーマを保つため、付け直して追従させる。
+                    let app = event_target.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        // 言語の切り替えと入れ違いにならないよう、同じメインスレッドで続けて行う。
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if let Some(menu) = handle.menu() {
+                                let _ = handle.set_menu(menu);
+                            }
+                        });
+                    });
                 }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();

@@ -205,6 +205,10 @@
     /* ダイアログ内スクロールが背後のページへ連鎖しないようにする */
     overscroll-behavior: contain;
   }
+  /* 古い WebKit は長い選択肢の隠れた部分までページの幅に数え、ページが横にスクロールする */
+  select {
+    overflow: hidden;
+  }
   button,
   h1,
   h2,

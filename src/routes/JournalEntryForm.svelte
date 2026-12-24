@@ -107,6 +107,8 @@
   let pendingAttachmentInput: HTMLInputElement | null = null;
   let debits = $state<DraftLine[]>([emptyLine()]);
   let credits = $state<DraftLine[]>([emptyLine()]);
+  // 借方の金額を自動で写した貸方の行。手で入力した行は上書きしない
+  let autoCreditId: string | null = null;
   let error = $state('');
   let saving = $state(false);
   // 事業/不動産の切替（セッション内のみ記憶、仕訳には保存しない）。
@@ -189,11 +191,16 @@
       line.homeOfficeRatio = ratios[line.accountCode] ?? '';
     }
   }
-  // 借方・貸方ともに 1 行のみ、かつ貸方が空のときに借方金額を貸方へ初期コピー
+  // 借方・貸方が 1 行ずつで、貸方が空か自動で写した金額のままなら、借方の金額を貸方へ写す
   function onDebitAmountInput(line: DraftLine, value: string) {
     line.amount = value;
-    if (debits.length === 1 && credits.length === 1 && credits[0] && !credits[0].amount && value) {
-      credits[0].amount = value;
+    const credit = credits[0];
+    if (debits.length !== 1 || credits.length !== 1 || !credit) {
+      return;
+    }
+    if (!credit.amount || credit.id === autoCreditId) {
+      credit.amount = value;
+      autoCreditId = credit.id;
     }
   }
 
@@ -207,6 +214,7 @@
     attachmentError = '';
     debits = [emptyLine()];
     credits = [emptyLine()];
+    autoCreditId = null;
     error = '';
   }
 
@@ -594,12 +602,14 @@
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
       {#if line.accountCode}
-        <div class="flex gap-3 ml-1 mb-2 text-xs items-center text-muted-foreground">
-          <label class="flex items-center gap-1 cursor-pointer">
+        <div
+          class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
+        >
+          <label class="flex items-center gap-1 cursor-pointer whitespace-nowrap">
             <input type="checkbox" bind:checked={line.taxIncluded} />
             {m.journal_form_tax_included()}
           </label>
-          <label class="flex items-center gap-1">
+          <label class="flex items-center gap-1 whitespace-nowrap">
             {m.journal_form_home_office()}
             <input
               type="number"
@@ -654,7 +664,7 @@
               name="debit-item-{i}"
               aria-label={m.journal_form_inventory_item_select()}
               bind:value={line.itemId}
-              class="px-2 py-0.5 bg-background border rounded text-foreground"
+              class="max-w-full px-2 py-0.5 bg-background border rounded text-foreground"
             >
               <option value="">{m.journal_form_inventory_item_select()}</option>
               {#each ledger.inventoryItems as it (it.id)}
@@ -742,6 +752,7 @@
           value={line.amount}
           oninput={(e) => {
             line.amount = (e.target as HTMLInputElement).value;
+            autoCreditId = null;
           }}
           required
           min="0"
@@ -773,12 +784,14 @@
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
       {#if line.accountCode}
-        <div class="flex gap-3 ml-1 mb-2 text-xs items-center text-muted-foreground">
-          <label class="flex items-center gap-1 cursor-pointer">
+        <div
+          class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
+        >
+          <label class="flex items-center gap-1 cursor-pointer whitespace-nowrap">
             <input type="checkbox" bind:checked={line.taxIncluded} />
             {m.journal_form_tax_included()}
           </label>
-          <label class="flex items-center gap-1">
+          <label class="flex items-center gap-1 whitespace-nowrap">
             {m.journal_form_home_office()}
             <input
               type="number"
@@ -833,7 +846,7 @@
               name="credit-item-{i}"
               aria-label={m.journal_form_inventory_item_select()}
               bind:value={line.itemId}
-              class="px-2 py-0.5 bg-background border rounded text-foreground"
+              class="max-w-full px-2 py-0.5 bg-background border rounded text-foreground"
             >
               <option value="">{m.journal_form_inventory_item_select()}</option>
               {#each ledger.inventoryItems as it (it.id)}
