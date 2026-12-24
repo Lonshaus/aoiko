@@ -33,29 +33,21 @@ where
 /// バックアップフォルダの選択。取り消しは None。
 pub(crate) fn pick_folder<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     let start = start_dir(app);
-    let chosen = show_blocking(app, move || {
-        with_start_dir(
-            rfd::AsyncFileDialog::new().set_can_create_directories(true),
-            start,
-        )
-        .pick_folder()
-    })?
-    .map(|chosen| chosen.path().to_path_buf())?;
+    let handle = app.clone();
+    let chosen = show_blocking(app, move || file_dialog(&handle, start).pick_folder())?
+        .map(|chosen| chosen.path().to_path_buf())?;
     store::save_last_dir(app, &chosen);
     Some(chosen)
 }
 /// 台帳エクスポートの保存先。取り消しは None。
 pub(crate) fn save_file<R: Runtime>(app: &AppHandle<R>, file_name: &str) -> Option<PathBuf> {
     let file_name = file_name.to_owned();
-    let start = start_dir(app);
+    let start = save_start_dir(app);
+    let handle = app.clone();
     let chosen = show_blocking(app, move || {
-        with_start_dir(
-            rfd::AsyncFileDialog::new()
-                .set_file_name(file_name)
-                .set_can_create_directories(true),
-            start,
-        )
-        .save_file()
+        file_dialog(&handle, start)
+            .set_file_name(file_name)
+            .save_file()
     })?
     .map(|chosen| chosen.path().to_path_buf())?;
     if let Some(dir) = chosen.parent() {
@@ -64,7 +56,12 @@ pub(crate) fn save_file<R: Runtime>(app: &AppHandle<R>, file_name: &str) -> Opti
     Some(chosen)
 }
 
-fn with_start_dir(dialog: rfd::AsyncFileDialog, start: Option<PathBuf>) -> rfd::AsyncFileDialog {
+fn file_dialog<R: Runtime>(app: &AppHandle<R>, start: Option<PathBuf>) -> rfd::AsyncFileDialog {
+    let mut dialog = rfd::AsyncFileDialog::new().set_can_create_directories(true);
+    // 親を指定しないと、開いている間も本体のウィンドウを操作でき、ダイアログが後ろに隠れる環境がある。
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
     match start {
         Some(dir) => dialog.set_directory(dir),
         None => dialog,
@@ -72,12 +69,16 @@ fn with_start_dir(dialog: rfd::AsyncFileDialog, start: Option<PathBuf>) -> rfd::
 }
 // 前回の場所は自分で覚える。初回がプロセスの作業ディレクトリ（＝インストール先）に
 // 落ち、そこはアンインストーラが消す場所なので、最初のバックアップが道連れになる（#87）。
-// 保存パネルが前回の場所を app の設定へ自分で持つ環境もあるので、この記録が要るのは片方だけ。
-// 加えて rfd の実装は保存ダイアログに限り
-// ファイル名を足したパスを setDirectoryURL へ渡す（0.16〜0.17 の panel_ffi.rs の set_path）
-// ため、そこでは set_directory 自体が効かない。フォルダ選択には効く。
 fn start_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     choose_start_dir(store::load_last_dir(app), app.path().document_dir().ok())
+}
+// macOS の document_dir はアプリ専用のコンテナの中を指すので、保存先には使わず、パネルの既定に任せる。
+fn save_start_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        choose_start_dir(store::load_last_dir(app), None)
+    } else {
+        start_dir(app)
+    }
 }
 // 記録したフォルダは消えたり外れたりする。無い場所を渡すと作業ディレクトリへ
 // 戻ってしまうので、実在を確かめてから使う。
@@ -258,7 +259,7 @@ mod windows_ocr {
             .map_err(|e| crate::Error::Ocr(format!("文字認識を用意できません: {e}")))?;
         let result = engine
             .RecognizeAsync(bitmap)
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map_err(|e| crate::Error::Ocr(format!("文字を認識できません: {e}")))?;
 
         let mut words: Vec<RecognizedWord> = Vec::new();
@@ -300,19 +301,19 @@ mod windows_ocr {
         writer.WriteBytes(image_data).map_err(to_err)?;
         writer
             .StoreAsync()
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map_err(to_err)?;
         writer
             .FlushAsync()
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map_err(to_err)?;
         stream.Seek(0).map_err(to_err)?;
         let decoder = BitmapDecoder::CreateAsync(&stream)
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map_err(|e| crate::Error::Ocr(format!("画像を読めません: {e}")))?;
         decoder
             .GetSoftwareBitmapAsync()
-            .and_then(|op| op.get())
+            .and_then(|op| op.join())
             .map_err(to_err)
     }
 
@@ -808,6 +809,11 @@ mod tests {
         );
         // どちらも無ければ set_directory を呼ばず OS の既定に任せる。
         assert_eq!(choose_start_dir(None, None), None);
+        // 記録が無効で書類フォルダも渡さないときは、OS の既定に任せる。
+        assert_eq!(
+            choose_start_dir(Some(PathBuf::from("/aoiko/no-such-dir")), None),
+            None
+        );
     }
 
     #[test]

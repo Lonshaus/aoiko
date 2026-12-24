@@ -424,7 +424,7 @@
   "receipt_rule_engine_notice": "Reading with {engine}. Everything stays on this device; the date, total and invoice number are extracted by rule-based extraction.",
   "receipt_rule_engine_notice_native": "Reading with {engine}. Everything stays on this device; the date, total and invoice number are extracted, and the vendor and items are guessed too (items are shown on screen only).",
   "receipt_rule_engine_name_tesseract": "Tesseract",
-  "receipt_rule_engine_name_native": "The OS's built-in text recognition",
+  "receipt_rule_engine_name_native": "the OS's built-in text recognition",
   "receipt_ai_engine_current": "Reading with {engine}. Change it under Settings > AI features.",
   "receipt_ai_engine_name_gemini": "Google Gemini",
   "receipt_ai_engine_name_openai": "OpenAI-compatible / Ollama etc.",
