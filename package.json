@@ -36,7 +36,7 @@
     "test:init": "node --test \"src-init/*.test.js\"",
     "test:swift": "node scripts/test-swift.mjs",
     "test:rust": "npm run init:bundle && cargo test --manifest-path src-tauri/Cargo.toml -p aoiko-desktop -p tauri-plugin-aoiko-native",
-    "check:ios": "IPHONEOS_DEPLOYMENT_TARGET=16.4 cargo check --target aarch64-apple-ios --manifest-path src-tauri/Cargo.toml -p tauri-plugin-aoiko-native -p aoiko-desktop",
+    "check:ios": "npm run init:bundle && IPHONEOS_DEPLOYMENT_TARGET=16.4 cargo check --target aarch64-apple-ios --manifest-path src-tauri/Cargo.toml -p tauri-plugin-aoiko-native -p aoiko-desktop",
     "check:ios:swift": "node scripts/check-ios-swift.mjs",
     "licenses:native:generate": "node scripts/gen-native-licenses.mjs",
     "licenses:native:check": "node scripts/gen-native-licenses.mjs --check",
