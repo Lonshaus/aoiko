@@ -304,6 +304,21 @@ describe('mapKoa020LeafValues（第一表の直接値）', () => {
     expect(D(out.ABB00720!).isNegative()).toBe(true);
   });
 
+  test('生命保険料控除の特例：ほかの人が控除を受ける子でも ABB00470 は60000', () => {
+    const personalDeductions = {
+      ...emptyPersonalDeductions,
+      lifeInsurance: { newGeneral: D(120_000) },
+      dependents: [{ id: 'd1', age: 10, totalIncome: D(0), claimedByOther: true }],
+    };
+    const out = mapKoa020LeafValues(ctx({ personalDeductions }));
+    expect(out.ABB00470).toBe('60000');
+    expect(mapKoa020LeafValues(ctx({ year: 2025, personalDeductions })).ABB00470).toBe('40000');
+    expect(
+      mapKoa020LeafValues(ctx({ personalDeductions: { ...personalDeductions, dependents: [] } }))
+        .ABB00470,
+    ).toBe('40000');
+  });
+
   describe('所得金額調整控除（措法41条の3の11、税務解答 No.1411）', () => {
     const noBusiness = {
       year: 2026,

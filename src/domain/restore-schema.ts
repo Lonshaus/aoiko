@@ -530,6 +530,7 @@ const TABLE_FIELDS: ReadonlyMap<string, Fields> = new Map<string, Fields>([
             req('totalIncome', str),
             opt('livesWithLinealAscendant', bool),
             opt('disability', disability),
+            opt('claimedByOther', bool),
           ),
         ),
       ),

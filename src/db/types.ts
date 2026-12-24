@@ -359,6 +359,8 @@ export interface PersonalDeductionDependent {
   livesWithLinealAscendant?: boolean;
   /** 未設定は障害なし */
   disability?: RelativeDisability;
+  /** ほかの納税者がこの人の控除を受ける */
+  claimedByOther?: boolean;
 }
 
 export type FamilyEmployeeRelation = 'spouse' | 'other';

@@ -23,6 +23,7 @@
   import {
     computeIncomeDeductions,
     computeIncomeTax,
+    isRaisedLifeInsuranceEligible,
     singleParentOrWidowIncomeLimit,
     workingStudentIncomeLimit,
   } from '../tax-schema/2026/income-deductions';
@@ -113,6 +114,7 @@
       totalIncome: string;
       livesWithLinealAscendant: boolean;
       disability: RelativeDisability;
+      claimedByOther: boolean;
     }>
   >([]);
   let familyEmployees = $state<
@@ -448,6 +450,7 @@
       totalIncome: d.totalIncome,
       livesWithLinealAscendant: d.livesWithLinealAscendant ?? false,
       disability: d.disability ?? 'none',
+      claimedByOther: d.claimedByOther ?? false,
     }));
     familyEmployees = (stored.familyEmployees ?? []).map((f) => ({
       id: f.id,
@@ -594,6 +597,7 @@
         totalIncome: '0',
         livesWithLinealAscendant: false,
         disability: 'none',
+        claimedByOther: false,
       },
     ];
   }
@@ -717,6 +721,7 @@
       totalIncome: d.totalIncome,
       livesWithLinealAscendant: d.livesWithLinealAscendant,
       disability: d.disability,
+      ...(d.claimedByOther ? { claimedByOther: true } : {}),
     })),
     ...(familyEmployees.length > 0
       ? {
@@ -929,7 +934,22 @@
     setUnsavedGuard(unsavedToken, isDirty);
     return () => clearUnsavedGuard(unsavedToken);
   });
-  const ctx = $derived(personalDeductionsToCtx(recordDraft));
+  // 年齢や従事月数に誤りがある人は、直すまで試算に含めない。
+  const estimateFamilyEmployees = $derived(
+    (recordDraft.familyEmployees ?? []).filter((_, i) => {
+      const f = familyEmployees[i];
+      return !intInvalid(f?.age, AGE_RANGE) && !intInvalid(f?.monthsWorked, MONTHS_RANGE);
+    }),
+  );
+  const ctx = $derived.by(() => {
+    const { spouse, ...rest } = recordDraft;
+    return personalDeductionsToCtx({
+      ...rest,
+      ...(spouse && !intInvalid(spouseAge, AGE_RANGE) ? { spouse } : {}),
+      dependents: rest.dependents.filter((_, i) => !intInvalid(dependents[i]?.age, AGE_RANGE)),
+      familyEmployees: estimateFamilyEmployees,
+    });
+  });
   // 所得の計算に使う入力。ledger 由来の pl・当年の固定資産はキャッシュから、
   // businessScale・土地利子額・他の所得は現在編集中の ctx から読むため、両方の変更に反応する。
   const incomeCtx = $derived(
@@ -988,7 +1008,7 @@
   // ローカルの入力値（配偶者チェック・扶養親族一覧）に対して再度行う。
   const familyEmployeeExclusionResult = $derived(
     familyEmployeeExclusion(
-      familyEmployees.map((f) => ({ ...f, age: f.age ?? 0, monthsWorked: f.monthsWorked ?? 0 })),
+      estimateFamilyEmployees,
       dependents.map((d) => ({ id: d.id, name: d.name })),
     ),
   );
@@ -2159,11 +2179,7 @@
             {@render disabilityOptions()}
           </select>
         </label>
-        <div class="flex items-center gap-3">
-          <label class="flex items-center gap-1 text-xs py-2">
-            <input type="checkbox" bind:checked={dep.livesWithLinealAscendant} />
-            {m.income_deductions_dependent_lives_with_lineal_ascendant()}
-          </label>
+        <div>
           <button
             type="button"
             onclick={() => removeDependent(dep.id)}
@@ -2171,6 +2187,27 @@
           >
             {m.income_deductions_dependent_remove()}
           </button>
+        </div>
+        <div class="md:col-span-6">
+          <div class="flex flex-wrap gap-x-4 gap-y-1">
+            <label class="inline-flex items-center gap-1 text-xs">
+              <input type="checkbox" bind:checked={dep.livesWithLinealAscendant} />
+              {m.income_deductions_dependent_lives_with_lineal_ascendant()}
+            </label>
+            <label class="inline-flex items-center gap-1 text-xs">
+              <input
+                type="checkbox"
+                name="dependent-{dep.id}-claimedByOther"
+                bind:checked={dep.claimedByOther}
+              />
+              {m.income_deductions_dependent_claimed_by_other()}
+            </label>
+          </div>
+          {#if dep.claimedByOther}
+            <p class="mt-1 text-xs text-muted-foreground">
+              {m.income_deductions_dependent_claimed_by_other_note()}
+            </p>
+          {/if}
         </div>
         {#if familyEmployeeExclusionResult.excludedDependentIds.has(dep.id)}
           <p class="md:col-span-6 text-xs text-amber-600">
@@ -2323,6 +2360,11 @@
           class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground font-mono"
         />
         {@render amountError(lifeNewGeneral)}
+        {#if isRaisedLifeInsuranceEligible(year, ctx.dependents)}
+          <span class="block mt-1 text-xs text-muted-foreground">
+            {m.income_deductions_life_insurance_raised_note()}
+          </span>
+        {/if}
       </label>
       <label class="block">
         <span class="text-xs text-muted-foreground">
