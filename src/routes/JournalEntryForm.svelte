@@ -428,9 +428,13 @@
         role="radio"
         aria-checked={incomeType === 'business'}
         onclick={() => onIncomeTypeChange('business')}
-        class="px-3 py-1 rounded border"
-        class:bg-primary={incomeType === 'business'}
-        class:text-primary-foreground={incomeType === 'business'}
+        class={[
+          'px-3 py-1 rounded border',
+          {
+            'bg-primary': incomeType === 'business',
+            'text-primary-foreground': incomeType === 'business',
+          },
+        ]}
       >
         {m.journal_form_income_type_business()}
       </button>
@@ -439,9 +443,13 @@
         role="radio"
         aria-checked={incomeType === 'realEstate'}
         onclick={() => onIncomeTypeChange('realEstate')}
-        class="px-3 py-1 rounded border"
-        class:bg-primary={incomeType === 'realEstate'}
-        class:text-primary-foreground={incomeType === 'realEstate'}
+        class={[
+          'px-3 py-1 rounded border',
+          {
+            'bg-primary': incomeType === 'realEstate',
+            'text-primary-foreground': incomeType === 'realEstate',
+          },
+        ]}
       >
         {m.journal_form_income_type_real_estate()}
       </button>
@@ -529,7 +537,7 @@
       </span>
     </div>
     {#each debits as line, i (line.id)}
-      {@const subs = line.accountCode ? ledger.subAccountsFor(line.accountCode) : []}
+      {const subs = $derived(line.accountCode ? ledger.subAccountsFor(line.accountCode) : [])}
       <div
         class="grid grid-cols-[1fr_auto_auto] sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-start"
       >
@@ -708,7 +716,7 @@
       </span>
     </div>
     {#each credits as line, i (line.id)}
-      {@const subs = line.accountCode ? ledger.subAccountsFor(line.accountCode) : []}
+      {const subs = $derived(line.accountCode ? ledger.subAccountsFor(line.accountCode) : [])}
       <div
         class="grid grid-cols-[1fr_auto_auto] sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-start"
       >
@@ -885,7 +893,7 @@
   <div class="border-t pt-4 flex items-center justify-between text-sm">
     <div class="space-x-4 tabular-nums">
       <span class="text-muted-foreground">{m.journal_form_diff()}</span>
-      <span class:text-destructive={!balanced} class="font-medium">{formatJPY(diff)}</span>
+      <span class={['font-medium', { 'text-destructive': !balanced }]}>{formatJPY(diff)}</span>
       {#if balanced}
         <span class="text-xs text-muted-foreground">{m.journal_form_balanced()}</span>
       {/if}
@@ -893,12 +901,12 @@
   </div>
   <!-- 科目を選んだ瞬間に差し込まれる注意なので、読み上げにも届くよう role="status" を付ける。 -->
   {#if badDebtEvaluations.has('lumpSum')}
-    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-amber-600">
+    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-warning">
       {m.journal_form_bad_debt_lump_sum_notice()}
     </div>
   {/if}
   {#if badDebtEvaluations.has('individual')}
-    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-amber-600">
+    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-warning">
       {m.journal_form_bad_debt_individual_notice()}
     </div>
   {/if}

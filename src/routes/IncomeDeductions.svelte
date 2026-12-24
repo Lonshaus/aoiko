@@ -1107,7 +1107,7 @@
           {m.income_filing_notices_closure_date_invalid({ year })}
         </span>
       {:else if key === 'business' && businessCloseDateSetting !== '' && part.closureDate !== businessCloseDateSetting}
-        <span class="block mt-1 text-xs text-amber-600">
+        <span class="block mt-1 text-xs text-warning">
           {m.income_filing_notices_closure_differs({ date: businessCloseDateSetting })}
         </span>
       {/if}
@@ -1245,7 +1245,7 @@
       <button
         type="button"
         onclick={() => removeNoticeApp(part, app.id)}
-        class="px-3 py-2 text-sm text-destructive hover:opacity-80"
+        class="px-3 py-2 text-sm text-destructive hover:underline"
       >
         {m.income_deductions_dependent_remove()}
       </button>
@@ -1502,7 +1502,7 @@
       </p>
     {/if}
     {#if separateTransferNames.length > 0}
-      <p class="text-xs text-amber-600" data-testid="separate-transfer-notice">
+      <p class="text-xs text-warning" data-testid="separate-transfer-notice">
         {m.income_general_separate_excluded({ names: separateTransferNames.join('、') })}
       </p>
     {/if}
@@ -2111,7 +2111,7 @@
       </div>
     {/if}
     {#if spouseExcludedByFamilyEmployee}
-      <p class="pl-6 text-xs text-amber-600">
+      <p class="pl-6 text-xs text-warning">
         {m.income_deductions_family_employee_spouse_excluded_note()}
       </p>
     {/if}
@@ -2210,7 +2210,7 @@
           {/if}
         </div>
         {#if familyEmployeeExclusionResult.excludedDependentIds.has(dep.id)}
-          <p class="md:col-span-6 text-xs text-amber-600">
+          <p class="md:col-span-6 text-xs text-warning">
             {m.income_deductions_family_employee_dependent_excluded_note()}
           </p>
         {/if}
@@ -2540,7 +2540,7 @@
           {m.income_deductions_single_parent_widow_hint()}
         </p>
         {#if (isSingleParent || isWidow) && result.singleParentOrWidowDeduction.isZero()}
-          <p class="pl-6 text-xs text-amber-600">
+          <p class="pl-6 text-xs text-warning">
             {m.income_deductions_single_parent_widow_over_limit({
               limit: formatJPY(singleParentOrWidowIncomeLimit()),
             })}
@@ -2556,7 +2556,7 @@
           {m.income_deductions_working_student_hint()}
         </p>
         {#if isWorkingStudent && result.workingStudentDeduction.isZero()}
-          <p class="pl-6 text-xs text-amber-600">
+          <p class="pl-6 text-xs text-warning">
             {m.income_deductions_working_student_over_limit({
               limit: formatJPY(workingStudentIncomeLimit(year)),
             })}
@@ -2858,7 +2858,7 @@
     {:else if saveError}
       <span class="text-xs text-destructive">{saveError}</span>
     {:else if saved && !isDirty}
-      <span class="text-xs text-green-600">{m.income_deductions_saved()}</span>
+      <span class="text-xs text-success">{m.income_deductions_saved()}</span>
     {/if}
     <button
       type="button"

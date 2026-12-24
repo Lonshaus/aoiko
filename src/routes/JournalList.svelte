@@ -571,7 +571,7 @@
       </div>
       <button
         type="button"
-        class="shrink-0 rounded px-2 py-1 hover:bg-destructive/20"
+        class="shrink-0 rounded px-2 py-1 hover:underline"
         onclick={() => retryCount++}
       >
         {m.error_reload()}
@@ -598,12 +598,14 @@
         </thead>
         <tbody>
           {#each rows as row (row.entry.id)}
-            {@const expanded = expandedId === row.entry.id}
-            {@const reversed = row.entry.status === 'reversed'}
-            {@const isCorrection = !!row.entry.originalEntryId}
+            {const expanded = $derived(expandedId === row.entry.id)}
+            {const reversed = $derived(row.entry.status === 'reversed')}
+            {const isCorrection = $derived(!!row.entry.originalEntryId)}
             <tr
-              class="border-t border-border/50 hover:bg-accent/30 transition-colors cursor-pointer"
-              class:opacity-60={reversed}
+              class={[
+                'border-t border-border/50 hover:bg-accent/30 transition-colors cursor-pointer',
+                { 'opacity-60': reversed },
+              ]}
               onclick={() => toggleExpand(row.entry.id)}
             >
               <td class="px-4 py-3 text-muted-foreground tabular-nums">
@@ -613,7 +615,7 @@
                 {row.entry.date}
               </td>
               <td class="px-4 py-3">
-                <span class:line-through={reversed}>{row.entry.description}</span>
+                <span class={{ 'line-through': reversed }}>{row.entry.description}</span>
                 {#if isCorrection}
                   <span class="ml-2 text-xs text-muted-foreground">↩</span>
                 {/if}

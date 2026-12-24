@@ -237,8 +237,8 @@
   {/if}
 
   {#if support.productFor('supporter-badge')}
-    {@const badge = support.productFor('supporter-badge')}
-    <div class="badge-block" class:owned={support.badgeAt !== null}>
+    {const badge = $derived(support.productFor('supporter-badge'))}
+    <div class={['badge-block', { owned: support.badgeAt !== null }]}>
       <div class="badge">
         <SupporterBadge owned={support.badgeAt !== null} />
       </div>
@@ -299,7 +299,7 @@
     color: var(--card-foreground);
   }
   /* 暗色は app.css と同じく prefers-color-scheme で切り替える。クラスは付けていない。 */
-  @media (prefers-color-scheme: dark) {
+  @media screen and (prefers-color-scheme: dark) {
     .support {
       --paper: oklch(0.336 0.043 236);
       --paper-line: oklch(1 0 0 / 14%);

@@ -155,9 +155,9 @@
         </thead>
         <tbody>
           {#each batches as batch (batch.id)}
-            {@const expanded = expandedId === batch.id}
-            {@const { active, reversed } = batchStatus(batch.id)}
-            {@const entries = entriesByBatch.get(batch.id) ?? []}
+            {const expanded = $derived(expandedId === batch.id)}
+            {const { active, reversed } = $derived(batchStatus(batch.id))}
+            {const entries = $derived(entriesByBatch.get(batch.id) ?? [])}
             <tr
               class="border-t border-border/50 hover:bg-accent/30 transition-colors cursor-pointer"
               onclick={() => toggleExpand(batch.id)}
@@ -197,8 +197,10 @@
                           <span>
                             <span class="text-muted-foreground tabular-nums mr-2">{e.date}</span>
                             <span
-                              class:line-through={e.status === 'reversed'}
-                              class:opacity-60={e.status === 'reversed'}
+                              class={{
+                                'line-through': e.status === 'reversed',
+                                'opacity-60': e.status === 'reversed',
+                              }}
                             >
                               {e.description}
                             </span>

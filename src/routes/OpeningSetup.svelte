@@ -829,7 +829,7 @@
 <div class="space-y-6">
   <div class="flex items-center justify-between">
     <h2 class="text-xl font-semibold">{m.opening_title()}</h2>
-    <a href="/settings" use:link class="text-sm text-muted-foreground hover:text-foreground">
+    <a href="/settings" {@attach link} class="text-sm text-muted-foreground hover:text-foreground">
       {m.nav_settings()}
     </a>
   </div>
@@ -890,7 +890,7 @@
     </button>
   {/if}
   {#if recoveryMessage}
-    <p data-testid="opening-recovery-message" class="text-sm text-green-600">{recoveryMessage}</p>
+    <p data-testid="opening-recovery-message" class="text-sm text-success">{recoveryMessage}</p>
   {/if}
   {#if recoveryError}
     <p data-testid="opening-recovery-error" class="text-sm text-destructive" role="alert">
@@ -916,7 +916,7 @@
       <h3 class="text-lg font-semibold">{m.opening_missing_assets_title()}</h3>
       <p class="text-xs text-muted-foreground">{m.opening_missing_assets_intro()}</p>
       {#if recovery.assumed.length > 0}
-        <ul data-testid="opening-missing-assets-assumed" class="text-xs text-amber-600 space-y-0.5">
+        <ul data-testid="opening-missing-assets-assumed" class="text-xs text-warning space-y-0.5">
           {#each recovery.assumed as a, i (i)}
             <li>{m.opening_missing_assets_assumed({ name: a.name, date: a.acquisitionDate })}</li>
           {/each}
@@ -924,7 +924,7 @@
       {/if}
       <ul class="space-y-3">
         {#each visibleMissing as item (item.key)}
-          {@const basis = missingOpeningAssetBasis(item)}
+          {const basis = $derived(missingOpeningAssetBasis(item))}
           <li data-testid="opening-missing-asset" class="border rounded p-3 text-sm space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span>
@@ -1044,10 +1044,7 @@
                   </p>
                 {/if}
                 {#if regDiffers}
-                  <p
-                    data-testid="opening-missing-asset-basis-differs"
-                    class="text-xs text-amber-600"
-                  >
+                  <p data-testid="opening-missing-asset-basis-differs" class="text-xs text-warning">
                     {regDiffers}
                   </p>
                 {/if}
@@ -1306,8 +1303,8 @@
       {#if convertedAssets.length > 0}
         <ul class="space-y-3">
           {#each convertedAssets as row, i}
-            {@const basis = assetBasis(row)}
-            {@const basisResult = assetBasisResult(row)}
+            {const basis = $derived(assetBasis(row))}
+            {const basisResult = $derived(assetBasisResult(row))}
             <li class="border rounded p-3 text-sm space-y-1">
               <div class="flex items-center justify-between">
                 <span class="font-medium">{row.name}</span>
@@ -1330,7 +1327,7 @@
                   })}
                 </p>
                 {#if filingType === 'blue'}
-                  {@const eligible = smallAssetEligibleByAcquisition(row)}
+                  {const eligible = $derived(smallAssetEligibleByAcquisition(row))}
                   <label class="flex items-start gap-2 text-xs">
                     <input
                       type="checkbox"
@@ -1347,7 +1344,7 @@
                       </span>
                     </span>
                   </label>
-                  <p class="text-xs text-amber-600">{m.opening_gray_area_warning()}</p>
+                  <p class="text-xs text-warning">{m.opening_gray_area_warning()}</p>
                 {/if}
               {/if}
             </li>
@@ -1490,7 +1487,7 @@
         <p class="text-sm">{m.opening_preview_custom({ count: customItems.length })}</p>
       {/if}
       {#if closeReplaceNotice}
-        <p class="text-sm text-amber-600">{closeReplaceNotice}</p>
+        <p class="text-sm text-warning">{closeReplaceNotice}</p>
       {/if}
       {#if convertedAssetErrors.length > 0}
         <p class="text-sm text-destructive">{convertedAssetErrors.join(' / ')}</p>
@@ -1541,7 +1538,7 @@
       <p class="text-sm">{m.opening_done_message()}</p>
       <a
         href="/journal"
-        use:link
+        {@attach link}
         class="inline-block px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90"
       >
         {m.nav_journal()}
@@ -1636,7 +1633,7 @@
         {/each}
       </ul>
       {#if restoreDateNotice(restoreTarget.preview)}
-        <p class="text-sm text-amber-600">{restoreDateNotice(restoreTarget.preview)}</p>
+        <p class="text-sm text-warning">{restoreDateNotice(restoreTarget.preview)}</p>
       {/if}
     {/if}
     <AlertDialog.Footer>

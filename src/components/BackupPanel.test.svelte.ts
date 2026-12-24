@@ -3,6 +3,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
 import { getSetting, setSetting } from '../lib/settings';
 import { setLocale } from '../paraglide/runtime';
+import { backup } from '../stores/backup.svelte';
 
 const { default: BackupPanel } = await import('./BackupPanel.svelte');
 
@@ -145,5 +146,32 @@ describe('保持の設定の読み込み', () => {
     const { count, days } = await mountPanel();
     expect(count.value).toBe('0');
     expect(days.value).toBe('0');
+  });
+});
+
+describe('書き出しのボタンの色', () => {
+  test('書き出しが古いときの「バックアップを書き出す」は、重ねても赤い塗りのままになる', async () => {
+    instance = mount(BackupPanel, { target: container!, props: {} });
+    await waitFor(() => backup.status !== 'initializing');
+    // 設定の読み込みが残ったまま後始末で DB を閉じないように待つ。
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const { adapterKind, status, lastDownloadAt } = backup;
+    try {
+      backup.adapterKind = 'none';
+      backup.status = 'unsupported';
+      backup.lastDownloadAt = null;
+      flushSync();
+      const button = buttonIn(container!, 'バックアップを書き出す')!;
+      expect(button.classList.contains('hover:bg-destructive/90')).toBe(true);
+      expect(button.classList.contains('hover:bg-accent')).toBe(false);
+      backup.lastDownloadAt = Date.now();
+      flushSync();
+      expect(button.classList.contains('hover:bg-destructive/90')).toBe(false);
+      expect(button.classList.contains('hover:bg-accent')).toBe(true);
+    } finally {
+      backup.adapterKind = adapterKind;
+      backup.status = status;
+      backup.lastDownloadAt = lastDownloadAt;
+    }
   });
 });

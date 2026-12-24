@@ -34,7 +34,7 @@
       <AlertDialog.Action
         name="csvFormatDialogConfirm"
         onclick={() => onconfirm()}
-        class="bg-destructive text-destructive-foreground hover:bg-red-700 [@media_screen_and_(prefers-color-scheme:dark)]:bg-red-700 [@media_screen_and_(prefers-color-scheme:dark)]:hover:bg-red-800"
+        class="bg-destructive text-destructive-foreground hover:bg-destructive/90"
       >
         {proceedLabel}
       </AlertDialog.Action>

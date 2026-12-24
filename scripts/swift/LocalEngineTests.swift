@@ -185,7 +185,7 @@ func extractedReceipt(_ outcome: [String: Any]?) -> Bool {
     }
 }
 
-let fixtureFiles = ["receipt-a.png", "receipt-a.jpg", "receipt-a-exif6.jpg"]
+let fixtureFiles = ["receipt-a.jpg", "receipt-a-exif6.jpg"]
 // JSContext で WebAssembly の SIMD を検証できるか（tesseract-wasm の supportsFastBuild と同じ判定）。
 func jscSupportsSimd() -> Bool {
     let context = JSContext()!
@@ -194,70 +194,79 @@ func jscSupportsSimd() -> Bool {
     )
     return result?.toBool() ?? false
 }
-// 両方のビルドを順に使わせる（どちらの番号を求められても、選んだほうの Wasm を返す）。
+// 復号は runner.js の外で行われ、ビルドの選び方とは関係しないので、画像の形式は 1 つのビルドだけで見る。
+// PNG の画像と両方のビルドでの認識は、取り消しの次のジョブで見る。
 func testTesseractRunsAndExtracts(_ paths: Paths, script: String) {
     let expectFast = jscSupportsSimd()
-    for build in ["tesseract-core", "tesseract-core-fallback"] {
-        let wasm = build == "tesseract-core" ? paths.core : paths.fallback
-        for file in fixtureFiles {
-            guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent(file)) else {
-                check(false, "tesseract \(build) \(file): fixture exists")
-                continue
-            }
-            let requested = Box<[UInt32]>([])
-            let local = LocalEngineHooks(
-                asset: { code in
-                    requested.update { $0.append(code) }
-                    return code == 3 ? bytes(paths.traineddata) : bytes(wasm)
-                },
-                ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
-                recognize: { _ in .failure(.failed("")) })
-            let completion = Completion()
-            let seen = Box<[(Int64, Int64)]>([])
-            let runner = makeRunner(
-                completion, local: local,
-                progress: { _, done, total in seen.update { $0.append((done, total)) } })
-            let started = Date()
-            runner.start(1, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
-            let outcome = completion.wait(120)
-            let seconds = Date().timeIntervalSince(started)
-            check(
-                extractedReceipt(outcome),
-                "tesseract \(build) \(file): the job ends done with an extracted receipt (\(String(format: "%.1f", seconds)) s)"
-            )
-            check(
-                requested.get().first == (expectFast ? 1 : 2) && requested.get().contains(3),
-                "tesseract \(build) \(file): the bundle chose the build by supportsFastBuild (fast=\(expectFast))"
-            )
-            check(
-                tesseractProgressFollowsTheSteps(seen.get()),
-                "tesseract \(build) \(file): progress follows the steps and the recognition callbacks"
-            )
+    let build = "tesseract-core"
+    let wasm = paths.core
+    for file in fixtureFiles {
+        guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent(file)) else {
+            check(false, "tesseract \(build) \(file): fixture exists")
+            continue
         }
+        let requested = Box<[UInt32]>([])
+        let local = LocalEngineHooks(
+            asset: { code in
+                requested.update { $0.append(code) }
+                return code == 3 ? bytes(paths.traineddata) : bytes(wasm)
+            },
+            ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
+            recognize: { _ in .failure(.failed("")) })
+        let completion = Completion()
+        let seen = Box<[(Int64, Int64)]>([])
+        let runner = makeRunner(
+            completion, local: local,
+            progress: { _, done, total in seen.update { $0.append((done, total)) } })
+        let started = Date()
+        runner.start(1, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
+        let outcome = completion.wait(120)
+        let seconds = Date().timeIntervalSince(started)
+        check(
+            extractedReceipt(outcome),
+            "tesseract \(build) \(file): the job ends done with an extracted receipt (\(String(format: "%.1f", seconds)) s)"
+        )
+        check(
+            requested.get().first == (expectFast ? 1 : 2) && requested.get().contains(3),
+            "tesseract \(build) \(file): the bundle chose the build by supportsFastBuild (fast=\(expectFast))"
+        )
+        check(
+            tesseractProgressFollowsTheSteps(seen.get()),
+            "tesseract \(build) \(file): progress follows the steps and the recognition callbacks"
+        )
     }
 }
 // 8/100 を受けた時点で別のスレッドから取り消し、それが戻ってから runner.js を先へ進める。
 // 次の進捗の報告で断られ、Wasm の途中でも止まって、同じ runner で次のジョブが動く。
 func testTesseractStopsAtTheNextProgressAfterACancel(_ paths: Paths, script: String) {
+    let expectFast = jscSupportsSimd()
     for build in ["tesseract-core", "tesseract-core-fallback"] {
         let wasm = build == "tesseract-core" ? paths.core : paths.fallback
         guard let image = try? Data(contentsOf: paths.fixtures.appendingPathComponent("receipt-a.png")) else {
             check(false, "tesseract cancel \(build): fixture exists")
             continue
         }
+        let requested = Box<[UInt32]>([])
         let local = LocalEngineHooks(
-            asset: { code in code == 3 ? bytes(paths.traineddata) : bytes(wasm) },
+            asset: { code in
+                requested.update { $0.append(code) }
+                return code == 3 ? bytes(paths.traineddata) : bytes(wasm)
+            },
             ai: { _, _ in .failed(4) }, aiAvailability: { 4 },
             recognize: { _ in .failure(.failed("")) })
         let completion = Completion()
         let holder = Box<AnalysisRunner?>(nil)
         let cancelReturned = Box(false)
         let afterCancel = Box(0)
+        let seen = Box<[(Int64, Int64)]>([])
         let runner = makeRunner(
             completion, local: local,
             progress: { token, done, total in
                 if cancelReturned.get() {
                     afterCancel.update { $0 += 1 }
+                }
+                if token == 2 {
+                    seen.update { $0.append((done, total)) }
                 }
                 guard token == 1, done == 8, total == 100, let target = holder.get() else {
                     return
@@ -277,11 +286,20 @@ func testTesseractStopsAtTheNextProgressAfterACancel(_ paths: Paths, script: Str
         check(afterCancel.get() == 0, "tesseract cancel \(build): (b) no progress is forwarded after the cancel returns")
         check(contextReleased(runner), "tesseract cancel \(build): (c) the context is released")
         check(refusedProgress(runner) == 1, "tesseract cancel \(build): (e) exactly one progress report is refused")
+        requested.update { $0 = [] }
         runner.start(2, script: script, spec: spec(engine: "tesseract"), engine: 1, image: image)
         let next = completion.wait(120)
         check(
             extractedReceipt(next),
             "tesseract cancel \(build): (d) the next job with a new token ends done with an extracted receipt")
+        check(
+            requested.get().first == (expectFast ? 1 : 2) && requested.get().contains(3),
+            "tesseract \(build) receipt-a.png: the bundle chose the build by supportsFastBuild (fast=\(expectFast))"
+        )
+        check(
+            tesseractProgressFollowsTheSteps(seen.get()),
+            "tesseract \(build) receipt-a.png: progress follows the steps and the recognition callbacks"
+        )
     }
 }
 

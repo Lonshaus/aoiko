@@ -70,8 +70,8 @@
 
 <div class="space-y-2">
   {#each shown as id (id)}
-    {@const hint = HINTS[id]}
-    {@const warning = warningFor(id)}
+    {const hint = $derived(HINTS[id])}
+    {const warning = $derived(warningFor(id))}
     <label class="flex items-start gap-2 text-sm">
       <input
         type="checkbox"

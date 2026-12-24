@@ -59,7 +59,7 @@
     <div class="flex items-center gap-4 whitespace-nowrap">
       <a
         href="/settings"
-        use:link
+        {@attach link}
         onclick={() => stashSettingsTarget('dataCheck')}
         class="text-primary hover:underline py-2 -my-2"
       >
