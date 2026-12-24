@@ -39,8 +39,8 @@
 <div role="group" aria-label={label} aria-describedby={describedBy(path)} class="space-y-1">
   <span class="block text-xs text-muted-foreground">{label}</span>
   {#each values as _, i (i)}
-    {@const itemPath = `${path}[${i}]`}
-    {@const itemDescribedBy = describedBy(itemPath)}
+    {const itemPath = $derived(`${path}[${i}]`)}
+    {const itemDescribedBy = $derived(describedBy(itemPath))}
     <div class="flex items-center gap-2">
       <input
         type="text"

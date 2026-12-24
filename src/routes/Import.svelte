@@ -532,9 +532,9 @@
           </thead>
           <tbody>
             {#each pageRows as { row, index } (index)}
-              {@const subs = row.counterpartAccountCode
-                ? ledger.subAccountsFor(row.counterpartAccountCode)
-                : []}
+              {const subs = $derived(
+                row.counterpartAccountCode ? ledger.subAccountsFor(row.counterpartAccountCode) : [],
+              )}
               <!-- 金額を読めない行は、除外の理由が読めるよう金額の欄を薄くしない。 -->
               <tr
                 class={[

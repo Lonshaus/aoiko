@@ -50,7 +50,7 @@
     </span>
     <a
       href="/settings"
-      use:link
+      {@attach link}
       onclick={() => stashSettingsTarget('backup')}
       class="self-end text-primary hover:underline whitespace-nowrap"
     >

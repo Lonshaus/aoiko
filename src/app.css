@@ -23,6 +23,11 @@
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(0.985 0 0);
+  /* 文字色と塗りの色を分ける。文字は薄い赤い地の上でも、塗りは白い文字を載せても 4.5:1 以上になる濃さにする。 */
+  --destructive-text: oklch(0.505 0.213 27.518);
+  --destructive-fill: oklch(0.505 0.213 27.518);
+  --warning-text: oklch(0.555 0.163 48.998);
+  --success-text: oklch(0.527 0.154 150.069);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
   --ring: oklch(0.708 0 0);
@@ -58,6 +63,10 @@
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(0.985 0 0);
+  --destructive-text: oklch(0.83 0.1 19.571);
+  --destructive-fill: oklch(0.505 0.213 27.518);
+  --warning-text: oklch(0.828 0.189 84.429);
+  --success-text: oklch(0.792 0.209 151.711);
   --border: oklch(1 0 0 / 12%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.65 0.1 236);
@@ -92,6 +101,10 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
+  --text-color-destructive: var(--destructive-text);
+  --background-color-destructive: var(--destructive-fill);
+  --text-color-warning: var(--warning-text);
+  --text-color-success: var(--success-text);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -116,7 +129,7 @@
     system-ui, sans-serif;
 }
 
-@media (prefers-color-scheme: dark) {
+@media screen and (prefers-color-scheme: dark) {
   :root {
     --background: oklch(0.321 0.052 236);
     --foreground: oklch(0.985 0 0);
@@ -134,6 +147,10 @@
     --accent-foreground: oklch(0.985 0 0);
     --destructive: oklch(0.704 0.191 22.216);
     --destructive-foreground: oklch(0.985 0 0);
+    --destructive-text: oklch(0.83 0.1 19.571);
+    --destructive-fill: oklch(0.505 0.213 27.518);
+    --warning-text: oklch(0.828 0.189 84.429);
+    --success-text: oklch(0.792 0.209 151.711);
     --border: oklch(1 0 0 / 12%);
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.65 0.1 236);
@@ -143,7 +160,7 @@
     --analysis-done: #4dc4ff;
   }
 }
-/* 印刷時は prefers-color-scheme: dark が有効なままでも用紙上は常に明色にする（帳票印刷は print:block、他は print:hidden） */
+/* ダークの配色は画面だけに当てているので、用紙では明るい配色になる。枠線と補助の文字は、用紙で薄くならないよう本文と同じ濃さにする（帳票印刷は print:block、他は print:hidden） */
 @media print {
   :root {
     --background: oklch(1 0 0);

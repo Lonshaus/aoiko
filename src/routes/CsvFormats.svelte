@@ -487,7 +487,7 @@
     {/if}
     <section class={sectionClass} id="csvFormatsDisabled">
       <p class="text-sm">{m.csv_formats_disabled_notice()}</p>
-      <a href="/settings" use:link class="text-sm underline">{m.csv_formats_go_settings()}</a>
+      <a href="/settings" {@attach link} class="text-sm underline">{m.csv_formats_go_settings()}</a>
     </section>
   {:else if ready && editing !== null}
     {#if keptWhileOff}
@@ -577,7 +577,7 @@
                 {m.csv_formats_action_edit()}
               </button>
               {#if f.origin === 'edited' && f.recordId !== null}
-                {@const recordId = f.recordId}
+                {const recordId = $derived(f.recordId)}
                 <button
                   type="button"
                   name="csvFormatExport"
@@ -611,7 +611,7 @@
         <ul class="space-y-1" id="csvFormatCustomList">
           {#each customFormats as f (f.parser.name)}
             {#if f.recordId !== null}
-              {@const recordId = f.recordId}
+              {const recordId = $derived(f.recordId)}
               <li id="csvFormatRow-{f.parser.name}" class={rowClass}>
                 <span class="flex-1 min-w-32 break-all">{f.parser.displayName}</span>
                 <span class="font-mono text-xs text-muted-foreground">

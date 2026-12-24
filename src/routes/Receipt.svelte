@@ -499,7 +499,7 @@
   </section>
 
   {#if draft.extracted}
-    {@const ex = draft.extracted}
+    {const ex = $derived(draft.extracted)}
     <section class="bg-card text-card-foreground rounded-xl p-6 space-y-4 shadow-sm">
       <h3 class="text-lg font-semibold">{m.receipt_step_extracted()}</h3>
       {#if draft.lastEngine === 'tesseract' || draft.lastEngine === 'native'}
@@ -592,7 +592,7 @@
                   <button
                     type="button"
                     onclick={() => draft.removeTaxRow(i)}
-                    class="text-destructive hover:opacity-70 text-xs px-1"
+                    class="text-destructive hover:underline text-xs px-1"
                     aria-label={m.receipt_tax_row_remove()}
                   >
                     ✕
