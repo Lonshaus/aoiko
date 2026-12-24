@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { acceptDisclaimer, contrast } from './helpers';
 // ライトとダークの両方で、CSV の画面の色付きの文が地の色に対して 4.5:1 以上になる。
+const SCHEMES = ['light', 'dark'] as const;
 const CATASTROPHIC = '^(a+)+$';
 const IMPORT_CSV = [
   '"取引日","摘要","出金金額","入金金額","残高","メモ"',
@@ -50,27 +51,26 @@ async function openFormats(page: Page): Promise<void> {
   await expect(page.locator('#csvFormatBuiltinList > li').first()).toBeVisible();
 }
 
+// 色が切り替わる途中を測らないように、動きを止める
+async function disableMotion(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(
+      '*, *::before, *::after { transition: none !important; animation: none !important; }',
+    );
+    document.adoptedStyleSheets = [sheet];
+  });
+}
+
 async function expectReadable(label: string, target: Locator): Promise<void> {
   await expect(target.first(), label).toBeVisible();
-  // ダイアログが現れる途中は半透明なので、動きが終わってから測る
-  await target.first().evaluate(async (el) => {
-    const running = el.closest('[role="alertdialog"]')?.getAnimations() ?? [];
-    await Promise.all(running.map((a) => a.finished));
-  });
-  const ratio = await contrast(target.first());
-  test.info().annotations.push({ type: 'contrast', description: `${label} ${ratio.toFixed(2)}` });
-  expect.soft(ratio, label).toBeGreaterThanOrEqual(4.5);
-}
-
-async function hoverAndSettle(target: Locator): Promise<void> {
-  await target.hover();
-  // 色の切り替えは少しかけて変わる
-  await target.page().waitForTimeout(400);
-}
-
-async function leave(page: Page): Promise<void> {
-  await page.mouse.move(0, 0);
-  await page.waitForTimeout(400);
+  for (const colorScheme of SCHEMES) {
+    await target.page().emulateMedia({ colorScheme });
+    const name = `${colorScheme} ${label}`;
+    const ratio = await contrast(target.first());
+    test.info().annotations.push({ type: 'contrast', description: `${name} ${ratio.toFixed(2)}` });
+    expect.soft(ratio, name).toBeGreaterThanOrEqual(4.5);
+  }
 }
 
 async function builtinDisplayName(page: Page): Promise<string> {
@@ -143,20 +143,21 @@ async function checkList(page: Page): Promise<void> {
   await page.locator(`[name="csvFormatDuplicate"][value="${customId(1)}"]`).click();
   await expectReadable('一覧の結果の文', page.locator('main [role="status"]'));
   const create = page.locator('[name="csvFormatNew"]');
-  await hoverAndSettle(create);
+  await create.hover();
   await expectReadable('新規作成のボタン（重ねたとき）', create);
   const remove = page.locator(`[name="csvFormatDelete"][value="${customId(3)}"]`);
-  await hoverAndSettle(remove);
+  await remove.hover();
   await expectReadable('削除の文字（重ねたとき）', remove);
   await remove.click();
   const confirm = page.locator('[name="csvFormatDialogConfirm"]');
-  await leave(page);
+  // 動きを止める指定が効かないと途中の色を測るため、切り替えに時間をかけるボタンで確かめる
+  await expect(confirm).toHaveCSS('transition-duration', '0s');
+  await page.mouse.move(0, 0);
   await expectReadable('確認のボタン', confirm);
-  await hoverAndSettle(confirm);
+  await confirm.hover();
   await expectReadable('確認のボタン（重ねたとき）', confirm);
-  await leave(page);
+  await page.mouse.move(0, 0);
   await confirm.focus();
-  await page.waitForTimeout(400);
   await expectReadable('確認のボタン（選んだとき）', confirm);
   await page.locator('[name="csvFormatDialogCancel"]').click();
   await expect(confirm).toHaveCount(0);
@@ -170,15 +171,18 @@ async function checkRemoveButtons(page: Page): Promise<void> {
     'button[name="csvFormatMemoPartRemove"]',
   ]) {
     const button = page.locator(`form ${selector}:enabled`).first();
-    await leave(page);
+    await page.mouse.move(0, 0);
     await expectReadable(selector, button);
-    await hoverAndSettle(button);
-    await expect
-      .soft(button, selector)
-      .toHaveCSS('text-decoration-line', 'underline', { timeout: 500 });
+    await button.hover();
+    for (const colorScheme of SCHEMES) {
+      await page.emulateMedia({ colorScheme });
+      await expect
+        .soft(button, `${colorScheme} ${selector}`)
+        .toHaveCSS('text-decoration-line', 'underline', { timeout: 500 });
+    }
     await expectReadable(`${selector}（重ねたとき）`, button);
   }
-  await leave(page);
+  await page.mouse.move(0, 0);
   await page.locator('[name="csvFormatDiscard"]').click();
 }
 
@@ -295,22 +299,17 @@ test.skip(
   'コントラスト比はブラウザで変わらないため、1 つだけで測る',
 );
 
-for (const colorScheme of ['light', 'dark'] as const) {
-  test.describe(`${colorScheme} の配色`, () => {
-    test.use({ colorScheme });
-
-    test('色の付いた文とボタンが読める濃さになる', async ({ page }) => {
-      // 全部の画面を 1 つのテストで順に回るため、既定の時間では足りないことがある
-      test.setTimeout(120_000);
-      await checkDisclaimer(page);
-      await enableFormats(page);
-      await openFormats(page);
-      await checkList(page);
-      await checkRemoveButtons(page);
-      await checkEditorMessages(page);
-      await checkImportDialog(page);
-      await checkImportPage(page);
-      await checkSaveError(page);
-    });
-  });
-}
+test('ライトとダークの両方で、色の付いた文とボタンが読める濃さになる', async ({ page }) => {
+  // 全部の画面を 1 つのテストで順に回るため、既定の時間では足りないことがある
+  test.setTimeout(60_000);
+  await disableMotion(page);
+  await checkDisclaimer(page);
+  await enableFormats(page);
+  await openFormats(page);
+  await checkList(page);
+  await checkRemoveButtons(page);
+  await checkEditorMessages(page);
+  await checkImportDialog(page);
+  await checkImportPage(page);
+  await checkSaveError(page);
+});

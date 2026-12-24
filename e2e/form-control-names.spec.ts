@@ -1,11 +1,63 @@
-import { expect, test, type CDPSession, type Page } from '@playwright/test';
+import {
+  expect,
+  test as base,
+  type BrowserContext,
+  type CDPSession,
+  type Page,
+} from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { acceptDisclaimer } from './helpers';
 import { buildFormAuditBackup, readDisclaimerVersion } from './fixtures/form-audit-seed';
 // DevTools Issues の「id も name も無いフォーム部品」を画面ごとに 0 件へ保つ（CDP は Chromium 専用）。
-test.skip(({ browserName }) => browserName !== 'chromium', 'CDP Audits は Chromium 専用');
 // 既定の headless shell はこの issue を出さないため、完全版の Chromium（新 headless）で動かす。
-test.use({ channel: 'chromium' });
+const CHANNEL = 'chromium';
+type StorageState = Awaited<ReturnType<BrowserContext['storageState']>>;
+// この spec が起動した browser の記録は runner が保存しないので、自分でテストに添付する。
+async function attachTrace(context: BrowserContext): Promise<void> {
+  const info = base.info();
+  const path = info.outputPath('seed-trace.zip');
+  await context.tracing.stop({ path });
+  await info.attach('trace', { path, contentType: 'application/zip' });
+}
+// 復元は worker ごとに 1 回だけ行い、各テストは保存した状態から始まる新しい context で動く。
+const test = base.extend<object, { seeded: StorageState | undefined }>({
+  // skip より先に準備されるため browser には依存させない（Firefox / WebKit が channel 指定で起動に失敗する）。
+  seeded: [
+    async ({ playwright, browserName }, use, workerInfo) => {
+      if (browserName !== 'chromium') {
+        await use(undefined);
+        return;
+      }
+      const browser = await playwright.chromium.launch({ channel: CHANNEL });
+      let state: StorageState;
+      try {
+        const { baseURL, locale } = workerInfo.project.use;
+        const context = await browser.newContext({ baseURL: baseURL!, locale: locale! });
+        await context.tracing.start({ screenshots: true, snapshots: true });
+        try {
+          const page = await context.newPage();
+          await restoreSeed(page);
+          state = await context.storageState({ indexedDB: true });
+        } catch (error) {
+          // 記録の保存に失敗しても、元のエラーを報告する。
+          await attachTrace(context).catch(() => {});
+          throw error;
+        }
+        await context.close();
+      } finally {
+        await browser.close();
+      }
+      await use(state);
+    },
+    // 遅い操作が続いても、操作ごとの時間切れが先に出て trace が残る長さにする。
+    { scope: 'worker', timeout: 240_000 },
+  ],
+  storageState: async ({ seeded }, use) => {
+    await use(seeded);
+  },
+});
+test.skip(({ browserName }) => browserName !== 'chromium', 'CDP Audits は Chromium 専用');
+test.use({ channel: CHANNEL });
 const ISSUE_TYPE = 'FormEmptyIdAndNameAttributesForInputError';
 // 設定画面の復元を実際に通して架空データを入れる（完了すると再読み込みされるので通知を待つ）。
 async function restoreSeed(page: Page): Promise<void> {
@@ -55,6 +107,9 @@ async function startAudit(page: Page): Promise<Audit> {
           continue;
         }
         const { object } = await cdp.send('DOM.resolveNode', { backendNodeId });
+        if (object.objectId === undefined) {
+          throw new Error(`名前の無い部品を取得できません（backendNodeId: ${backendNodeId}）`);
+        }
         const { result } = await cdp.send('Runtime.callFunctionOn', {
           objectId: object.objectId,
           functionDeclaration: 'function () { return this.outerHTML.slice(0, 160); }',
@@ -225,7 +280,6 @@ const PINNED_ROUTES: ReadonlyArray<{
 ];
 for (const route of PINNED_ROUTES) {
   test(`${route.path}：id も name も無い部品が無い（${route.steps}）`, async ({ page }) => {
-    await restoreSeed(page);
     const audit = await startAudit(page);
     await page.goto(route.path);
     await route.drive(page);
@@ -509,7 +563,6 @@ const CONDITIONAL_STATES: ReadonlyArray<{
 ];
 for (const state of CONDITIONAL_STATES) {
   test(`条件付きの部品：${state.name}`, async ({ page }) => {
-    await restoreSeed(page);
     await state.before?.(page);
     const audit = await startAudit(page);
     await page.goto(state.path);
@@ -522,7 +575,6 @@ for (const state of CONDITIONAL_STATES) {
 }
 // 名前の無かった部品が、読み上げ・label 検索で見つかる名前を持つこと。
 test('名前の無かった部品がアクセシブルネームを持つ', async ({ page }) => {
-  await restoreSeed(page);
   await page.goto('/');
   await expect(page.getByRole('combobox', { name: '借方 科目を選択', exact: true })).toBeVisible();
   await expect(page.getByRole('spinbutton', { name: '借方 金額', exact: true })).toBeVisible();
