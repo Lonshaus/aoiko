@@ -3,7 +3,7 @@ name = "aoiko-desktop"
 version = "2.0.0"
 description = "aoiko Desktop"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.92"
 
 [lib]
 name = "aoiko_desktop_lib"
@@ -32,14 +32,14 @@ reqwest = { version = "0.12", default-features = false, features = [
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
+tauri-plugin-opener = "2.7.3"
 # バックアップフォルダの選択・解決と、その配下のファイル入出力すべて（issue #38）。
 # plugin-fs の代わりで、全プラットフォームがこれを通る。
 tauri-plugin-aoiko-native = { path = "plugins/tauri-plugin-aoiko-native" }
 # 支援（アプリ内購入）。iOS / macOS は StoreKit 2、Windows は Microsoft Store API。
 # 配る 3 つの環境にだけ入れる。
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))'.dependencies]
-tauri-plugin-iap = "0.10.0-rc.8"
+tauri-plugin-iap = "0.10.0-rc.11"
 # 印刷はネイティブ側で行う。WKWebView 上の window.print() は例外を投げるため
 # （tauri#3066）、WKWebView の printOperationWithPrintInfo: を直接呼ぶ。
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -58,8 +58,8 @@ objc2-web-kit = { version = "0.3", features = ["WKWebView"] }
 # ここの ICoreWebView2Controller を返すため、バージョンがずれると型が合わない）。
 # windows-core は ICoreWebView2 から ICoreWebView2_16 へ QueryInterface するために要る。
 [target.'cfg(target_os = "windows")'.dependencies]
-webview2-com = "0.38"
-windows-core = "0.61"
+webview2-com = "0.39"
+windows-core = "0.62"
 
 [profile.release]
 codegen-units = 1
@@ -72,4 +72,4 @@ strip = true
 strip = false
 
 [patch.crates-io]
-tao = { path = "patches/tao" }
+wry = { path = "patches/wry" }

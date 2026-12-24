@@ -3,7 +3,7 @@ name = "tauri-plugin-aoiko-native"
 version = "1.0.0"
 description = "aoiko ネイティブ版のバックアップフォルダ選択と、iOS/iPadOS の印刷・アプリ内ブラウザ表示"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.92"
 links = "tauri-plugin-aoiko-native"
 # Dependabot は path 依存の Cargo.toml しか取得せず、build.rs が無いと links の検査で落ちるので明示する。
 build = "build.rs"
@@ -50,7 +50,7 @@ objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
 # 入っているため、ここでは要る feature を足すだけでクレートは増えない。
 # 日本語の言語機能は既定で入っていないので、使えるかは実行時に問う。
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.61", features = [
+windows = { version = "0.62", features = [
   "Media_Ocr",
   "Graphics_Imaging",
   "Storage_Streams",
@@ -68,9 +68,9 @@ windows = { version = "0.61", features = [
 # 解決できずビルドが落ちる（plugin-fs と同じ状態）。cfg と feature は plugin-dialog の
 # 宣言に合わせてある。
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
-rfd = { version = "0.16", features = ["common-controls-v6"], default-features = false }
+rfd = { version = "0.18", features = ["common-controls-v6"], default-features = false }
 # Linux 向けには配らない。CI のテストを ubuntu で走らせるためだけの指定で、rfd の build script は
 # mac と Windows 以外だと backend 未選択で panic する（#90）。第三者ライセンス一覧は
 # 配布対象ごとにリリースビルドと同じ feature で cargo tree を回して作るので、ここは載らない。
 [target.'cfg(target_os = "linux")'.dependencies]
-rfd = { version = "0.16", features = ["xdg-portal", "async-std"], default-features = false }
+rfd = { version = "0.18", features = ["xdg-portal"], default-features = false }
