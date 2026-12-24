@@ -459,6 +459,17 @@ const TABLE_FIELDS: ReadonlyMap<string, Fields> = new Map<string, Fields>([
       req('rowCount', num),
     ],
   ],
+  // definition の中身は restore-validate.ts が validateParserDefinition で確かめる。
+  [
+    'csvFormats',
+    [
+      req('id', strNE),
+      opt('builtinName', str),
+      req('definition', obj()),
+      req('createdAt', num),
+      req('updatedAt', num),
+    ],
+  ],
   [
     'reportSnapshots',
     [
@@ -766,6 +777,7 @@ const SETTING_VALUES: ReadonlyMap<string, Spec> = new Map<string, Spec>([
       ),
     ),
   ],
+  ['customCsvFormatsEnabled', bool],
   ['aiEngine', enumOf<AiEngine>()(['gemini', 'openai-compatible', 'apple-ai', 'chrome-ai'])],
   ['geminiModel', str],
   ['openaiBaseUrl', str],

@@ -215,3 +215,32 @@ describe('復元された消費税の金額設定', () => {
     expect(field('ctSpecifiedPeriodSales').closest('label')!.textContent).toContain(message());
   });
 });
+
+describe('復元の通知に CSV 形式の件数を出す', () => {
+  test('飛ばした件数と自作の形式へ移した件数を出す', async () => {
+    stashRestoreNotice({
+      tables: 2,
+      rows: 3,
+      missingBlobCount: 1,
+      csvFormatsSkipped: 4,
+      csvFormatsConverted: 5,
+    });
+    await mountSettings();
+    expect(text()).toContain(m.settings_restore_missing_blobs({ count: 1 }));
+    expect(text()).toContain(m.settings_restore_csv_formats_skipped({ count: 4 }));
+    expect(text()).toContain(m.settings_restore_csv_formats_converted({ count: 5 }));
+  });
+
+  test('0 件や件数の無い通知では出さない', async () => {
+    stashRestoreNotice({
+      tables: 2,
+      rows: 3,
+      missingBlobCount: 0,
+      csvFormatsSkipped: 0,
+    });
+    await mountSettings();
+    expect(text()).toContain(m.settings_restore_success({ tables: 2, rows: 3 }));
+    expect(text()).not.toContain(m.settings_restore_csv_formats_skipped({ count: 0 }));
+    expect(text()).not.toContain(m.settings_restore_csv_formats_converted({ count: 0 }));
+  });
+});

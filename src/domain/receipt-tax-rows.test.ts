@@ -6,6 +6,7 @@ import {
   taxRowsError,
   taxRowsToDebitLines,
 } from './receipt-tax-rows';
+import { elapsedMs, TIME_LIMIT_MS } from './regex-differential.test-helper';
 
 describe('buildAmountsByRate', () => {
   test('合計と一致する 2 税率を採る', () => {
@@ -275,5 +276,27 @@ describe('extractAmountsByRate', () => {
     ['全角数字', ['８%対象 ¥５４０', '10%対象 ¥1,100']],
   ])('%s でも読む', (_, rows) => {
     expect(extractAmountsByRate(rows, '1640')).toEqual([reduced, standard]);
+  });
+});
+
+describe('extractAmountsByRate：長すぎる行', () => {
+  const standardLine = (length: number): string =>
+    '10%対象' + ' '.repeat(length - '10%対象¥1,100'.length) + '¥1,100';
+
+  test('上限ちょうどの行は読み、1 文字超えた行があれば返さない', () => {
+    expect(standardLine(257)).toHaveLength(257);
+    expect(extractAmountsByRate(['8%対象 ¥540', standardLine(256)], '1640')).toEqual([
+      { rate: 0.08, amount: '540' },
+      { rate: 0.1, amount: '1100' },
+    ]);
+    expect(extractAmountsByRate(['8%対象 ¥540', standardLine(257)], '1640')).toBeUndefined();
+    expect(
+      extractAmountsByRate(['8%対象 ¥540', '10%対象 ¥1,100', 'ア'.repeat(257)], '1640'),
+    ).toBeUndefined();
+  });
+
+  test('長い数字の行でも照合の手間が膨らまない', () => {
+    const line = '8%対象' + '1'.repeat(80000) + 'X';
+    expect(elapsedMs(() => extractAmountsByRate([line], '100'))).toBeLessThan(TIME_LIMIT_MS);
   });
 });

@@ -3,6 +3,7 @@ import { mount, unmount, flushSync } from 'svelte';
 import { router } from '../router.svelte';
 import { analysis } from '../stores/analysis.svelte';
 import { updateCard } from '../stores/update-card.svelte';
+import { analysisToastStack } from '../stores/analysis-toast.svelte';
 import { m } from '../paraglide/messages';
 import AnalysisToast from './AnalysisToast.svelte';
 
@@ -94,6 +95,15 @@ describe('AnalysisToast', () => {
     vi.advanceTimersByTime(10_000);
     flushSync();
     expect(toasts()).toHaveLength(0);
+  });
+
+  test('通知の有無を知らせ、部品が無くなれば取り下げる', () => {
+    expect(analysisToastStack.isShown?.()).toBe(false);
+    analysis.finish(analysis.begin('receipt')!, 'done');
+    expect(analysisToastStack.isShown?.()).toBe(true);
+    unmount(component!);
+    component = null;
+    expect(analysisToastStack.isShown).toBeNull();
   });
 
   test('複数の通知は重ねて並ぶ', () => {

@@ -91,7 +91,7 @@ describe('仕訳を書く取引の範囲', () => {
         'domain/carryover.ts:335',
         'domain/depreciation.ts:1154',
         'domain/entry-date-fix.ts:88',
-        'domain/import.ts:69',
+        'domain/import.ts:109',
         'domain/invoice.ts:208',
         'domain/reverse.ts:49',
         'domain/snapshots.ts:6',
@@ -161,5 +161,47 @@ describe('画面の確認で得た年度の受け渡し', () => {
       )
       .map((f) => f.path);
     expect(callers).toEqual(['domain/restore.ts']);
+  });
+});
+// CSV 取込の確定は、読み込んだときの形式を渡したときだけ書き込む直前に形式と科目を確かめる。
+// 渡し忘れても他のテストは通るので、呼び出しの原文で確かめる。
+describe('CSV 取込の確定に渡す形式', () => {
+  function callArgs(text: string, start: number): string {
+    let depth = 0;
+    let end = start;
+    for (; end < text.length; end++) {
+      const ch = text.charAt(end);
+      if ('([{'.includes(ch)) {
+        depth++;
+      } else if (')]}'.includes(ch)) {
+        if (depth === 0) {
+          break;
+        }
+        depth--;
+      }
+    }
+    return text.slice(start, end);
+  }
+
+  function commitImportCalls(): { at: string; args: string }[] {
+    const calls: { at: string; args: string }[] = [];
+    for (const { path, text } of files) {
+      for (const match of text.matchAll(/\bcommitImport\(/g)) {
+        if (text.slice(0, match.index).endsWith('function ')) {
+          continue;
+        }
+        calls.push({
+          at: `${path}:${lineOf(text, match.index)}`,
+          args: callArgs(text, match.index + match[0].length),
+        });
+      }
+    }
+    return calls;
+  }
+
+  test('アプリのコードの呼び出しはすべて expectedFormat を渡す', () => {
+    const calls = commitImportCalls();
+    expect(calls.map((c) => c.at.split(':')[0])).toEqual(['routes/Import.svelte']);
+    expect(calls.filter((c) => !c.args.includes('expectedFormat:')).map((c) => c.at)).toEqual([]);
   });
 });

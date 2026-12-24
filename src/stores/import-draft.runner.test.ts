@@ -30,9 +30,13 @@ const { parser } = vi.hoisted(() => {
   return { parser };
 });
 
-vi.mock('../parsers', () => ({
-  PARSERS: [parser],
-  findParser: (name: string) => (name === parser.name ? parser : null),
+vi.mock('./csv-formats.svelte', async () => {
+  const { FakeCsvFormatsStore } = await import('./csv-formats.test-helper');
+  return { csvFormats: new FakeCsvFormatsStore([parser]) };
+});
+vi.mock('../db/year-accounts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../db/year-accounts')>()),
+  findYearsMissingAccount: async () => [],
 }));
 
 const { importDraft } = await import('./import-draft.svelte');

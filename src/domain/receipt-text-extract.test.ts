@@ -1,5 +1,16 @@
 import { describe, expect, test } from 'vitest';
-import { extractFromOcrLayout, extractFromOcrText, type OcrLayout } from './receipt-text-extract';
+import {
+  AMOUNT_TOKEN_RE,
+  endsWithAmount,
+  extractFromOcrLayout,
+  extractFromOcrText,
+  ITEM_NAME_TAIL,
+  REIWA_DATE_RE,
+  splitTrailingAmount,
+  TAX_RATE_MARK_TAIL,
+  type OcrLayout,
+} from './receipt-text-extract';
+import { elapsedMs, fresh, randomStrings, TIME_LIMIT_MS } from './regex-differential.test-helper';
 
 describe('extractFromOcrText', () => {
   test('適格請求書登録番号（T+13）を抽出', () => {
@@ -1480,5 +1491,265 @@ describe('税率ごとの金額', () => {
       items: [],
       notes: mixed.join('\n'),
     });
+  });
+});
+// 書き換える前の式。書き換えた式が呼び出し側の使う値で同じ結果を返すかを比べる基準にする。
+const OLD_REIWA_DATE_RE =
+  /(?:令和|R)\s*(元|\d{1,2})\s*[/\-.年]?\s*(\d{1,2})\s*[/\-.月]\s*(\d{1,2})\s*日?/g;
+const OLD_AMOUNT_TOKEN_RE = /(?:[¥￥\\])?\s*(\d{1,3}(?:[,.]+\d{3})+|\d+)(?:\s*円)?/g;
+const OLD_ITEM_NAME_TAIL = /[\s¥￥\\*＊]+$/;
+const OLD_TAX_RATE_MARK_TAIL = /[\s軽減※*＊#＃]+$/;
+const OLD_TRAILING_AMOUNT_RE =
+  /^(.*?)[\s]*([¥￥\\]?\s*\d{1,3}(?:[,.]+\d{3})*|[¥￥\\]?\s*\d+)[\s軽減※*＊#＃]*$/;
+const OLD_AMOUNT_ON_THE_RIGHT_RE = /(?:^|\s)[¥￥\\*＊]*\s*[-−－▲△]?\s*[\d,.]+$/;
+// extractDate が使う値：一致の位置と、年・月・日の取り出し
+const reiwaUse = (re: RegExp, s: string) =>
+  [...s.matchAll(fresh(re))].map((m) => [m.index, m[0], m[1], m[2], m[3]]);
+// parseAmounts が使う値：一致ごとの数字の部分
+const amountUse = (re: RegExp, s: string) => [...s.matchAll(fresh(re))].map((m) => m[1]);
+
+describe('書き換えた式は元の式と同じ値を返す', () => {
+  test('和暦の日付', () => {
+    const inputs = randomStrings(
+      [
+        'R',
+        'R1',
+        '令和',
+        '令和7年',
+        '元',
+        '1',
+        '7',
+        '12',
+        ' ',
+        '  ',
+        '\n',
+        '/',
+        '-',
+        '.',
+        '年',
+        '月',
+        '5月',
+        '日',
+        'x',
+      ],
+      32,
+    );
+    let matched = 0;
+    for (const s of inputs) {
+      const expected = reiwaUse(OLD_REIWA_DATE_RE, s);
+      expect(reiwaUse(REIWA_DATE_RE, s), JSON.stringify(s)).toEqual(expected);
+      matched += expected.length;
+    }
+    expect(matched).toBeGreaterThan(1_000);
+  });
+
+  test('金額の token', () => {
+    const inputs = randomStrings(
+      ['¥', '￥', '\\', '1', '0', '5', '000', ',', '.', ' ', '  ', '\t', '\n', '円', 'a', '合計'],
+      41,
+    );
+    let matched = 0;
+    for (const s of inputs) {
+      const expected = amountUse(OLD_AMOUNT_TOKEN_RE, s);
+      expect(amountUse(AMOUNT_TOKEN_RE, s), JSON.stringify(s)).toEqual(expected);
+      matched += expected.length;
+    }
+    expect(matched).toBeGreaterThan(10_000);
+  });
+
+  test.each([
+    [
+      '品名の末尾',
+      OLD_ITEM_NAME_TAIL,
+      ITEM_NAME_TAIL,
+      ['ア', ' ', '\t', '¥', '￥', '\\', '*', '＊', 'a', '1'],
+      299,
+    ],
+    [
+      '税率の印',
+      OLD_TAX_RATE_MARK_TAIL,
+      TAX_RATE_MARK_TAIL,
+      ['1', '¥', ' ', '\t', '軽', '減', '※', '*', '＊', '#', '＃', 'a'],
+      569,
+    ],
+  ] as const)('%s', (_, oldRe, newRe, alphabet, seed) => {
+    let changed = 0;
+    for (const s of randomStrings(alphabet, seed)) {
+      const expected = s.replace(oldRe, '');
+      expect(s.replace(newRe, ''), JSON.stringify(s)).toBe(expected);
+      if (expected !== s) {
+        changed += 1;
+      }
+    }
+    expect(changed).toBeGreaterThan(5_000);
+  });
+  // extractItems が使う値：一致したかと、品名の側・金額の側。呼び出し側は trim した行を渡す。
+  test('行末の金額で行を分ける', () => {
+    const oldSplit = (s: string) => {
+      const m = OLD_TRAILING_AMOUNT_RE.exec(s);
+      return m ? [m[1], m[2]] : undefined;
+    };
+    const newSplit = (s: string) => {
+      const r = splitTrailingAmount(s);
+      return r ? [r.head, r.amount] : undefined;
+    };
+    const inputs = randomStrings(
+      [
+        'ア',
+        'a',
+        ' ',
+        '  ',
+        '\t',
+        '\n',
+        '\r',
+        '\u3000',
+        '\u2028',
+        '¥',
+        '￥',
+        '\\',
+        '1',
+        '0',
+        '123',
+        '45',
+        ',',
+        '.',
+        ',.',
+        '軽',
+        '減',
+        '※',
+        '*',
+        '＊',
+        '#',
+        '＃',
+        '-',
+      ],
+      576,
+    );
+    let matched = 0;
+    for (const raw of inputs) {
+      for (const s of [raw, raw.trim()]) {
+        const expected = oldSplit(s);
+        expect(newSplit(s), JSON.stringify(s)).toEqual(expected);
+        if (expected) {
+          matched += 1;
+        }
+      }
+    }
+    expect(matched).toBeGreaterThan(4_000);
+  });
+  // hasAmountOnTheRight が使う値：税率の印を落とした右端の語が金額の形か。
+  test('右端の金額の形', () => {
+    const inputs = randomStrings(
+      [
+        'ア',
+        ' ',
+        '\t',
+        '\n',
+        '¥',
+        '￥',
+        '\\',
+        '*',
+        '＊',
+        '-',
+        '−',
+        '－',
+        '▲',
+        '△',
+        '1',
+        '0',
+        ',',
+        '.',
+        'a',
+        '軽',
+        '※',
+        '#',
+      ],
+      646,
+    );
+    let matched = 0;
+    for (const raw of inputs) {
+      for (const s of [raw, raw.replace(TAX_RATE_MARK_TAIL, '')]) {
+        const expected = OLD_AMOUNT_ON_THE_RIGHT_RE.test(s);
+        expect(endsWithAmount(s), JSON.stringify(s)).toBe(expected);
+        if (expected) {
+          matched += 1;
+        }
+      }
+    }
+    expect(matched).toBeGreaterThan(1_000);
+  });
+});
+
+describe('長すぎる行', () => {
+  const totalLine = (length: number): string => '合計' + ' '.repeat(length - 8) + '¥1,500';
+
+  test('上限を超えた合計の行は読まず、全文は notes に残す', () => {
+    expect(totalLine(257)).toHaveLength(257);
+    expect(extractFromOcrText(totalLine(256)).totalAmount).toBe('1500');
+    const text = `テスト商店\n${totalLine(257)}`;
+    const r = extractFromOcrText(text);
+    expect(r.totalAmount).toBe('');
+    expect(r.notes).toBe(text);
+  });
+
+  test.each([
+    [256, true],
+    [257, false],
+  ])(
+    'CRLF の行も LF と同じ長さで数える（%i 文字の行で税率ごとの金額を付けるか：%s）',
+    (length, kept) => {
+      const long = '文具' + ' '.repeat(length - '文具¥1,100'.length) + '¥1,100';
+      const rows = [store, 'パン 軽 ¥540', long, '合計 ¥1,640', '8%対象 ¥540', '10%対象 ¥1,100'];
+      const lf = extractFromOcrText(rows.join('\n'));
+      const crlf = extractFromOcrText(rows.join('\r\n'));
+      expect(lf.totalAmount).toBe('1640');
+      expect('amountsByRate' in lf).toBe(kept);
+      expect({ ...crlf, notes: '' }).toEqual({ ...lf, notes: '' });
+    },
+  );
+});
+
+describe('照合の手間が行の長さで膨らまない', () => {
+  test.each([
+    ['数量と単価の形の長い数字', '1'.repeat(2000) + 'X' + '2'.repeat(4000) + 'Y'],
+    ['行末の額の形の長い数字', 'ア' + '1'.repeat(20000) + 'X'],
+    ['桁区切りの長い並び', '1' + ',000'.repeat(12000) + ','],
+    ['点数の繰り返し', '点数'.repeat(60000) + '1X'],
+    ['和暦の後ろの長い空白', 'R1' + ' '.repeat(100000) + 'X'],
+    ['和暦の後ろの長い改行', 'R1' + '\n'.repeat(100000) + 'X'],
+    ['合計の後ろの長い空白', '合計' + ' '.repeat(100000) + 'X'],
+  ])('extractFromOcrText：%s', (_, text) => {
+    expect(elapsedMs(() => extractFromOcrText(text))).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test('金額の token の式', () => {
+    const s = '合計' + ' '.repeat(100000) + 'X';
+    expect(elapsedMs(() => [...s.matchAll(fresh(AMOUNT_TOKEN_RE))])).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test('品名の末尾の式', () => {
+    const s = 'ア' + '*'.repeat(100000) + 'ア';
+    expect(elapsedMs(() => s.replace(ITEM_NAME_TAIL, ''))).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test('税率の印の式', () => {
+    const s = '1' + ' '.repeat(100000) + 'x';
+    expect(elapsedMs(() => s.replace(TAX_RATE_MARK_TAIL, ''))).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test.each([
+    ['ア' + ' '.repeat(100000) + '...'],
+    ['ア' + ' '.repeat(50000) + '¥' + ' '.repeat(50000) + '1X'],
+    ['1' + ',000'.repeat(25000) + ' '.repeat(100000) + '1'],
+  ])('行末の金額で行を分ける処理（%#）', (s) => {
+    expect(elapsedMs(() => splitTrailingAmount(s))).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test.each([
+    ['ア' + ' '.repeat(100000) + '1X'],
+    [' -'.repeat(50000) + '1X'],
+    ['ア' + '¥'.repeat(100000) + '1'],
+  ])('右端の金額の形を見る処理（%#）', (s) => {
+    expect(elapsedMs(() => endsWithAmount(s))).toBeLessThan(TIME_LIMIT_MS);
   });
 });

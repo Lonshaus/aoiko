@@ -7,20 +7,30 @@ export interface ClosedTotal {
   change: number | undefined;
   electronic: number;
 }
+// 行ごとの正規表現は長い行ほど照合の手間が膨らむ。上限を超える行は切り詰めず、読めない行として扱う。
+export const OCR_LINE_MAX_LENGTH = 256;
+export function isOverlongOcrLine(line: string): boolean {
+  return line.length > OCR_LINE_MAX_LENGTH;
+}
+// 後読みは空白の位置でだけ試す（桁区切りの長い並びを位置ごとに遡り直さないように）
+export const SPACE_AFTER_SEPARATOR_RE =
+  /(?=\s)(?<=(?:^|[^\d,.])\d{1,3}(?:[,.]\d{3})*[,.])\s+(?=\d{3}(?!\d))/g;
 // 区切り文字・円記号・0 と O の取り違えなど、文字認識が崩す表記だけを直す。
 export function normalizeOcrAmountText(line: string): string {
   return line
     .replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0))
     .replace(/(?<=\d)[，、](?=\d{3}(?!\d))/g, ',')
     .replace(/(?<=\d)[,.]{2,}(?=\d{3}(?!\d))/g, ',')
-    .replace(/(?<=(?:^|[^\d,.])\d{1,3}(?:[,.]\d{3})*[,.])\s+(?=\d{3}(?!\d))/g, '')
+    .replace(SPACE_AFTER_SEPARATOR_RE, '')
     .replace(/[￥\\]/g, '¥')
     .replace(/[✕×ＸⅩ]/g, 'X')
     .replace(/(?<=\d)[Oo〇Ｏ](?=\d|\s|$|円|[)）|.])/g, '0')
     .replace(/(?<![\d,.])\d(?: \d){2,}(?![\d,.])/g, (m) => m.replace(/ /g, ''));
 }
-// 数字と数字の間の空白だけを残して詰める（別々の数字が 1 つに繋がらないように）
-const compact = (s: string): string => s.replace(/(?<!\d)\s+|\s+(?!\d)/g, '');
+// 数字と数字の間の空白だけを残して詰める（別々の数字が 1 つに繋がらないように）。
+// 残す空白は 1 文字にする。長い空白を残すと、行末の額を探す式の手間が膨らむ。
+export const compact = (s: string): string =>
+  s.replace(/(?<![\d\s])\s+|(?<!\s)\s+(?![\d\s])|(?<=\d\s)\s+(?=\d)/g, '');
 const toInt = (s: string): number => Number(s.replace(/[,.]/g, ''));
 const AMT = String.raw`(\d{1,3}(?:[,.]\d{3})+|\d+)`;
 const NUM_RE = /\d{1,3}(?:[,.]\d{3})+|\d+/g;
@@ -52,7 +62,7 @@ const DATE_ROW_RE =
   /^(?:\d{4}年\d{1,2}月\d{1,2}日|\d{1,2}月\d{1,2}日|\d{4}[/-]\d{1,2}[/-]\d{1,2})(?:[（(][月火水木金土日][)）])?(?:\s?\d{1,2}[:：]\d{2}(?:[:：]\d{2})?)?$/;
 const PHONE_ROW_RE = /^(?:TEL|Tel|tel|電話|☎|℡)?[:：]?0\d{1,4}-\d{1,4}-\d{3,4}$/;
 const REGISTRATION_ROW_RE = /^(?:登録番号|事業者登録番号)?[:：]?T\d{13}$/;
-const COUNT_ROW_RE = /^[^\d¥]*点数[^\d¥]*\d{1,3}点?$/;
+export const COUNT_ROW_RE = /^(?=[^\d¥]*点数)[^\d¥]*\d{1,3}点?$/;
 // 基準額・券の額は 1,000・500 のような切りのよい数だけ（前の額と繋がって読まれた数字を取り違えない）
 const ROUND = String.raw`(?<![\d,.])[1-9](?:0*|0{0,2}(?:[,.]000)+)`;
 const NEXT_TIME_ROW_RE = new RegExp(`^次回[^\\d]*${ROUND}円?(?:引き?|割引|OFF)?$`);
@@ -73,9 +83,11 @@ function labelled(row: string): { label: string; amount: number } | undefined {
   }
   return { label: m[1]!, amount: toInt(m[2]!) };
 }
+// 数字の並びの途中からは試さない（長い並びで照合の手間が膨らむ）
+export const QUANTITY_LINE_RE = /(?<!\d)(\d+)\s*[コ個点]?\s*X\s*単?\s*(\d+)(?:\s+(\d+))?\s*円?\s*$/;
 // 「2 コ X 単 170 340」のように数量と単価が行末の額と繋がった行を、行の額だけに直す。
 function repairQuantityLine(row: string): string {
-  const m = /(\d+)\s*[コ個点]?\s*X\s*単?\s*(\d+)\s*(\d*)\s*円?\s*$/.exec(row);
+  const m = QUANTITY_LINE_RE.exec(row);
   if (!m) {
     return row;
   }
@@ -103,6 +115,9 @@ export function closedTotal(lines: string[]): ClosedTotal | undefined {
   let change: number | undefined;
   let electronic = 0;
   for (const line of lines) {
+    if (isOverlongOcrLine(line)) {
+      return undefined;
+    }
     if (!ANY_DIGIT_RE.test(line)) {
       // 数字の読めない合計の行・額の行があれば、合計は確かめられない。
       if (YEN_MARK_RE.test(line) || TOTAL_WORD_RE.test(line.replace(/\s+/g, ''))) {
@@ -248,7 +263,14 @@ export function printedAmounts(lines: string[]): Set<number> {
 }
 // 抽出した合計 released を、全行から確かめた合計で置き換えてよいときだけ置き換える。
 export function decideTotal(released: string, lines: string[]): string {
-  const closed = closedTotal(lines);
+  return decideClosedTotal(released, lines, closedTotal(lines));
+}
+// closed は closedTotal(lines) の結果。呼び出し側で求め済みなら再計算しない。
+export function decideClosedTotal(
+  released: string,
+  lines: string[],
+  closed: ClosedTotal | undefined,
+): string {
   if (closed === undefined) {
     return released;
   }

@@ -7,6 +7,7 @@ import type {
   ArApEntry,
   Attachment,
   Budget,
+  CsvFormatRecord,
   FixedAsset,
   ImportBatch,
   Invoice,
@@ -40,6 +41,7 @@ class AoikoDB extends Dexie {
   invoices!: Table<Invoice, string>;
   // 支援のスタンプ帳。バックアップには含めない（backup/parts.ts の DEVICE_ONLY_TABLES）。
   stamps!: Table<Stamp, string>;
+  csvFormats!: Table<CsvFormatRecord, string>;
 
   constructor() {
     // Dexie のクエリキャッシュを使うと、科目を書き換えたあとの再実行でライブクエリの追跡が切れ、
@@ -156,6 +158,10 @@ class AoikoDB extends Dexie {
           i += 1;
         }
       });
+    // 利用者が作った CSV 形式と、編集した組み込み形式。表を足すだけなので移行は要らない。
+    this.version(13).stores({
+      csvFormats: 'id',
+    });
   }
 }
 

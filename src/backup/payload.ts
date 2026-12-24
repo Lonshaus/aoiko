@@ -1,4 +1,5 @@
 import { db } from '../db/db';
+import { csvFormatRowRejection } from '../domain/restore-validate';
 import { sha256Hex } from '../lib/sha256';
 import type { Attachment } from '../db/types';
 import type { BackupPayload } from './types';
@@ -21,6 +22,14 @@ export const PAYLOAD_VERSION = 1;
 interface BuildPayloadOptions {
   // 含める区分。省略時は EXPORT_DEFAULT_PARTS（API キーと申告者情報を含めない）。
   parts?: ReadonlySet<BackupPartId>;
+}
+// バックアップは JSON になるので、復元が受け取る形（NaN は null になる、など）にして判定する。
+function asRestored(row: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(row));
+  } catch {
+    return undefined;
+  }
 }
 
 export async function buildPayload(options: BuildPayloadOptions = {}): Promise<BackupPayload> {
@@ -46,6 +55,10 @@ export async function buildPayload(options: BuildPayloadOptions = {}): Promise<B
       let rows = await t.toArray();
       if (t.name === 'settings') {
         rows = rows.filter((r) => settingKeys.has((r as { key: string }).key));
+      }
+      if (t.name === 'csvFormats') {
+        // 書き出すと自分のバックアップが復元できなくなるので、復元がバックアップごと断る行は書き出さない
+        rows = rows.filter((r) => csvFormatRowRejection(asRestored(r)) === null);
       }
       if (t.name === 'attachments') {
         // Blob は JSON.stringify 不可。メタデータのみ tables に残し、実体バイナリは
