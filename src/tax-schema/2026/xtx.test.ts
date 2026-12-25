@@ -411,6 +411,16 @@ describe('personalDeductionsToCtx（配偶者・扶養親族の障害の区分�
     expect(ctx.spouse).toBeDefined();
     expect('disability' in ctx.spouse!).toBe(false);
     expect('disability' in ctx.dependents[0]!).toBe(false);
+    expect('claimedByOther' in ctx.dependents[0]!).toBe(false);
+  });
+
+  test('claimedByOther が ctx の扶養親族に渡る', () => {
+    const stored = storedWithRelatives(undefined, undefined);
+    const ctx = personalDeductionsToCtx({
+      ...stored,
+      dependents: stored.dependents.map((d) => ({ ...d, claimedByOther: true })),
+    });
+    expect(ctx.dependents[0]?.claimedByOther).toBe(true);
   });
 });
 

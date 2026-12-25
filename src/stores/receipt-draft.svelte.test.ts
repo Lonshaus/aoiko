@@ -269,3 +269,62 @@ describe('入力の保護', () => {
     expect(receiptDraft.extracted).toBeNull();
   });
 });
+
+describe('税率ごとの行', () => {
+  const SPLIT: ReceiptExtracted = {
+    ...RESULT,
+    totalAmount: '1640',
+    amountsByRate: [
+      { rate: 0.08, amount: '540' },
+      { rate: 0.1, amount: '1100' },
+    ],
+  };
+
+  test('結果から行を作る。税率ごとの金額が無ければ抽出した税率の 1 行', async () => {
+    extractorRef.extract = async () => SPLIT;
+    await receiptDraft.run(await start());
+    expect(receiptDraft.taxRows).toEqual([
+      { rate: 0.1, amount: '1100' },
+      { rate: 0.08, amount: '540' },
+    ]);
+    receiptDraft.reset();
+    extractorRef.extract = async () => ({ ...RESULT, taxRate: 0.08 });
+    await receiptDraft.run(await start());
+    expect(receiptDraft.taxRows).toEqual([{ rate: 0.08, amount: '2000' }]);
+  });
+
+  test('行を足すと使っていない税率を選び、行を消せる', async () => {
+    await receiptDraft.run(await start());
+    expect(receiptDraft.taxRows).toEqual([{ rate: 0, amount: '2000' }]);
+    receiptDraft.addTaxRow();
+    receiptDraft.addTaxRow();
+    receiptDraft.addTaxRow();
+    expect(receiptDraft.taxRows.map((r) => r.rate)).toEqual([0, 0.1, 0.08, 0.1]);
+    expect(receiptDraft.taxRows.slice(1).map((r) => r.amount)).toEqual(['', '', '']);
+    receiptDraft.removeTaxRow(1);
+    expect(receiptDraft.taxRows.map((r) => r.rate)).toEqual([0, 0.08, 0.1]);
+  });
+
+  test('画像の差し替え・reset・確定で行を空にする', async () => {
+    await receiptDraft.run(await start());
+    expect(receiptDraft.taxRows).toHaveLength(1);
+    receiptDraft.stageFile(image('b.png'));
+    expect(receiptDraft.taxRows).toEqual([]);
+    await receiptDraft.run(await start());
+    receiptDraft.reset();
+    expect(receiptDraft.taxRows).toEqual([]);
+    await receiptDraft.run(await start());
+    receiptDraft.completeCommit('保存しました');
+    expect(receiptDraft.taxRows).toEqual([]);
+  });
+
+  test('取消し後に戻った結果の行は書き込まれない', async () => {
+    const gate = deferred<ReceiptExtracted>();
+    extractorRef.extract = () => gate.promise;
+    const running = receiptDraft.run(await start());
+    analysis.cancel();
+    gate.resolve(SPLIT);
+    await running;
+    expect(receiptDraft.taxRows).toEqual([]);
+  });
+});

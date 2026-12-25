@@ -9,6 +9,7 @@ import {
   donationDeduction,
   earthquakeInsuranceDeduction,
   filingTaxDue,
+  isRaisedLifeInsuranceEligible,
   lifeInsuranceDeduction,
   medicalExpenseDeduction,
   progressiveIncomeTax,
@@ -75,22 +76,132 @@ describe('basicDeduction', () => {
 
 describe('lifeInsuranceDeduction', () => {
   test('新制度のみ・各区分の上限4万円、合計上限12万円', () => {
-    const amount = lifeInsuranceDeduction({
-      newGeneral: D(100_000),
-      newMedical: D(100_000),
-      newPension: D(100_000),
-    });
+    const amount = lifeInsuranceDeduction(
+      {
+        newGeneral: D(100_000),
+        newMedical: D(100_000),
+        newPension: D(100_000),
+      },
+      false,
+    );
     expect(amount.toString()).toBe('120000');
   });
 
   test('旧制度のみ・上限5万円', () => {
-    const amount = lifeInsuranceDeduction({ oldGeneral: D(200_000) });
+    const amount = lifeInsuranceDeduction({ oldGeneral: D(200_000) }, false);
     expect(amount.toString()).toBe('50000');
   });
 
   test('旧制度のみ・上限未満は計算式どおり', () => {
-    const amount = lifeInsuranceDeduction({ oldGeneral: D(60_000) });
+    const amount = lifeInsuranceDeduction({ oldGeneral: D(60_000) }, false);
     expect(amount.toString()).toBe('40000');
+  });
+
+  test('特例は新制度・一般だけ6万円の計算式になる', () => {
+    const cases: Array<[number, string, string]> = [
+      [30_000, '30000', '25000'],
+      [60_000, '45000', '35000'],
+      [120_000, '60000', '40000'],
+      [120_001, '60000', '40000'],
+    ];
+    for (const [paid, raised, normal] of cases) {
+      const payments = { newGeneral: D(paid) };
+      expect(lifeInsuranceDeduction(payments, true).toString()).toBe(raised);
+      expect(lifeInsuranceDeduction(payments, false).toString()).toBe(normal);
+    }
+  });
+
+  test('新旧の一般を合算する上限は特例で6万円', () => {
+    const both = { newGeneral: D(120_000), oldGeneral: D(100_000) };
+    expect(lifeInsuranceDeduction(both, true).toString()).toBe('60000');
+    expect(lifeInsuranceDeduction(both, false).toString()).toBe('50000');
+    const small = { newGeneral: D(20_000), oldGeneral: D(20_000) };
+    expect(lifeInsuranceDeduction(small, true).toString()).toBe('40000');
+    expect(lifeInsuranceDeduction(small, false).toString()).toBe('40000');
+    const oldOnly = { oldGeneral: D(200_000) };
+    expect(lifeInsuranceDeduction(oldOnly, true).toString()).toBe('50000');
+    expect(lifeInsuranceDeduction(oldOnly, false).toString()).toBe('50000');
+  });
+
+  test('介護医療と個人年金は特例でも4万円のまま、合計上限は12万円', () => {
+    const others = { newMedical: D(120_000), newPension: D(120_000) };
+    expect(lifeInsuranceDeduction({ newMedical: D(120_000) }, true).toString()).toBe('40000');
+    expect(lifeInsuranceDeduction({ newPension: D(120_000) }, true).toString()).toBe('40000');
+    expect(lifeInsuranceDeduction({ newGeneral: D(120_000), ...others }, true).toString()).toBe(
+      '120000',
+    );
+  });
+});
+
+describe('isRaisedLifeInsuranceEligible（措法41条の15の5）', () => {
+  const dep = (age: number, totalIncome = 0) => ({ id: 'd', age, totalIncome: D(totalIncome) });
+
+  test('令和8年分・令和9年分だけが対象', () => {
+    expect(isRaisedLifeInsuranceEligible(2025, [dep(10)])).toBe(false);
+    expect(isRaisedLifeInsuranceEligible(2026, [dep(10)])).toBe(true);
+    expect(isRaisedLifeInsuranceEligible(2027, [dep(10)])).toBe(true);
+    expect(isRaisedLifeInsuranceEligible(2028, [dep(10)])).toBe(false);
+  });
+
+  test('23歳未満の扶養親族がいるときに限る', () => {
+    expect(isRaisedLifeInsuranceEligible(2026, [dep(22)])).toBe(true);
+    expect(isRaisedLifeInsuranceEligible(2026, [dep(23)])).toBe(false);
+    expect(isRaisedLifeInsuranceEligible(2026, [dep(3)])).toBe(true);
+    expect(isRaisedLifeInsuranceEligible(2026, [dep(20, 700_000)])).toBe(false);
+  });
+
+  test('ほかの人が控除を受ける子も数える', () => {
+    expect(isRaisedLifeInsuranceEligible(2026, [{ ...dep(10), claimedByOther: true }])).toBe(true);
+  });
+});
+
+describe('ほかの人が控除を受ける扶養親族', () => {
+  const dep = (age: number, totalIncome = 0) => ({
+    id: `d${age}`,
+    age,
+    totalIncome: D(totalIncome),
+    disability: 'special' as const,
+    claimedByOther: true,
+  });
+
+  test('扶養控除・特定親族特別控除・障害者控除に入れない', () => {
+    const result = dependentDeductions(2026, [dep(17), dep(20), dep(21, 800_000)]);
+    expect(result.dependentDeduction.toString()).toBe('0');
+    expect(result.specificRelativeSpecialDeduction.toString()).toBe('0');
+    expect(relativeDisabilityDeduction(2026, undefined, [dep(17)]).toString()).toBe('0');
+  });
+
+  test('所得金額調整控除の判定には使う', () => {
+    const result = salaryAdjustmentEligibility(2026, {
+      isSpecialDisabled: false,
+      dependents: [dep(10)],
+    });
+    expect(result.hasDependentUnder23).toBe(true);
+    expect(result.hasSpecialDisabledRelative).toBe(true);
+  });
+
+  test('令和8年分：10歳の子と新制度・一般12万円なら生命保険料控除6万円、扶養控除0円', () => {
+    const result = computeIncomeDeductions(2026, {
+      legalTotalIncome: D(3_000_000),
+      totalIncomeEtc: D(3_000_000),
+      socialInsurancePaid: D(0),
+      smallBusinessMutualAidPaid: D(0),
+      lifeInsurance: { newGeneral: D(120_000) },
+      earthquakeInsurancePaid: D(0),
+      oldLongTermInsurancePaid: D(0),
+      medicalExpensePaid: D(0),
+      medicalInsuranceReimbursement: D(0),
+      donationAmount: D(0),
+      casualtyLossDeduction: D(0),
+      isDisabled: false,
+      isSpecialDisabled: false,
+      isSingleParent: false,
+      isWidow: false,
+      isWorkingStudent: false,
+      dependents: [{ id: 'd1', age: 10, totalIncome: D(0), claimedByOther: true }],
+    });
+    expect(result.lifeInsuranceDeduction.toString()).toBe('60000');
+    expect(result.dependentDeduction.toString()).toBe('0');
   });
 });
 

@@ -2,6 +2,7 @@ import { db } from '../db/db';
 import { isRestorableSettingKey } from '../backup/parts';
 import { readStoredAmount } from '../lib/amount-input';
 import { sha256Hex } from '../lib/sha256';
+import { UNSAFE_CHARS } from '../lib/unsafe-chars';
 import type { JournalEntry } from '../db/types';
 import { countsTowardTotals } from './journal';
 import { checkRow, clip, describeValue, upgradeLegacyRow } from './restore-schema';
@@ -33,8 +34,8 @@ type KeyPath = string | readonly string[];
 
 const MAX_SAMPLES = 3;
 const PROTO_KEY_PROBLEM = '行に __proto__ という名前の欄があります';
-// 表示を崩す制御文字と双方向の制御文字。
-export const UNSAFE_CHARS = /[\p{Cc}‎‏‪-‮⁦-⁩]/gu;
+
+export { UNSAFE_CHARS };
 
 function isObject(v: unknown): v is Row {
   return typeof v === 'object' && v !== null && !Array.isArray(v);

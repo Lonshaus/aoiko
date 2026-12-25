@@ -158,3 +158,5 @@ jobs:
       # Tauri CLI、ネイティブ版のライセンス一覧を作る build-frontend.mjs、リリース構成のコンパイルを通す。
       # --no-bundle は .app を作らず、署名も要らない。
       - run: npm run tauri:build -- --no-bundle
+      # wry の修正版が使われなくなると非公開の WebKit の設定名が戻るので、ビルドしたバイナリで確かめる。
+      - run: node scripts/check-native-binary.mjs src-tauri/target/release/aoiko-desktop

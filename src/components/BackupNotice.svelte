@@ -18,7 +18,7 @@
     <span class="text-muted-foreground">{m.backup_notice_unconfigured()}</span>
     <a
       href="/settings"
-      use:link
+      {@attach link}
       onclick={() => stashSettingsTarget('backup')}
       class="text-primary hover:underline whitespace-nowrap py-2 -my-2"
     >
@@ -34,7 +34,7 @@
     </span>
     <a
       href="/settings"
-      use:link
+      {@attach link}
       onclick={() => stashSettingsTarget('backup')}
       class="text-primary hover:underline whitespace-nowrap py-2 -my-2"
     >
@@ -50,7 +50,7 @@
     </span>
     <a
       href="/settings"
-      use:link
+      {@attach link}
       onclick={() => stashSettingsTarget('backup')}
       class="text-primary hover:underline whitespace-nowrap py-2 -my-2"
     >
@@ -68,7 +68,7 @@
     <span class="text-destructive">{m.backup_notice_error({ error: backup.lastError ?? '' })}</span>
     <a
       href="/settings"
-      use:link
+      {@attach link}
       onclick={() => stashSettingsTarget('backup')}
       class="text-primary hover:underline whitespace-nowrap py-2 -my-2"
     >
@@ -88,7 +88,7 @@
     </span>
     <a
       href="/settings"
-      use:link
+      {@attach link}
       onclick={() => stashSettingsTarget('backup')}
       class="text-primary hover:underline whitespace-nowrap py-2 -my-2"
     >

@@ -22,6 +22,62 @@ test('新規仕訳作成 → 直近一覧に表示される', async ({ page }) =
 
   await expect(page.getByText('テスト売上 e2e').first()).toBeVisible({ timeout: 5000 });
 });
+test('借方の金額を 1 文字ずつ打つと、貸方へ全桁が写る', async ({ page }) => {
+  await page.goto('/');
+  await acceptDisclaimer(page);
+
+  await page.getByPlaceholder('金額').nth(0).pressSequentially('1234');
+
+  await expect(page.getByPlaceholder('金額').nth(1)).toHaveValue('1234');
+});
+for (const locale of ['ja', 'zh-TW', 'en']) {
+  test.describe(`幅の狭い画面（${locale}）`, () => {
+    test.use({ viewport: { width: 402, height: 800 } });
+
+    test('科目を選んでも、仕訳フォームの部品が右へはみ出さない', async ({ page }) => {
+      await page.addInitScript((l) => localStorage.setItem('PARAGLIDE_LOCALE', l), locale);
+      await page.goto('/');
+      await acceptDisclaimer(page);
+      await expect(page.locator('html')).toHaveAttribute('lang', locale);
+
+      await page.evaluate(
+        (name) =>
+          new Promise<void>((resolve, reject) => {
+            const open = indexedDB.open('aoiko');
+            open.onerror = () => reject(open.error);
+            open.onsuccess = () => {
+              const tx = open.result.transaction('inventoryItems', 'readwrite');
+              tx.objectStore('inventoryItems').put({ id: 'long-item', name });
+              tx.oncomplete = () => {
+                open.result.close();
+                resolve();
+              };
+              tx.onerror = () => reject(tx.error);
+            };
+          }),
+        '長い商品名'.repeat(8),
+      );
+      await page.reload();
+      await page.locator('form select[required]').nth(0).selectOption('5020');
+      await page.locator('form select[required]').nth(1).selectOption('4110');
+      await expect(page.locator('form input[name$="-home-office-ratio-0"]')).toHaveCount(2);
+      for (const side of ['debit', 'credit']) {
+        await page.locator(`[name="${side}-item-0"]`).selectOption('long-item');
+      }
+
+      const overflow = await page
+        .locator('form')
+        .filter({ has: page.locator('[name="entryDate"]') })
+        .evaluate((form) => {
+          const right = form.getBoundingClientRect().right;
+          return Array.from(form.querySelectorAll('input, select, button'))
+            .filter((el) => el.getBoundingClientRect().right > right)
+            .map((el) => el.getAttribute('name') ?? el.textContent);
+        });
+      expect(overflow).toEqual([]);
+    });
+  });
+}
 // 全角数字は number 欄の値として何が届くかがブラウザ次第のため、実ブラウザで保存値まで確かめる。
 test('全角数字で入力した金額は半角の標準の形で保存される', async ({ page, browserName }) => {
   test.skip(browserName === 'firefox', '全角数字を number 欄の値として受け取らない');

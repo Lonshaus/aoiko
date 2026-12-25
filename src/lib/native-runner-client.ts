@@ -5,6 +5,7 @@
 // 戻ってきた結果は種類ごとに形を確かめてから使う。
 import { LlmError, hostOf, type LlmCallOptions, type LlmImageInput } from '../domain/llm';
 import type { ReceiptExtracted, ReceiptItem } from '../domain/ocr';
+import { buildAmountsByRate } from '../domain/receipt-tax-rows';
 import type { OrderExtracted, OrderItem } from '../domain/order-extract';
 import type { Account } from '../db/types';
 import { m } from '../paraglide/messages';
@@ -496,6 +497,7 @@ const LOCAL_RECEIPT_KEYS = [
   'items',
   'notes',
   'invoiceNumber',
+  'amountsByRate',
 ] as const;
 // 端末内のエンジンが返し得る項目だけを通す。値は文字列のまま（空や正規化前もあり得る）で、
 // 確定の前の検査は画面側で行う。受け取った値は使わず、項目の一覧から新しいオブジェクトを組み直す。
@@ -503,7 +505,7 @@ export function localReceiptFromRunner(value: unknown): ReceiptExtracted | null 
   if (!isRecord(value) || !onlyKeys(value, LOCAL_RECEIPT_KEYS)) {
     return null;
   }
-  const { date, vendorName, totalAmount, items, notes, invoiceNumber } = value;
+  const { date, vendorName, totalAmount, items, notes, invoiceNumber, amountsByRate } = value;
   if (
     typeof date !== 'string' ||
     typeof vendorName !== 'string' ||
@@ -536,6 +538,27 @@ export function localReceiptFromRunner(value: unknown): ReceiptExtracted | null 
       return null;
     }
     result.invoiceNumber = invoiceNumber;
+  }
+  if (Object.hasOwn(value, 'amountsByRate')) {
+    if (!Array.isArray(amountsByRate)) {
+      return null;
+    }
+    const entries: { rate: number; amount: string }[] = [];
+    for (const entry of amountsByRate) {
+      if (
+        !isRecord(entry) ||
+        Object.keys(entry).length !== 2 ||
+        typeof entry.rate !== 'number' ||
+        typeof entry.amount !== 'string'
+      ) {
+        return null;
+      }
+      entries.push({ rate: entry.rate, amount: entry.amount });
+    }
+    const built = buildAmountsByRate(entries, totalAmount);
+    if (built !== undefined) {
+      result.amountsByRate = built;
+    }
   }
   return result;
 }

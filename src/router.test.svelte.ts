@@ -3,6 +3,7 @@ import {
   clearUnsavedGuard,
   hasUnloadRisk,
   hasUnsavedChanges,
+  link,
   registerUnloadCheck,
   setUnsavedGuard,
   router,
@@ -178,5 +179,33 @@ describe('beforeunload の判定', () => {
     expect(router.pendingPath).toBeNull();
     receiptDraft.file = null;
     orderDraft.pastedText = '';
+  });
+});
+
+describe('link', () => {
+  test('link は外すとクリックを処理しなくなる', () => {
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', '/journal');
+    document.body.appendChild(anchor);
+    const click = () => {
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      // テスト環境がリンク先へ移動しないよう、結果を読んでから既定の動作を止める。
+      let handled = false;
+      const stop = (e: Event) => {
+        handled = e.defaultPrevented;
+        e.preventDefault();
+      };
+      document.body.addEventListener('click', stop, { once: true });
+      anchor.dispatchEvent(event);
+      return handled;
+    };
+    const detach = link(anchor);
+    expect(click()).toBe(true);
+    expect(router.path).toBe('/journal');
+    router.goto('/');
+    detach();
+    expect(click()).toBe(false);
+    expect(router.path).toBe('/');
+    anchor.remove();
   });
 });

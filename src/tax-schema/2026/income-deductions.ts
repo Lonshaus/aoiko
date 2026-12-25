@@ -29,6 +29,8 @@ interface DependentInput {
   livesWithLinealAscendant?: boolean;
   /** 未設定は障害なし */
   disability?: RelativeDisability;
+  /** ほかの納税者がこの人の控除を受ける */
+  claimedByOther?: boolean;
 }
 
 interface LifeInsurancePayments {
@@ -168,22 +170,39 @@ function oldLifeInsuranceRow(paid: Decimal): Decimal {
   }
   return D(50_000);
 }
-// 新旧両方の支払いがある区分は、新のみ・旧のみ・新旧合算（上限4万円）のうち最も有利な額を採る。
+// 23歳未満の扶養親族がいる場合の新制度・一般の計算式（措法41条の15の5第1項、上限6万円）。
+function raisedLifeInsuranceRow(paid: Decimal): Decimal {
+  if (paid.lessThanOrEqualTo(30_000)) {
+    return paid;
+  }
+  if (paid.lessThanOrEqualTo(60_000)) {
+    return paid.dividedBy(2).plus(15_000);
+  }
+  if (paid.lessThanOrEqualTo(120_000)) {
+    return paid.dividedBy(4).plus(30_000);
+  }
+  return D(60_000);
+}
+// 新旧両方の支払いがある区分は、新のみ・旧のみ・新旧合算（上限4万円、特例の一般は6万円）の
+// うち最も有利な額を採る。
 function lifeInsuranceCategoryAmount(
   newPaid: Decimal | undefined,
   oldPaid: Decimal | undefined,
+  raised = false,
 ): Decimal {
-  const n = newPaid && newPaid.greaterThan(0) ? newLifeInsuranceRow(newPaid) : D(0);
+  const newRow = raised ? raisedLifeInsuranceRow : newLifeInsuranceRow;
+  const combinedCap = D(raised ? 60_000 : 40_000);
+  const n = newPaid && newPaid.greaterThan(0) ? newRow(newPaid) : D(0);
   const o = oldPaid && oldPaid.greaterThan(0) ? oldLifeInsuranceRow(oldPaid) : D(0);
   if (n.greaterThan(0) && o.greaterThan(0)) {
-    const combined = n.plus(o).greaterThan(40_000) ? D(40_000) : n.plus(o);
+    const combined = Decimal.min(n.plus(o), combinedCap);
     return Decimal.max(combined, o.greaterThan(50_000) ? D(50_000) : o);
   }
   return n.greaterThan(0) ? n : o;
 }
 
-export function lifeInsuranceDeduction(payments: LifeInsurancePayments): Decimal {
-  const general = lifeInsuranceCategoryAmount(payments.newGeneral, payments.oldGeneral);
+export function lifeInsuranceDeduction(payments: LifeInsurancePayments, raised: boolean): Decimal {
+  const general = lifeInsuranceCategoryAmount(payments.newGeneral, payments.oldGeneral, raised);
   const medical =
     payments.newMedical && payments.newMedical.greaterThan(0)
       ? newLifeInsuranceRow(payments.newMedical)
@@ -279,9 +298,19 @@ export function relativeDisabilityDeduction(
 ): Decimal {
   const levels = [
     livelihoodSpouse(year, spouse)?.disability,
-    ...dependentRelatives(year, dependents).map((d) => d.disability),
+    ...dependentRelatives(year, dependents)
+      .filter((d) => !d.claimedByOther)
+      .map((d) => d.disability),
   ];
   return sum(...levels.map((level) => D(RELATIVE_DISABILITY_AMOUNTS[level ?? 'none'])));
+}
+// 所得金額調整控除と生命保険料控除の特例は、ほかの納税者が控除を受ける親族も数える（所法85条6項の対象外）。
+function hasDependentUnder23(year: number, dependents: DependentInput[]): boolean {
+  return dependentRelatives(year, dependents).some((d) => d.age < 23);
+}
+// 生命保険料控除の特例（措法41条の15の5第1項）は令和8年分・令和9年分に限る。
+export function isRaisedLifeInsuranceEligible(year: number, dependents: DependentInput[]): boolean {
+  return (year === 2026 || year === 2027) && hasDependentUnder23(year, dependents);
 }
 // 所得金額調整控除①（措法41条の3の11第1項）の要件。
 export function salaryAdjustmentEligibility(
@@ -293,7 +322,7 @@ export function salaryAdjustmentEligibility(
     level === 'special' || level === 'specialCohabiting';
   return {
     selfSpecialDisabled: input.isSpecialDisabled,
-    hasDependentUnder23: relatives.some((d) => d.age < 23),
+    hasDependentUnder23: hasDependentUnder23(year, input.dependents),
     hasSpecialDisabledRelative:
       isSpecial(livelihoodSpouse(year, input.spouse)?.disability) ||
       relatives.some((d) => isSpecial(d.disability)),
@@ -444,6 +473,9 @@ export function dependentDeductions(
   let specificRelativeSpecialDeduction = D(0);
   const ceiling = dependentIncomeCeiling(year);
   for (const dep of dependents) {
+    if (dep.claimedByOther) {
+      continue;
+    }
     if (dep.age >= 19 && dep.age <= 22 && dep.totalIncome.greaterThan(ceiling)) {
       specificRelativeSpecialDeduction = specificRelativeSpecialDeduction.plus(
         specificRelativeSpecialDeductionAmount(year, dep.totalIncome),
@@ -478,7 +510,10 @@ export function computeIncomeDeductions(
     basicDeduction: basicDeduction(year, input.legalTotalIncome),
     socialInsuranceDeduction: input.socialInsurancePaid,
     smallBusinessMutualAidDeduction: input.smallBusinessMutualAidPaid,
-    lifeInsuranceDeduction: lifeInsuranceDeduction(input.lifeInsurance),
+    lifeInsuranceDeduction: lifeInsuranceDeduction(
+      input.lifeInsurance,
+      isRaisedLifeInsuranceEligible(year, input.dependents),
+    ),
     earthquakeInsuranceDeduction: earthquakeInsuranceDeduction(
       input.earthquakeInsurancePaid,
       input.oldLongTermInsurancePaid,

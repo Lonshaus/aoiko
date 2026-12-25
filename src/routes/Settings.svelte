@@ -5,6 +5,7 @@
   import { clearUnsavedGuard, link, setUnsavedGuard } from '../router.svelte';
   import { db, ensureAccountsForYears } from '../db';
   import { newId } from '../lib/id';
+  import { hasDisplayUnsafeChars, replaceDisplayUnsafeChars } from '../lib/unsafe-chars';
   import { assignInputNumberOrEmpty, assignInputString } from '../lib/number-input';
   import {
     isFilerZipInvalid,
@@ -40,7 +41,7 @@
   import { nativeBridge } from '../lib/native-bridge';
   import { readPreviewPlatform, writePreviewPlatform } from '../lib/doc-preview';
   import { isPlatform, PLATFORMS, type Platform } from '../lib/build-only';
-  import { formatBytes } from '../lib/file-limit';
+  import { formatBytesOverLimit } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
   import { describeLlmError } from '../domain/llm';
   import {
@@ -714,10 +715,19 @@
     void dataCheck.ensureStarted();
     if (notice) {
       restoreSuccess = m.settings_restore_success({ tables: notice.tables, rows: notice.rows });
-      restoreWarning =
-        notice.missingBlobCount > 0
-          ? m.settings_restore_missing_blobs({ count: notice.missingBlobCount })
-          : '';
+      const warnings: string[] = [];
+      if (notice.missingBlobCount > 0) {
+        warnings.push(m.settings_restore_missing_blobs({ count: notice.missingBlobCount }));
+      }
+      if (notice.csvFormatsSkipped !== undefined && notice.csvFormatsSkipped > 0) {
+        warnings.push(m.settings_restore_csv_formats_skipped({ count: notice.csvFormatsSkipped }));
+      }
+      if (notice.csvFormatsConverted !== undefined && notice.csvFormatsConverted > 0) {
+        warnings.push(
+          m.settings_restore_csv_formats_converted({ count: notice.csvFormatsConverted }),
+        );
+      }
+      restoreWarning = warnings.join(' ');
     }
     // 起動時と同じ判定。範囲外や型の違う値は欄に出さない。
     const storedYear = await getSetting('currentYear');
@@ -1440,6 +1450,18 @@
     if (!pattern || !newRuleAccountCode) {
       ruleError = m.settings_rule_error_required();
       return;
+    }
+    if (hasDisplayUnsafeChars(pattern)) {
+      ruleError = m.csv_format_problem_unsafe();
+      return;
+    }
+    if (newRuleMatchType === 'regex') {
+      try {
+        new RegExp(pattern);
+      } catch {
+        ruleError = m.settings_rule_regex_invalid();
+        return;
+      }
     }
     const rule: ParserRule = {
       id: newId(),
@@ -2492,10 +2514,7 @@
       restoreApplyButton?.scrollIntoView({ block: 'center' });
     } catch (err) {
       if (err instanceof BackupTooLargeError) {
-        restoreError = m.common_file_too_large({
-          size: formatBytes(err.fileSize),
-          limit: formatBytes(err.limit),
-        });
+        restoreError = m.common_file_too_large(formatBytesOverLimit(err.fileSize, err.limit));
         input.value = '';
       } else if (err instanceof BackupCorruptError) {
         restoreError = m.settings_restore_corrupt({ count: err.entryNames.length });
@@ -2526,6 +2545,8 @@
         tables: result.tableCount,
         rows: result.rowCount,
         missingBlobCount: result.missingBlobCount,
+        csvFormatsSkipped: result.csvFormatsSkipped,
+        csvFormatsConverted: result.csvFormatsConverted,
       });
       location.reload();
     } catch (err) {
@@ -2817,7 +2838,7 @@
         {m.settings_basic_reset_suppressed_confirms_hint()}
       </p>
       {#if resetSuppressedConfirmsStatus}
-        <p class="mt-1 text-xs text-green-600">{resetSuppressedConfirmsStatus}</p>
+        <p class="mt-1 text-xs text-success">{resetSuppressedConfirmsStatus}</p>
       {/if}
     </div>
     <div class="flex justify-end">
@@ -2838,7 +2859,7 @@
     </div>
     <a
       href="/opening-setup"
-      use:link
+      {@attach link}
       class="px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90 whitespace-nowrap"
     >
       {m.opening_entry_action()}
@@ -3128,7 +3149,7 @@
       {/if}
     </div>
     {#if consumptionTaxSaved}
-      <p class="text-xs text-green-600">{m.settings_consumption_tax_saved()}</p>
+      <p class="text-xs text-success">{m.settings_consumption_tax_saved()}</p>
     {/if}
   </section>
 
@@ -3310,11 +3331,11 @@
           </ul>
         {/if}
         {#if filerStoredUnreadable.has('userZeimushoName')}
-          <span class="text-xs text-red-600">{m.settings_filer_stored_unreadable()}</span>
+          <span class="text-xs text-destructive">{m.settings_filer_stored_unreadable()}</span>
         {:else if zeimushoCodeInvalid}
-          <span class="text-xs text-red-600">{m.settings_filer_zeimusho_invalid()}</span>
+          <span class="text-xs text-destructive">{m.settings_filer_zeimusho_invalid()}</span>
         {:else if zeimushoUnresolved}
-          <span class="text-xs text-red-600">{m.settings_filer_zeimusho_unresolved()}</span>
+          <span class="text-xs text-destructive">{m.settings_filer_zeimusho_unresolved()}</span>
         {/if}
       </label>
       <div class="block sm:col-span-2">
@@ -3365,7 +3386,7 @@
     </div>
     <div class="flex items-center justify-end gap-3">
       {#if filerSaved}
-        <span class="text-xs text-green-600">{m.settings_basic_saved()}</span>
+        <span class="text-xs text-success">{m.settings_basic_saved()}</span>
       {/if}
       <button
         type="submit"
@@ -3420,13 +3441,13 @@
       {/if}
     </div>
     {#if carryoverStatus}
-      <p class="text-sm text-green-600">{carryoverStatus}</p>
+      <p class="text-sm text-success">{carryoverStatus}</p>
     {/if}
     {#if carryoverError}
       <p class="text-sm text-destructive">{carryoverError}</p>
     {/if}
     {#if carryoverPreview && !currentYearInvalid}
-      {@const p = carryoverPreview}
+      {const p = $derived(carryoverPreview)}
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm pt-2">
         <div>
           <h4 class="font-medium mb-1">{m.settings_carryover_assets_label()}</h4>
@@ -3500,7 +3521,7 @@
         <span class="ml-2 text-xs text-destructive">{m.common_integer_invalid(YEAR_RANGE)}</span>
       {/if}
       {#if badDebtReversalStatus}
-        <p class="text-sm text-green-600">{badDebtReversalStatus}</p>
+        <p class="text-sm text-success">{badDebtReversalStatus}</p>
       {/if}
       {#if badDebtReversalError}
         <p class="text-sm text-destructive">{badDebtReversalError}</p>
@@ -3759,9 +3780,9 @@
     <h3 class="text-lg font-semibold">{m.settings_business_dates_title()}</h3>
     <p class="text-xs text-muted-foreground">{m.settings_business_dates_intro()}</p>
     {#if interruptedOpeningYears.length > 0}
-      <p data-testid="settings-interrupted-opening-years" class="text-sm text-amber-600">
+      <p data-testid="settings-interrupted-opening-years" class="text-sm text-warning">
         {m.opening_interrupted_years({ years: interruptedOpeningYears.join('、') })}
-        <a href="/opening-setup" use:link class="underline">{m.opening_entry_action()}</a>
+        <a href="/opening-setup" {@attach link} class="underline">{m.opening_entry_action()}</a>
       </p>
     {/if}
     {#if businessDateSources.status === 'loading'}
@@ -3771,7 +3792,7 @@
         {m.settings_business_dates_load_failed({ reason: businessDateSources.reason })}
       </p>
     {:else}
-      {@const sources = businessDateSources.sources}
+      {const sources = $derived(businessDateSources.sources)}
       <div class="space-y-1">
         <h4 class="text-sm font-medium">{m.settings_business_dates_effective_title()}</h4>
         {#if businessDateSelection && businessDateSelection.startSources.length > 0}
@@ -3860,7 +3881,7 @@
           </span>
         {/if}
         {#if bizDatesSaved}
-          <span class="text-xs text-green-600">{m.settings_basic_saved()}</span>
+          <span class="text-xs text-success">{m.settings_basic_saved()}</span>
         {/if}
         <button
           type="button"
@@ -4070,7 +4091,7 @@
     </form>
     {#if newAssetMethod === 'small-asset-special'}
       {#if newAssetSmallCheck.state === 'eligible'}
-        <p class="text-xs text-green-600">
+        <p class="text-xs text-success">
           {m.settings_asset_small_eligible({
             date: newAssetDate,
             threshold: formatJPY(newAssetSmallCheck.threshold),
@@ -4089,7 +4110,7 @@
       {/if}
     {:else if newAssetMethod === 'lump-sum'}
       {#if newAssetLumpSumEligible}
-        <p class="text-xs text-green-600">{m.settings_asset_lump_sum_eligible()}</p>
+        <p class="text-xs text-success">{m.settings_asset_lump_sum_eligible()}</p>
       {:else}
         <p class="text-xs text-destructive">{m.settings_asset_lump_sum_ineligible()}</p>
       {/if}
@@ -4107,7 +4128,7 @@
       </p>
     {/if}
     {#if conversionBasisNotice}
-      <p class="text-xs text-amber-600" role="alert">{conversionBasisNotice}</p>
+      <p class="text-xs text-warning" role="alert">{conversionBasisNotice}</p>
     {/if}
     {#if ledger.fixedAssets.length > 0}
       <!-- 列数が多く狭幅で溢れるため、ページ全体ではなく表だけ横スクロールさせる -->
@@ -4126,19 +4147,20 @@
           </thead>
           <tbody>
             {#each ledger.fixedAssets as a (a.id)}
-              {@const issues = assetIssuesById.get(a.id) ?? []}
-              {@const calc = assetRowCalcs.get(a.id)}
-              {@const d = calc && 'amount' in calc.depreciation ? calc.depreciation : null}
-              {@const estimate =
-                calc?.transfer && !('error' in calc.transfer) ? calc.transfer : null}
-              {@const calcErrors = [
+              {const issues = $derived(assetIssuesById.get(a.id) ?? [])}
+              {const calc = $derived(assetRowCalcs.get(a.id))}
+              {const d = $derived(calc && 'amount' in calc.depreciation ? calc.depreciation : null)}
+              {const estimate = $derived(
+                calc?.transfer && !('error' in calc.transfer) ? calc.transfer : null,
+              )}
+              {const calcErrors = $derived([
                 ...new Set(
                   [
                     calc && 'error' in calc.depreciation ? calc.depreciation.error : '',
                     calc?.transfer && 'error' in calc.transfer ? calc.transfer.error : '',
                   ].filter((t) => t !== ''),
                 ),
-              ]}
+              ])}
               <tr class="border-t border-border/50">
                 <td class="py-2">
                   {a.name}
@@ -4812,7 +4834,9 @@
             class="flex flex-wrap gap-3 items-center border rounded px-3 py-2 bg-background text-sm"
           >
             <span class="text-xs text-muted-foreground">{matchTypeLabel(r.matchType)}</span>
-            <span class="font-mono flex-1 min-w-32 break-all">{r.pattern}</span>
+            <span class="font-mono flex-1 min-w-32 break-all">
+              {replaceDisplayUnsafeChars(r.pattern)}
+            </span>
             <span class="font-mono text-xs text-muted-foreground">→ {r.accountCode}</span>
             <span class="text-xs text-muted-foreground tabular-nums">
               {m.settings_rule_priority_short({ n: r.priority })}
@@ -4822,7 +4846,8 @@
             </span>
             <button
               type="button"
-              onclick={() => askDelete(r.pattern, () => deleteRule(r.id))}
+              onclick={() =>
+                askDelete(replaceDisplayUnsafeChars(r.pattern), () => deleteRule(r.id))}
               class="ml-auto text-xs text-muted-foreground hover:text-destructive"
             >
               {m.settings_action_delete()}
@@ -4832,6 +4857,31 @@
       </ul>
     {:else}
       <p class="text-sm text-muted-foreground">{m.settings_rule_empty()}</p>
+    {/if}
+  </section>
+
+  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+    <h3 class="text-lg font-semibold">{m.settings_csv_formats_title()}</h3>
+    <p class="text-xs text-muted-foreground">{m.settings_csv_formats_intro()}</p>
+    <label class="flex items-center gap-2 text-sm cursor-pointer">
+      <input
+        type="checkbox"
+        name="customCsvFormatsEnabled"
+        checked={ledger.customCsvFormatsEnabled}
+        onchange={(e) =>
+          setSetting('customCsvFormatsEnabled', (e.target as HTMLInputElement).checked)}
+      />
+      {m.settings_csv_formats_enabled()}
+    </label>
+    {#if ledger.customCsvFormatsEnabled}
+      <a
+        href="/csv-formats"
+        {@attach link}
+        class="inline-block text-sm underline"
+        id="csvFormatsEditorLink"
+      >
+        {m.settings_csv_formats_open_editor()}
+      </a>
     {/if}
   </section>
 
@@ -4857,8 +4907,10 @@
               <span>
                 <span class="font-mono text-xs text-muted-foreground mr-2">{a.code}</span>
                 <span
-                  class:line-through={a.isActive === false}
-                  class:opacity-50={a.isActive === false}
+                  class={{
+                    'line-through': a.isActive === false,
+                    'opacity-50': a.isActive === false,
+                  }}
                 >
                   {a.name}
                 </span>

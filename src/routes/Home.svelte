@@ -43,7 +43,7 @@
       </div>
       <div>
         <div class="text-xs text-muted-foreground mb-1">{m.home_overview_income()}</div>
-        <div class="text-3xl font-bold tabular-nums" class:text-destructive={!isPositive}>
+        <div class={['text-3xl font-bold tabular-nums', { 'text-destructive': !isPositive }]}>
           {formatJPY(overview.netIncome)}
         </div>
       </div>
@@ -81,17 +81,19 @@
           </thead>
           <tbody>
             {#each ledger.recentLedgerRows as row (row.entry.id)}
-              {@const reversed = row.entry.status === 'reversed'}
-              {@const isCorrection = !!row.entry.originalEntryId}
+              {const reversed = $derived(row.entry.status === 'reversed')}
+              {const isCorrection = $derived(!!row.entry.originalEntryId)}
               <tr
-                class="border-t border-border/50 hover:bg-accent/30 transition-colors"
-                class:opacity-60={reversed}
+                class={[
+                  'border-t border-border/50 hover:bg-accent/30 transition-colors',
+                  { 'opacity-60': reversed },
+                ]}
               >
                 <td class="px-4 py-3 text-muted-foreground tabular-nums whitespace-nowrap">
                   {row.entry.date}
                 </td>
                 <td class="px-4 py-3">
-                  <span class:line-through={reversed}>{row.entry.description}</span>
+                  <span class={{ 'line-through': reversed }}>{row.entry.description}</span>
                   {#if isCorrection}<span class="ml-2 text-xs text-muted-foreground">↩</span>{/if}
                 </td>
                 <td class="px-4 py-3">

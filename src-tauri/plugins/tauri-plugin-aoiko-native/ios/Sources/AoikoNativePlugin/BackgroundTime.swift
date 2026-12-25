@@ -216,10 +216,12 @@ final class BackgroundTime: @unchecked Sendable {
             task.setTaskCompleted(success: success)
         }
     }
-
+    // UIApplication はメインアクター専用。ここは BackgroundTime のキュー（アプリではメイン）からだけ呼ばれる。
     final class SystemBackgroundScheduler: BackgroundScheduling {
         func isAppActive() -> Bool {
-            return UIApplication.shared.applicationState == .active
+            return MainActor.assumeIsolated {
+                return UIApplication.shared.applicationState == .active
+            }
         }
 
         func supportsContinuedProcessing() -> Bool {
@@ -257,12 +259,16 @@ final class BackgroundTime: @unchecked Sendable {
         }
 
         func beginBackgroundTask(expiration: @escaping @Sendable () -> Void) -> Int {
-            let id = UIApplication.shared.beginBackgroundTask(expirationHandler: expiration)
-            return id == .invalid ? 0 : id.rawValue
+            return MainActor.assumeIsolated {
+                let id = UIApplication.shared.beginBackgroundTask(expirationHandler: expiration)
+                return id == .invalid ? 0 : id.rawValue
+            }
         }
 
         func endBackgroundTask(_ id: Int) {
-            UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: id))
+            MainActor.assumeIsolated {
+                UIApplication.shared.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: id))
+            }
         }
     }
 #endif

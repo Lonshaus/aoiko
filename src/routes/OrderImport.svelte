@@ -351,7 +351,7 @@
   </section>
 
   {#if draft.extracted}
-    {@const ex = draft.extracted}
+    {const ex = $derived(draft.extracted)}
     <section class="bg-card text-card-foreground rounded-xl p-6 space-y-4 shadow-sm">
       <h3 class="text-lg font-semibold">{m.order_step_review()}</h3>
 
@@ -470,7 +470,7 @@
                   <button
                     type="button"
                     onclick={() => removeItem(i)}
-                    class="text-destructive hover:opacity-70 text-xs"
+                    class="text-destructive hover:underline text-xs"
                     aria-label={m.order_item_remove()}
                   >
                     ✕

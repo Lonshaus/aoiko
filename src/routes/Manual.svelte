@@ -120,7 +120,7 @@
       <nav class="space-y-1 text-sm">
         <a
           href="/manual"
-          use:link
+          {@attach link}
           class="block rounded px-2 py-1 hover:bg-muted {isIndex && !searching
             ? 'font-semibold text-foreground'
             : 'text-muted-foreground'}"
@@ -130,7 +130,7 @@
         {#each chapters as ch (ch.slug)}
           <a
             href="/manual/{ch.slug}"
-            use:link
+            {@attach link}
             class="block rounded px-2 py-1 hover:bg-muted {ch.slug === slug && !searching
               ? 'font-semibold text-foreground'
               : 'text-muted-foreground'}"
@@ -152,7 +152,7 @@
             <li>
               <a
                 href={r.slug === INDEX_SLUG ? '/manual' : `/manual/${r.slug}`}
-                use:link
+                {@attach link}
                 onclick={() => go(r.slug === INDEX_SLUG ? '/manual' : `/manual/${r.slug}`)}
                 class="font-medium text-primary hover:underline"
               >
@@ -166,7 +166,9 @@
     {:else if html === null}
       <div class="space-y-4">
         <p class="text-muted-foreground">{m.manual_not_found()}</p>
-        <a href="/manual" use:link class="text-primary hover:underline">{m.manual_contents()}</a>
+        <a href="/manual" {@attach link} class="text-primary hover:underline">
+          {m.manual_contents()}
+        </a>
       </div>
     {:else}
       {#if !isIndex && headings.length > 1}
@@ -194,7 +196,7 @@
       {#if !isIndex}
         <nav class="mt-10 flex justify-between gap-4 border-t pt-6 text-sm">
           {#if adjacent.prev}
-            <a href="/manual/{adjacent.prev}" use:link class="text-primary hover:underline">
+            <a href="/manual/{adjacent.prev}" {@attach link} class="text-primary hover:underline">
               ← {m.manual_prev()}：{titleOf(adjacent.prev)}
             </a>
           {:else}
@@ -203,7 +205,7 @@
           {#if adjacent.next}
             <a
               href="/manual/{adjacent.next}"
-              use:link
+              {@attach link}
               class="text-primary hover:underline text-right"
             >
               {m.manual_next()}：{titleOf(adjacent.next)} →

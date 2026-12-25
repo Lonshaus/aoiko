@@ -441,6 +441,20 @@ describe('戻ってきた結果の検査', () => {
     expect(parsed).not.toBe(full);
   });
 
+  test('AI の結果は税率ごとの金額を持っていても受け取らない', () => {
+    expect(
+      receiptFromRunner({
+        ...goodReceipt,
+        totalAmount: '1100',
+        amountsByRate: [{ rate: 0.1, amount: '1100' }],
+      }),
+    ).toBeNull();
+  });
+
+  test('税率ごとの金額が無い結果は従来と同じに組み直す', () => {
+    expect(receiptFromRunner(goodReceipt)).toEqual(goodReceipt);
+  });
+
   test.each([
     ['余計な項目', { ...goodReceipt, extra: 1 }],
     [

@@ -224,6 +224,16 @@ describe('checkRow：必須・任意・null', () => {
 });
 
 describe('checkRow：入れ子の道筋と値の表示', () => {
+  test('扶養親族の claimedByOther は省略でき、真偽値だけを受け付ける', () => {
+    const dependent = { id: 'd', name: 'n', age: 10, totalIncome: '0' };
+    const check = (row: object) => checkRow('personalDeductions', { ...pd, dependents: [row] });
+    expect(check(dependent)).toBeNull();
+    expect(check({ ...dependent, claimedByOther: true })).toBeNull();
+    expect(check({ ...dependent, claimedByOther: 'yes' })).toMatch(
+      /^dependents\[0\]\.claimedByOther/,
+    );
+  });
+
   test('入れ子の道筋を . と [n] でつなぐ', () => {
     const dependent = { id: 'd', name: 'n', age: 70, totalIncome: '0', disability: 'x' };
     expect(checkRow('personalDeductions', { ...pd, dependents: [dependent] })).toBe(

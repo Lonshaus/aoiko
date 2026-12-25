@@ -2,12 +2,13 @@
   import { onMount } from 'svelte';
   import { db } from '../db';
   import { validateLines } from '../domain/journal';
+  import { taxRowsError, taxRowsToDebitLines } from '../domain/receipt-tax-rows';
   import { shouldConfirmExternalSend } from '../domain/send-confirm';
   import { AttachmentInvalidTypeError, buildAttachmentRecord } from '../domain/attachments';
-  import { toIndexable } from '../lib/decimal';
+  import { D, toIndexable } from '../lib/decimal';
   import { formatJPY } from '../lib/decimal';
   import { newId } from '../lib/id';
-  import { formatBytes, MAX_IMAGE_BYTES } from '../lib/file-limit';
+  import { formatBytesOverLimit, MAX_IMAGE_BYTES } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
   import {
     defaultRuleEngine,
@@ -36,6 +37,9 @@
   const running = $derived(preparing || analysis.isRunning('receipt'));
   const cancelling = $derived(analysis.isCancelling('receipt'));
   const busyOther = $derived(analysis.isBusyWithOther('receipt'));
+  const taxRowsErrorKey = $derived(
+    draft.extracted ? taxRowsError(draft.taxRows, draft.extracted.totalAmount) : '',
+  );
   // 保存中は再度押せないようにする（二度押しで同じ仕訳が2件作られる）
   let committing = $state(false);
   let confirmOpen = $state(false);
@@ -134,9 +138,9 @@
 
   async function proceedFile(f: File, input: HTMLInputElement) {
     if (f.size > MAX_IMAGE_BYTES) {
+      const sizes = formatBytesOverLimit(f.size, MAX_IMAGE_BYTES);
       draft.error = m.common_file_too_large({
-        size: formatBytes(f.size),
-        limit: formatBytes(MAX_IMAGE_BYTES),
+        ...sizes,
       });
       input.value = '';
       return;
@@ -249,22 +253,21 @@
       draft.error = m.receipt_amount_required();
       return;
     }
+    const rowsError = taxRowsError(draft.taxRows, data.totalAmount);
+    if (rowsError !== '') {
+      draft.error = m[rowsError]();
+      return;
+    }
     committing = true;
     try {
       const entryId = newId();
       const now = Date.now();
       const lines: JournalLine[] = [
-        {
-          id: newId(),
+        ...taxRowsToDebitLines(draft.taxRows, {
           entryId,
-          side: 'debit',
           accountCode: draft.counterpartAccount,
-          amount: data.totalAmount,
-          amountIndexed: toIndexable(data.totalAmount),
-          taxRate: data.taxRate ?? 0,
-          taxIncluded: true,
           invoiceCompliant: !!data.invoiceNumber,
-        },
+        }),
         {
           id: newId(),
           entryId,
@@ -496,7 +499,7 @@
   </section>
 
   {#if draft.extracted}
-    {@const ex = draft.extracted}
+    {const ex = $derived(draft.extracted)}
     <section class="bg-card text-card-foreground rounded-xl p-6 space-y-4 shadow-sm">
       <h3 class="text-lg font-semibold">{m.receipt_step_extracted()}</h3>
       {#if draft.lastEngine === 'tesseract' || draft.lastEngine === 'native'}
@@ -538,13 +541,78 @@
             autocomplete="off"
             value={ex.totalAmount}
             oninput={(e) => {
-              ex.totalAmount = (e.target as HTMLInputElement).value;
+              const value = (e.target as HTMLInputElement).value;
+              ex.totalAmount = value;
+              if (draft.taxRows.length === 1 && draft.taxRows[0]) {
+                draft.taxRows[0].amount = value;
+              }
             }}
             min="0"
             step="1"
             class="mt-1 w-full px-3 py-2 bg-background border rounded text-right text-foreground tabular-nums"
           />
         </label>
+        <div class="block sm:col-span-2" role="group" aria-label={m.receipt_tax_rows_label()}>
+          <span class="text-xs text-muted-foreground">{m.receipt_tax_rows_label()}</span>
+          <div class="mt-1 space-y-2">
+            {#each draft.taxRows as row, i (i)}
+              <div class="flex items-center gap-2">
+                <input
+                  type="number"
+                  name="receiptTaxRowAmount-{i}"
+                  autocomplete="off"
+                  aria-label={m.receipt_tax_row_amount()}
+                  value={row.amount}
+                  oninput={(e) => {
+                    row.amount = (e.target as HTMLInputElement).value;
+                  }}
+                  min="0"
+                  step="1"
+                  class="min-w-0 flex-1 px-3 py-2 bg-background border rounded text-right text-foreground tabular-nums"
+                />
+                <select
+                  value={row.rate}
+                  name="receiptTaxRowRate-{i}"
+                  aria-label={m.receipt_tax_row_rate()}
+                  onchange={(e) => {
+                    row.rate = Number((e.target as HTMLSelectElement).value);
+                  }}
+                  class="px-2 py-2 bg-background border rounded text-foreground text-sm"
+                >
+                  <option value={0.1}>{m.receipt_tax_rate_10()}</option>
+                  <option value={0.08}>{m.receipt_tax_rate_8()}</option>
+                  <option value={0}>{m.receipt_tax_rate_0()}</option>
+                  {#if row.rate !== 0.1 && row.rate !== 0.08 && row.rate !== 0}
+                    <option value={row.rate}>
+                      {m.receipt_tax_rate_other({ percent: D(row.rate).times(100).toString() })}
+                    </option>
+                  {/if}
+                </select>
+                {#if draft.taxRows.length > 1}
+                  <button
+                    type="button"
+                    onclick={() => draft.removeTaxRow(i)}
+                    class="text-destructive hover:underline text-xs px-1"
+                    aria-label={m.receipt_tax_row_remove()}
+                  >
+                    ✕
+                  </button>
+                {/if}
+              </div>
+            {/each}
+          </div>
+          <button
+            type="button"
+            onclick={() => draft.addTaxRow()}
+            class="mt-2 px-3 py-1 border rounded hover:bg-accent text-xs"
+          >
+            + {m.receipt_tax_row_add()}
+          </button>
+          {#if taxRowsErrorKey !== ''}
+            <p class="mt-2 text-xs text-destructive">{m[taxRowsErrorKey]()}</p>
+          {/if}
+          <p class="mt-2 text-xs text-muted-foreground">{m.receipt_tax_rows_hint()}</p>
+        </div>
         {#if ex.invoiceNumber}
           <div class="block">
             <span class="text-xs text-muted-foreground">{m.receipt_label_invoice_number()}</span>
@@ -617,7 +685,7 @@
         <button
           type="button"
           onclick={commit}
-          disabled={committing}
+          disabled={committing || taxRowsErrorKey !== ''}
           class="px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50"
         >
           {m.receipt_submit()}

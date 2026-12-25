@@ -276,10 +276,12 @@
     <button
       type="button"
       onclick={openExportDialog}
-      class="px-4 py-2 border rounded hover:bg-accent"
-      class:bg-destructive={downloadStale}
-      class:text-destructive-foreground={downloadStale}
-      class:border-destructive={downloadStale}
+      class={[
+        'px-4 py-2 border rounded',
+        downloadStale
+          ? 'border-destructive bg-destructive text-destructive-foreground hover:bg-destructive/90'
+          : 'hover:bg-accent',
+      ]}
     >
       {m.backup_panel_action_download_json()}
     </button>

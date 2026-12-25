@@ -19,7 +19,7 @@ Click **"Reports"** in the navigation to open the Reports screen. The screen sho
 - Saving the budget
 - The buttons that export `.xtx` files for income tax and consumption tax (including interim filing)
 
-If the year's entries contain an amount of ¥100 trillion or more, or an unreadable amount, the following notice stays at the top of the screen: "{count} items have an amount of ¥100 trillion or more or an unreadable amount. Reverse them with correcting entries:" followed by the affected items. A fixed asset with an acquisition cost of ¥100 trillion or more appears in this list regardless of the year.
+If the year's entries contain an amount of ¥100 trillion or more, or an unreadable amount, the following notice stays at the top of the screen: "Items with an amount of ¥100 trillion or more, or an unreadable amount: {count}. Reverse with correcting entries:" followed by the affected items. A fixed asset with an acquisition cost of ¥100 trillion or more appears in this list regardless of the year.
 
 If the report cannot be built because a saved amount cannot be read, the figures are cleared and the screen shows "The report cannot be shown because some saved values cannot be read. The figures on screen have been cleared. After fixing the cause, open this screen again." The list of unreadable items follows. It includes items from earlier years, because the carryover check and the inventory estimate read entries from prior years. Even after you reverse the entries, the report does not come back until you open this screen again.
 
@@ -54,7 +54,7 @@ The **"Monthly sales"** section: each month's sales total as a bar-chart-like ta
 
 > Accounts with no activity are omitted. If a whole block has no activity, it shows **"None"**.
 
-In a year that has entries with an item and quantity recorded, **"Estimated ending inventory (most-recent-purchase-cost method)"** appears below the P/L ([02. § 1-5](02-journal_en.md#1-5-recording-item-and-quantity-simple-inventory)). Entries whose inventory quantity cannot be read, or whose quantity is negative, are not counted in the estimate; they are listed with their date and description after "The inventory quantity of the following entries cannot be read, so they are not counted in inventory".
+In a year that has entries with an item and quantity recorded, **"Estimated ending inventory (most-recent-purchase-cost method)"** appears below the P/L ([02. § 1-5](02-journal_en.md#1-5-recording-item-and-quantity-simple-inventory)). Entries whose inventory quantity cannot be read, or whose quantity is negative, are not counted in the estimate; they are listed with their date and description after "Entries whose inventory quantity cannot be read (not counted in inventory)".
 
 ### 3-1. Home-office allocation reflected
 
@@ -177,7 +177,7 @@ If you enter an amount of ¥100 trillion or more, "The amount is too large. Ente
 
 Below, in **"Cash flow forecast"**, pick an as-of date and horizon (in months), then press **"Run forecast"** to see expected inflow, outflow, and net change per month. Anything past due but not yet settled is rolled into the nearest month.
 
-The horizon (months) must be a whole number from 1 to 24, and the as-of date cannot be blank. While either is out of range or blank, **"Run forecast"** cannot be pressed (when the horizon is out of range, "Enter a whole number from 1 to 24" appears). If the forecast fails, an error is shown. Rows whose amount, due date or type cannot be read are left out of the forecast, and "{count} entries with unreadable amounts are not included in the forecast" appears.
+The horizon (months) must be a whole number from 1 to 24, and the as-of date cannot be blank. While either is out of range or blank, **"Run forecast"** cannot be pressed (when the horizon is out of range, "Enter a whole number from 1 to 24" appears). If the forecast fails, an error is shown. Rows whose amount, due date or type cannot be read are left out of the forecast, and "Entries with unreadable amounts, not included in the forecast: {count}" appears.
 
 ## 11. Sanity-check perspectives
 

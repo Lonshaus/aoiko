@@ -1,3 +1,5 @@
+import type { ParserDefinition } from '../parsers/_declarative/types';
+
 export type EntrySource =
   | 'manual'
   | 'csv'
@@ -284,6 +286,15 @@ export interface ImportBatch {
   importedAt: number;
   rowCount: number;
 }
+// 利用者が作った CSV 形式、または編集した組み込み形式。id は 'builtin:<組み込みの名前>' か
+// 'custom-<uuid>'。builtinName は 'builtin:' の行にだけ必ず付ける。
+export interface CsvFormatRecord {
+  id: string;
+  builtinName?: string;
+  definition: ParserDefinition;
+  createdAt: number;
+  updatedAt: number;
+}
 
 interface MonthlySalesData {
   months: Array<{ month: number; sales: string }>;
@@ -348,6 +359,8 @@ export interface PersonalDeductionDependent {
   livesWithLinealAscendant?: boolean;
   /** 未設定は障害なし */
   disability?: RelativeDisability;
+  /** ほかの納税者がこの人の控除を受ける */
+  claimedByOther?: boolean;
 }
 
 export type FamilyEmployeeRelation = 'spouse' | 'other';

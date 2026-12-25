@@ -6,6 +6,7 @@ export const ALLOWED_LICENSES = [
   'BSD-2-Clause（Leptonica 独自の文面）',
   'MIT License（本文から判定）',
   'OFL-1.1',
+  'Unicode-3.0',
 ];
 // ネイティブ版のクレートが宣言するライセンスの表記。cargo metadata の license 欄を一覧に出す文字列のまま照合する。
 export const ALLOWED_NATIVE_LICENSES = [
@@ -17,8 +18,8 @@ export const ALLOWED_NATIVE_LICENSES = [
   'Apache-2.0 AND MIT',
   'Apache-2.0 OR BSL-1.0',
   'Apache-2.0 OR MIT',
+  'Apache-2.0 OR MIT（aoiko 用に修正：src-tauri/patches/wry/MODIFICATIONS.md）',
   'Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT',
-  'Apache-2.0（aoiko 用に修正：src-tauri/patches/tao/MODIFICATIONS.md）',
   'Apache-2.0/MIT',
   'BSD-3-Clause',
   'BSD-3-Clause AND MIT',

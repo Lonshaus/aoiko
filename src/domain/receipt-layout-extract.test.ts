@@ -6,6 +6,7 @@
 // いる判定（上部でいちばん大きい行・同じ行の右端の金額・左に品名/右に金額）が意味を失う。
 import { describe, expect, test } from 'vitest';
 import { extractFromOcrLayout, type OcrLayout, type OcrWord } from './receipt-text-extract';
+import { elapsedMs, TIME_LIMIT_MS } from './regex-differential.test-helper';
 
 type Cell = { text: string; x: number; alternates?: string[]; dy?: number; slope?: number };
 type Row = { y: number; height: number; cells: Cell[] };
@@ -239,6 +240,39 @@ describe('extractFromOcrLayout', () => {
     expect(r.totalAmount).toBe('248');
     expect(r.invoiceNumber).toBe('T1234567890123');
     expect(r.items).toEqual([{ description: 'ミネラルウォーター', amount: '248' }]);
+  });
+});
+
+describe('語の無い行', () => {
+  test.each(['', 'ノイズ 123', '合計 ¥500', '¥999'])(
+    '語が空の行（text: %j）が途中にあっても落ちず、結果は変わらない',
+    (text) => {
+      const base = receipt();
+      const middle = Math.floor(base.lines.length / 2);
+      const empty = { text, words: [], x: 0.1, y: 0.55, width: 0.5, height: 0.03 };
+      const withEmpty: OcrLayout = {
+        ...base,
+        lines: [...base.lines.slice(0, middle), empty, ...base.lines.slice(middle)],
+      };
+      expect(() => extractFromOcrLayout(withEmpty)).not.toThrow();
+      expect(extractFromOcrLayout(withEmpty)).toEqual(extractFromOcrLayout(base));
+    },
+  );
+});
+
+describe('語がまったく無い入力', () => {
+  test('どの行も語が空なら、落ちずに文字列だけで読む', () => {
+    const base = receipt();
+    const textOnly: OcrLayout = {
+      ...base,
+      lines: base.lines.map((line) => ({ ...line, words: [] })),
+    };
+    expect(() => extractFromOcrLayout(textOnly)).not.toThrow();
+    const r = extractFromOcrLayout(textOnly);
+    expect(r.vendorName).toBe('テスト薬局');
+    expect(r.date).toBe('2026-05-14');
+    expect(r.totalAmount).toBe('248');
+    expect(r.items).toEqual([]);
   });
 });
 
@@ -983,5 +1017,267 @@ describe('品目', () => {
       '',
     );
     expect(extractFromOcrLayout(layout).totalAmount).toBe('532');
+  });
+});
+
+describe('長すぎる行', () => {
+  const fill = (head: string, lineLength: number, tail: string): string =>
+    head + 'ア'.repeat(lineLength - head.length - tail.length);
+
+  test.each([
+    [256, true],
+    [257, false],
+  ])('%i 文字の品目の行を品目にするか：%s', (length, kept) => {
+    const name = fill('', length, ' ¥248');
+    const r = extractFromOcrLayout(
+      receipt({
+        items: [
+          {
+            y: 0.625,
+            cells: [
+              { text: name, x: 0.143 },
+              { text: '¥248', x: 0.69 },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(r.items).toEqual(kept ? [{ description: name, amount: '248' }] : []);
+    expect(r.notes).toContain(`${name} ¥248`);
+  });
+
+  test.each([
+    [256, true],
+    [257, false],
+  ])('%i 文字の合計の行から合計を取るか：%s', (length, used) => {
+    const label = fill('合計', length, ' ¥999');
+    const r = extractFromOcrLayout(
+      toLayout([
+        { y: 0.1, height: 0.05, cells: [{ text: 'あおい商店', x: 0.09 }] },
+        { y: 0.2, height: 0.02, cells: [{ text: '登録番号T1234567890123', x: 0.09 }] },
+        {
+          y: 0.3,
+          height: 0.02,
+          cells: [
+            { text: 'あおい茶', x: 0.09 },
+            { text: '¥138', x: 0.6 },
+          ],
+        },
+        {
+          y: 0.4,
+          height: 0.02,
+          cells: [
+            { text: label, x: 0.09 },
+            { text: '¥999', x: 0.6 },
+          ],
+        },
+      ]),
+    );
+    expect(r.totalAmount === '999').toBe(used);
+    expect(r.notes).toContain(`${label} ¥999`);
+  });
+
+  test.each([
+    [256, 'あおい商店'],
+    [257, 'おおきな看板'],
+  ])('%i 文字の日付の行で上部が終わるか（店名 %s）', (length, vendor) => {
+    const r = extractFromOcrLayout(
+      toLayout([
+        { y: 0.05, height: 0.03, cells: [{ text: 'あおい商店', x: 0.09 }] },
+        { y: 0.1, height: 0.02, cells: [{ text: fill('2026年5月1日', length, ''), x: 0.09 }] },
+        { y: 0.15, height: 0.06, cells: [{ text: 'おおきな看板', x: 0.09 }] },
+        { y: 0.25, height: 0.02, cells: [{ text: '登録番号T1234567890123', x: 0.09 }] },
+        {
+          y: 0.3,
+          height: 0.02,
+          cells: [
+            { text: 'あおい茶', x: 0.09 },
+            { text: '¥138', x: 0.6 },
+          ],
+        },
+        {
+          y: 0.4,
+          height: 0.02,
+          cells: [
+            { text: '合計', x: 0.09 },
+            { text: '¥138', x: 0.6 },
+          ],
+        },
+      ]),
+    );
+    expect(r.vendorName).toBe(vendor);
+  });
+
+  test.each([
+    [256, true],
+    [257, false],
+  ])('%i 文字の行を店名にするか：%s', (length, used) => {
+    const big = fill('', length, '');
+    const r = extractFromOcrLayout(
+      toLayout([
+        { y: 0.05, height: 0.08, cells: [{ text: big, x: 0.09 }] },
+        { y: 0.15, height: 0.05, cells: [{ text: 'あおい商店', x: 0.09 }] },
+        { y: 0.25, height: 0.02, cells: [{ text: '登録番号T1234567890123', x: 0.09 }] },
+        {
+          y: 0.3,
+          height: 0.02,
+          cells: [
+            { text: 'あおい茶', x: 0.09 },
+            { text: '¥138', x: 0.6 },
+          ],
+        },
+        {
+          y: 0.4,
+          height: 0.02,
+          cells: [
+            { text: '合計', x: 0.09 },
+            { text: '¥138', x: 0.6 },
+          ],
+        },
+      ]),
+    );
+    expect(r.vendorName).toBe(used ? big : 'あおい商店');
+  });
+  // 入力の 1 行でも語の y がずれていれば、組み直しで別々の行に分かれる。上限は入力の行で見る。
+  const word = (text: string, x: number, y: number, height = 0.02): OcrWord => ({
+    text,
+    x,
+    y,
+    width: 0.1,
+    height,
+    confidence: 1,
+  });
+  const inputLine = (words: OcrWord[]): OcrLayout['lines'][number] => ({
+    text: words.map((w) => w.text).join(' '),
+    words,
+    x: words[0]!.x,
+    y: words[0]!.y,
+    width: 0.5,
+    height: 0.02,
+  });
+  const layoutOfLines = (lines: OcrLayout['lines']): OcrLayout => ({
+    lines,
+    text: lines.map((l) => l.text).join('\n'),
+  });
+
+  test.each([
+    [256, '987654'],
+    [257, ''],
+  ])('%i 文字の入力行の金額の語が別の行に組み直されたときの合計：%j', (length, total) => {
+    const label = 'ア'.repeat(length - ' ¥987,654'.length);
+    const lines = [
+      inputLine([word('あおい商店', 0.09, 0.05, 0.05)]),
+      inputLine([word('2026年5月1日', 0.09, 0.15)]),
+      inputLine([word(label, 0.09, 0.2), word('¥987,654', 0.6, 0.3)]),
+    ];
+    expect(lines[2]!.text).toHaveLength(length);
+    const r = extractFromOcrLayout(layoutOfLines(lines));
+    expect(r.totalAmount).toBe(total);
+    expect(r.notes).toContain(label);
+  });
+  // 合計の語と金額の語だけが同じ行に組み直されると、素のテキストの読み方でも合計の行に見える。
+  test.each([
+    [256, '987654'],
+    [257, ''],
+  ])('%i 文字の入力行の合計の語と金額の語が組み直されて並んだときの合計：%j', (length, total) => {
+    const label = 'ア'.repeat(length - '合計  ¥987,654'.length);
+    const lines = [
+      inputLine([word('あおい商店', 0.09, 0.05, 0.05)]),
+      inputLine([word('2026年5月1日', 0.09, 0.15)]),
+      inputLine([word('合計', 0.09, 0.3), word(label, 0.3, 0.2), word('¥987,654', 0.6, 0.3)]),
+    ];
+    expect(lines[2]!.text).toHaveLength(length);
+    const r = extractFromOcrLayout(layoutOfLines(lines));
+    expect(r.totalAmount).toBe(total);
+    expect(r.notes).toContain(label);
+  });
+
+  test.each([
+    [256, true],
+    [257, false],
+  ])('%i 文字の入力行の語から組み直した品目の行を品目にするか：%s', (length, kept) => {
+    const label = 'ア'.repeat(length - 'お茶  ¥987'.length);
+    const lines = [
+      inputLine([word('あおい商店', 0.09, 0.05, 0.05)]),
+      inputLine([word('2026年5月1日', 0.09, 0.15)]),
+      inputLine([word('お茶', 0.09, 0.3), word(label, 0.3, 0.25), word('¥987', 0.6, 0.3)]),
+      inputLine([word('合計', 0.09, 0.4), word('¥138', 0.6, 0.4)]),
+    ];
+    expect(lines[2]!.text).toHaveLength(length);
+    const r = extractFromOcrLayout(layoutOfLines(lines));
+    expect(r.items).toEqual(kept ? [{ description: 'お茶', amount: '987' }] : []);
+    expect(r.totalAmount).toBe('138');
+  });
+});
+
+describe('照合の手間が行の長さで膨らまない', () => {
+  test.each([
+    ['数量と単価の形の長い数字', '品', '1'.repeat(2000) + 'X' + '2'.repeat(4000) + 'Y'],
+    ['品目の形の長い数字', '品' + '1'.repeat(20000) + 'X', '1'],
+    ['品名の末尾の長い記号', 'ア' + '*'.repeat(100000) + 'ア', '¥100'],
+  ])('extractFromOcrLayout：%s', (_, left, right) => {
+    const layout = toLayout([
+      { y: 0.1, height: 0.05, cells: [{ text: 'あおい商店', x: 0.09 }] },
+      { y: 0.2, height: 0.02, cells: [{ text: '登録番号T1234567890123', x: 0.09 }] },
+      {
+        y: 0.3,
+        height: 0.02,
+        cells: [
+          { text: left, x: 0.09 },
+          { text: right, x: 0.6 },
+        ],
+      },
+      {
+        y: 0.4,
+        height: 0.02,
+        cells: [
+          { text: '合計', x: 0.09 },
+          { text: '¥138', x: 0.6 },
+        ],
+      },
+    ]);
+    expect(elapsedMs(() => extractFromOcrLayout(layout))).toBeLessThan(TIME_LIMIT_MS);
+  });
+  // 1 行ずつは上限の内でも、長い空白を含む行が多数並ぶ形。行あたりの手間が長さの 2 乗を超えると全体の時間が膨らむ。
+  const stacked = (cells: Cell[]): Row[] =>
+    Array.from({ length: 300 }, (_, i) => ({ y: 0.3 + i * 0.001, height: 0.0008, cells }));
+
+  test('空白の長い 1 語の行を重ねても（右端の金額の形を見る）', () => {
+    const layout = toLayout(stacked([{ text: 'ア' + ' '.repeat(253) + '1X', x: 0.09 }]));
+    expect(layout.lines[0]!.text).toHaveLength(256);
+    expect(elapsedMs(() => extractFromOcrLayout(layout))).toBeLessThan(TIME_LIMIT_MS);
+  });
+
+  test.each([
+    [
+      [
+        { text: 'ア', x: 0.09 },
+        { text: ' '.repeat(249), x: 0.3 },
+        { text: '...', x: 0.6 },
+      ],
+    ],
+    [
+      [
+        { text: 'ア', x: 0.09 },
+        { text: ' '.repeat(200) + '1', x: 0.3 },
+        { text: ' '.repeat(40) + '...', x: 0.6 },
+      ],
+    ],
+  ])('空白の長い語を挟む品目の行を重ねても（行末の金額で分ける・%#）', (cells) => {
+    const layout = toLayout([
+      { y: 0.1, height: 0.05, cells: [{ text: 'あおい商店', x: 0.09 }] },
+      { y: 0.2, height: 0.02, cells: [{ text: '2026年5月1日', x: 0.09 }] },
+      ...stacked(cells),
+      {
+        y: 0.7,
+        height: 0.02,
+        cells: [
+          { text: '合計', x: 0.09 },
+          { text: '¥138', x: 0.6 },
+        ],
+      },
+    ]);
+    expect(Math.max(...layout.lines.map((l) => l.text.length))).toBeLessThanOrEqual(256);
+    expect(elapsedMs(() => extractFromOcrLayout(layout))).toBeLessThan(TIME_LIMIT_MS);
   });
 });

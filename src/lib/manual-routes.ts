@@ -5,6 +5,7 @@ const ROUTE_CHAPTER: Record<string, string> = {
   '/reports': '06-reports',
   '/import': '03-csv-import',
   '/import-history': '03-csv-import',
+  '/csv-formats': '03-csv-import',
   '/order-import': '05-order-import',
   '/receipt': '04-receipt-ocr',
   '/settings': '01-setup',

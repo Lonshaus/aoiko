@@ -115,6 +115,11 @@ export default defineConfig(({ command }) => {
     };
   }
 
+  // バンドルしない dev server はメッセージ 1 件ごとの読み込みが遅いため、言語ごとにまとめる。
+  // 出力先を分けるのは、動作中の dev server が読むファイルを build やテストに置き換えさせないため。
+  const serve = command === 'serve';
+  const paraglideDevDir = fileURLToPath(new URL('./src/paraglide-dev', import.meta.url));
+
   return {
     define: {
       // 同じソースから作る別の配布形態は独立したバージョン体系を持つため、環境変数で
@@ -137,15 +142,15 @@ export default defineConfig(({ command }) => {
       tailwindcss(),
       paraglideVitePlugin({
         project: './project.inlang',
-        outdir: './src/paraglide',
+        outdir: serve ? './src/paraglide-dev' : './src/paraglide',
         // package.json の paraglide:compile と同じ並びにする。strategy は
         // project.inlang/settings.json に書けず、CLI と plugin がそれぞれ受け取る。
         // 食い違うと同じ src/paraglide/ を違う意味で上書きし合う（runtime.js の
         // TREE_SHAKE_*_STRATEGY_USED が変わる）。ずれは locale-strategy.test.ts が止める。
         strategy: LOCALE_STRATEGY,
         // 生成物は実際のファイルとして出す。e2e は Node から src/paraglide/messages を読み込むが、
-        // 仮想モジュールは Node では読めない。paraglide:compile（CLI）の出力方式ともそろう。
-        outputStructure: 'message-modules',
+        // 仮想モジュールは Node では読めない。build の出力方式は paraglide:compile（CLI）とそろう。
+        outputStructure: serve ? 'locale-modules' : 'message-modules',
       }),
       svelte(),
       VitePWA({
@@ -222,9 +227,17 @@ export default defineConfig(({ command }) => {
       }),
     ],
     resolve: {
-      alias: {
-        $lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
-      },
+      alias: [
+        { find: '$lib', replacement: fileURLToPath(new URL('./src/lib', import.meta.url)) },
+        ...(serve
+          ? [
+              {
+                find: /^(?:\.{1,2}\/)+(?:.*\/)?paraglide\/(messages|runtime)(?:\.js)?$/,
+                replacement: `${paraglideDevDir}/$1.js`,
+              },
+            ]
+          : []),
+      ],
     },
     // Vite の既定値 5173 は他の Vite プロジェクトと衝突しやすいため、動的/private port 帯に変更。
     server: {

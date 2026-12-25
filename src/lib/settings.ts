@@ -151,6 +151,8 @@ export type SettingsMap = {
   dismissedInterruptedOpeningYears: number[];
   // 開業設定で登録し直す転用資産のうち「登録しない」にした明細（`${仕訳 id}:${明細 id}`）
   dismissedMissingOpeningAssets: string[];
+  // 自作・編集した CSV 形式を使うか（未設定は false）。切っても csvFormats の行は消さない。
+  customCsvFormatsEnabled: boolean;
 };
 // DISCLAIMER.md の内容が本質的に変わったらインクリメントする。
 // バージョン mismatch で再同意を要求する。
@@ -170,7 +172,8 @@ export type SettingsMap = {
 // v10: 送信内容（注文取込・CSV）・バックアップ・保存先などの記述を実態へ修正。どちらの本文にも出る内容なので両方を 10 に揃える。
 // v12: 送信前確認を省く設定は端末ごとで復元しても変わらない旨と、バックアップの項目選択に合わせた PRIVACY・SECURITY の記述を反映。11 は別の配布形態で使ったため飛ばし、両方を 12 に揃える。
 // v13: .xtx の XSD の出どころ、申告書・決算書に入る内容、同意画面の .xtx の説明、PRIVACY の申告者情報・所得控除の入力・スタンプと支援者バッジの記述、各文書の URL を実態へ修正。どの形態の本文にも関わるので、全形態を 13 に揃える。
-export const DISCLAIMER_VERSION = 13;
+// v14: 自作・編集した CSV 形式の保存、税率ごとの金額の抽出、生成 AI 分類で送る科目、扶養親族の控除をほかの人が受けるかどうかの入力などを反映。どの形態の本文にも関わるので、全形態を 14 に揃える。
+export const DISCLAIMER_VERSION = 14;
 
 export async function getSetting<K extends keyof SettingsMap>(
   key: K,

@@ -8,6 +8,8 @@
     placeholder?: string;
     name?: string;
     ariaLabel?: string;
+    ariaInvalid?: 'true' | undefined;
+    ariaDescribedby?: string | undefined;
     disabled?: boolean;
     class?: string;
     onchange?: () => void;
@@ -19,6 +21,8 @@
     placeholder,
     name,
     ariaLabel,
+    ariaInvalid,
+    ariaDescribedby,
     disabled = false,
     class: className = '',
     onchange,
@@ -46,6 +50,8 @@
   bind:value
   {name}
   aria-label={ariaLabel}
+  aria-invalid={ariaInvalid}
+  aria-describedby={ariaDescribedby}
   {disabled}
   {onchange}
   onpointerdown={expand}

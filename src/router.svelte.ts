@@ -105,7 +105,7 @@ class Router {
 }
 
 export const router = new Router();
-// <a href='/journal' use:link> のように使う。同一オリジンの内部リンクのみを SPA 遷移にする。
+// <a href='/journal' {@attach link}> のように使う。同一オリジンの内部リンクのみを SPA 遷移にする。
 export function link(node: HTMLAnchorElement) {
   function handle(e: MouseEvent) {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
@@ -134,9 +134,7 @@ export function link(node: HTMLAnchorElement) {
     router.goto(href);
   }
   node.addEventListener('click', handle);
-  return {
-    destroy() {
-      node.removeEventListener('click', handle);
-    },
+  return () => {
+    node.removeEventListener('click', handle);
   };
 }

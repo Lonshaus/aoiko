@@ -28,5 +28,5 @@
     }
   },
   "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"],
-  "exclude": ["src/paraglide/**"]
+  "exclude": ["src/paraglide/**", "src/paraglide-dev/**"]
 }

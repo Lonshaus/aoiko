@@ -1846,18 +1846,18 @@
   {/if}
 
   {#if xtxOverflowWarning}
-    <div class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-amber-600">
+    <div class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-warning">
       {xtxOverflowWarning}
     </div>
   {/if}
   {#if xtxDetailOverflowWarning}
-    <div class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-amber-600">
+    <div class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-warning">
       {xtxDetailOverflowWarning}
     </div>
   {/if}
 
   {#if lockNotice}
-    <div class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-amber-600">
+    <div class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-warning">
       {lockNotice}
     </div>
   {/if}
@@ -1940,8 +1940,10 @@
               : ''}
           </div>
           <div
-            class="text-2xl font-bold tabular-nums"
-            class:text-destructive={D(pl.netIncome).isNegative()}
+            class={[
+              'text-2xl font-bold tabular-nums',
+              { 'text-destructive': D(pl.netIncome).isNegative() },
+            ]}
           >
             {formatJPY(pl.netIncome)}
           </div>
@@ -2058,8 +2060,10 @@
             : ''}
         </span>
         <span
-          class="text-2xl font-bold tabular-nums"
-          class:text-destructive={D(pl.netIncome).isNegative()}
+          class={[
+            'text-2xl font-bold tabular-nums',
+            { 'text-destructive': D(pl.netIncome).isNegative() },
+          ]}
         >
           {formatJPY(pl.netIncome)}
         </span>
@@ -2136,8 +2140,10 @@
                     : ''}
                 </span>
                 <span
-                  class="tabular-nums whitespace-nowrap"
-                  class:text-destructive={D(bs.netIncome).isNegative()}
+                  class={[
+                    'tabular-nums whitespace-nowrap',
+                    { 'text-destructive': D(bs.netIncome).isNegative() },
+                  ]}
                 >
                   {formatJPY(bs.netIncome)}
                 </span>
@@ -2208,7 +2214,7 @@
                 <tr class="[&>td]:border-b [&>td]:border-border/40">
                   <td class="py-1 pr-2 sticky left-0 bg-card">{row.accountName}</td>
                   {#each row.monthly as v, i (i)}
-                    <td class="text-right px-2" class:text-muted-foreground={v === '0'}>
+                    <td class={['text-right px-2', { 'text-muted-foreground': v === '0' }]}>
                       {v === '0' ? '' : formatJPY(v)}
                     </td>
                   {/each}
@@ -2220,7 +2226,7 @@
                   {m.reports_monthly_pl_revenue_total()}
                 </td>
                 {#each monthlyPL.monthlyRevenueTotals as v, i (i)}
-                  <td class="text-right px-2" class:text-muted-foreground={v === '0'}>
+                  <td class={['text-right px-2', { 'text-muted-foreground': v === '0' }]}>
                     {v === '0' ? '' : formatJPY(v)}
                   </td>
                 {/each}
@@ -2238,7 +2244,7 @@
                 <tr class="[&>td]:border-b [&>td]:border-border/40">
                   <td class="py-1 pr-2 sticky left-0 bg-card">{row.accountName}</td>
                   {#each row.monthly as v, i (i)}
-                    <td class="text-right px-2" class:text-muted-foreground={v === '0'}>
+                    <td class={['text-right px-2', { 'text-muted-foreground': v === '0' }]}>
                       {v === '0' ? '' : formatJPY(v)}
                     </td>
                   {/each}
@@ -2250,7 +2256,7 @@
                   {m.reports_monthly_pl_expense_total()}
                 </td>
                 {#each monthlyPL.monthlyExpenseTotals as v, i (i)}
-                  <td class="text-right px-2" class:text-muted-foreground={v === '0'}>
+                  <td class={['text-right px-2', { 'text-muted-foreground': v === '0' }]}>
                     {v === '0' ? '' : formatJPY(v)}
                   </td>
                 {/each}
@@ -2262,13 +2268,15 @@
                 {m.reports_monthly_pl_net_income_row()}
               </td>
               {#each monthlyPL.monthlyNetIncomes as v, i (i)}
-                <td class="text-right px-2" class:text-destructive={D(v).isNegative()}>
+                <td class={['text-right px-2', { 'text-destructive': D(v).isNegative() }]}>
                   {v === '0' ? '' : formatJPY(v)}
                 </td>
               {/each}
               <td
-                class="text-right px-2"
-                class:text-destructive={D(monthlyPL.netIncome).isNegative()}
+                class={[
+                  'text-right px-2',
+                  { 'text-destructive': D(monthlyPL.netIncome).isNegative() },
+                ]}
               >
                 {formatJPY(monthlyPL.netIncome)}
               </td>
@@ -2287,30 +2295,42 @@
           <button
             type="button"
             onclick={() => (breakdownAxis = 'vendor')}
-            class="px-3 py-1 border rounded"
-            class:bg-primary={breakdownAxis === 'vendor'}
-            class:text-primary-foreground={breakdownAxis === 'vendor'}
-            class:hover:bg-accent={breakdownAxis !== 'vendor'}
+            class={[
+              'px-3 py-1 border rounded',
+              {
+                'bg-primary': breakdownAxis === 'vendor',
+                'text-primary-foreground': breakdownAxis === 'vendor',
+                'hover:bg-accent': breakdownAxis !== 'vendor',
+              },
+            ]}
           >
             {m.reports_breakdown_by_vendor()}
           </button>
           <button
             type="button"
             onclick={() => (breakdownAxis = 'subAccount')}
-            class="px-3 py-1 border rounded"
-            class:bg-primary={breakdownAxis === 'subAccount'}
-            class:text-primary-foreground={breakdownAxis === 'subAccount'}
-            class:hover:bg-accent={breakdownAxis !== 'subAccount'}
+            class={[
+              'px-3 py-1 border rounded',
+              {
+                'bg-primary': breakdownAxis === 'subAccount',
+                'text-primary-foreground': breakdownAxis === 'subAccount',
+                'hover:bg-accent': breakdownAxis !== 'subAccount',
+              },
+            ]}
           >
             {m.reports_breakdown_by_subaccount()}
           </button>
           <button
             type="button"
             onclick={() => (breakdownAxis = 'department')}
-            class="px-3 py-1 border rounded"
-            class:bg-primary={breakdownAxis === 'department'}
-            class:text-primary-foreground={breakdownAxis === 'department'}
-            class:hover:bg-accent={breakdownAxis !== 'department'}
+            class={[
+              'px-3 py-1 border rounded',
+              {
+                'bg-primary': breakdownAxis === 'department',
+                'text-primary-foreground': breakdownAxis === 'department',
+                'hover:bg-accent': breakdownAxis !== 'department',
+              },
+            ]}
           >
             {m.reports_breakdown_by_department()}
           </button>
@@ -2339,7 +2359,7 @@
               <ul class="space-y-0.5 text-sm pl-4">
                 {#each g.entries as e (e.key)}
                   <li class="grid grid-cols-[1fr_auto_auto] gap-3 items-baseline">
-                    <span class:text-muted-foreground={!e.key}>{e.label}</span>
+                    <span class={{ 'text-muted-foreground': !e.key }}>{e.label}</span>
                     <span class="text-xs text-muted-foreground tabular-nums">
                       {m.reports_breakdown_count({ n: e.count })}
                     </span>
@@ -2473,8 +2493,10 @@
               </td>
               {#each multiYearPL.yearlyNetIncome as v, i (i)}
                 <td
-                  class="px-3 py-1 text-right tabular-nums"
-                  class:text-destructive={D(v).isNegative()}
+                  class={[
+                    'px-3 py-1 text-right tabular-nums',
+                    { 'text-destructive': D(v).isNegative() },
+                  ]}
                 >
                   {formatJPY(v)}
                 </td>
@@ -2543,7 +2565,7 @@
         </thead>
         <tbody>
           {#each budgetDrafts as d, i (d.month)}
-            {@const actual = budgetVsActual?.months[i]}
+            {const actual = $derived(budgetVsActual?.months[i])}
             <tr class="border-t border-border/50">
               <td class="px-3 py-1 tabular-nums">
                 {m.journal_list_filter_month_label({ m: d.month })}
@@ -2575,9 +2597,13 @@
                 {formatJPY(actual?.revenueActual ?? '0')}
               </td>
               <td
-                class="px-3 py-1 text-right tabular-nums"
-                class:text-destructive={actual?.revenueDiff === '' ||
-                  D(actual?.revenueDiff ?? '0').isNegative()}
+                class={[
+                  'px-3 py-1 text-right tabular-nums',
+                  {
+                    'text-destructive':
+                      actual?.revenueDiff === '' || D(actual?.revenueDiff ?? '0').isNegative(),
+                  },
+                ]}
               >
                 {actual?.revenueDiff === ''
                   ? m.common_stored_amount_unreadable()
@@ -2610,9 +2636,13 @@
                 {formatJPY(actual?.expenseActual ?? '0')}
               </td>
               <td
-                class="px-3 py-1 text-right tabular-nums"
-                class:text-destructive={actual?.expenseDiff === '' ||
-                  D(actual?.expenseDiff ?? '0').isPositive()}
+                class={[
+                  'px-3 py-1 text-right tabular-nums',
+                  {
+                    'text-destructive':
+                      actual?.expenseDiff === '' || D(actual?.expenseDiff ?? '0').isPositive(),
+                  },
+                ]}
               >
                 {actual?.expenseDiff === ''
                   ? m.common_stored_amount_unreadable()
@@ -2721,7 +2751,7 @@
           </thead>
           <tbody>
             {#each arApEntries as e (e.id)}
-              {@const remaining = remainingBalance(e)}
+              {const remaining = $derived(remainingBalance(e))}
               <tr class="border-t border-border/50">
                 <td class="px-3 py-1">
                   {e.type === 'receivable'
@@ -2857,8 +2887,10 @@
                   <td class="px-3 py-1 text-right tabular-nums">{formatJPY(mo.expectedInflow)}</td>
                   <td class="px-3 py-1 text-right tabular-nums">{formatJPY(mo.expectedOutflow)}</td>
                   <td
-                    class="px-3 py-1 text-right tabular-nums"
-                    class:text-destructive={D(mo.netChange).isNegative()}
+                    class={[
+                      'px-3 py-1 text-right tabular-nums',
+                      { 'text-destructive': D(mo.netChange).isNegative() },
+                    ]}
                   >
                     {formatJPY(mo.netChange)}
                   </td>
@@ -2872,11 +2904,12 @@
   </section>
 
   {#if amendment}
-    {@const a = amendment}
+    {const a = $derived(amendment)}
     <section
-      class="bg-card text-card-foreground rounded-2xl p-6 space-y-4 shadow-sm"
-      class:border-2={a.hasChange}
-      class:border-amber-500={a.hasChange}
+      class={[
+        'bg-card text-card-foreground rounded-2xl p-6 space-y-4 shadow-sm',
+        { 'border-2': a.hasChange, 'border-amber-500': a.hasChange },
+      ]}
     >
       <header class="flex items-baseline justify-between">
         <h3 class="text-lg font-semibold">{m.reports_amendment_title()}</h3>
@@ -2893,7 +2926,7 @@
           {m.reports_amendment_no_change()}
         </p>
       {:else}
-        <p class="text-sm text-amber-600">
+        <p class="text-sm text-warning">
           {m.reports_amendment_has_change()}
         </p>
         <div class="grid grid-cols-3 gap-4 text-sm tabular-nums border rounded p-3">
@@ -2914,7 +2947,7 @@
           <div>
             <div class="text-xs text-muted-foreground">{m.reports_amendment_net_income()}</div>
             <div>{m.reports_amendment_filed_value({ amount: formatJPY(a.filedNetIncome) })}</div>
-            <div class="font-medium" class:text-destructive={D(a.netIncomeDelta).isNegative()}>
+            <div class={['font-medium', { 'text-destructive': D(a.netIncomeDelta).isNegative() }]}>
               {m.reports_amendment_current_value_with_delta({
                 amount: formatJPY(a.currentNetIncome),
                 delta: formatJPY(a.netIncomeDelta),
@@ -2938,16 +2971,16 @@
     <section
       class="bg-card text-card-foreground rounded-2xl p-6 space-y-2 shadow-sm border-2 border-amber-500"
     >
-      <p class="text-sm text-amber-600">
+      <p class="text-sm text-warning">
         {m.reports_stale_carryover_warning({ year })}
       </p>
     </section>
   {/if}
 
   {#if consumptionTax && consumptionTax.length > 0}
-    {@const ct = consumptionTax}
-    {@const cat = simplifiedCategory}
-    {@const best = bestMethod(ct)}
+    {const ct = $derived(consumptionTax)}
+    {const cat = $derived(simplifiedCategory)}
+    {const best = $derived(bestMethod(ct))}
     <section class="bg-card text-card-foreground rounded-2xl p-6 space-y-4 shadow-sm">
       <header class="flex items-baseline justify-between">
         <h3 class="text-lg font-semibold">{m.reports_consumption_tax_title()}</h3>
@@ -2983,9 +3016,10 @@
           <tbody>
             {#each ct as r (r.method)}
               <tr
-                class="border-b border-border/40"
-                class:bg-primary={r.method === best}
-                class:text-primary-foreground={r.method === best}
+                class={[
+                  'border-b border-border/40',
+                  { 'bg-primary': r.method === best, 'text-primary-foreground': r.method === best },
+                ]}
               >
                 <td class="py-2 pr-2">
                   {consumptionTaxMethodLabel(r, cat)}
@@ -2995,8 +3029,10 @@
                 </td>
                 <td class="text-right px-2">{formatJPY(r.outputTax.total)}</td>
                 <td
-                  class="text-right px-2 text-muted-foreground"
-                  class:text-primary-foreground={r.method === best}
+                  class={[
+                    'text-right px-2 text-muted-foreground',
+                    { 'text-primary-foreground': r.method === best },
+                  ]}
                 >
                   {r.method === 'general' ? formatJPY(r.inputTaxRaw.total) : '—'}
                 </td>

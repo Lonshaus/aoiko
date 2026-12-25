@@ -5,6 +5,7 @@ test-results/
 playwright-report/
 # 生成物（手で編集しない）
 src/paraglide/
+src/paraglide-dev/
 src/tax-schema/*/xtx-schema-*.generated.json
 project.inlang/.meta.json
 project.inlang/cache/

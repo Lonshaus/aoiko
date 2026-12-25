@@ -9,7 +9,7 @@
   import { todayISO } from '../lib/date';
   import { assignInputString } from '../lib/number-input';
   import { newId } from '../lib/id';
-  import { formatBytes, MAX_IMAGE_BYTES } from '../lib/file-limit';
+  import { formatBytesOverLimit, MAX_IMAGE_BYTES } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
   import { getSetting, setSetting } from '../lib/settings';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
@@ -107,6 +107,8 @@
   let pendingAttachmentInput: HTMLInputElement | null = null;
   let debits = $state<DraftLine[]>([emptyLine()]);
   let credits = $state<DraftLine[]>([emptyLine()]);
+  // 借方の金額を自動で写した貸方の行。手で入力した行は上書きしない
+  let autoCreditId: string | null = null;
   let error = $state('');
   let saving = $state(false);
   // 事業/不動産の切替（セッション内のみ記憶、仕訳には保存しない）。
@@ -189,11 +191,16 @@
       line.homeOfficeRatio = ratios[line.accountCode] ?? '';
     }
   }
-  // 借方・貸方ともに 1 行のみ、かつ貸方が空のときに借方金額を貸方へ初期コピー
+  // 借方・貸方が 1 行ずつで、貸方が空か自動で写した金額のままなら、借方の金額を貸方へ写す
   function onDebitAmountInput(line: DraftLine, value: string) {
     line.amount = value;
-    if (debits.length === 1 && credits.length === 1 && credits[0] && !credits[0].amount && value) {
-      credits[0].amount = value;
+    const credit = credits[0];
+    if (debits.length !== 1 || credits.length !== 1 || !credit) {
+      return;
+    }
+    if (!credit.amount || credit.id === autoCreditId) {
+      credit.amount = value;
+      autoCreditId = credit.id;
     }
   }
 
@@ -207,6 +214,7 @@
     attachmentError = '';
     debits = [emptyLine()];
     credits = [emptyLine()];
+    autoCreditId = null;
     error = '';
   }
 
@@ -218,9 +226,9 @@
       return;
     }
     if (f.size > MAX_IMAGE_BYTES) {
+      const sizes = formatBytesOverLimit(f.size, MAX_IMAGE_BYTES);
       attachmentError = m.common_file_too_large({
-        size: formatBytes(f.size),
-        limit: formatBytes(MAX_IMAGE_BYTES),
+        ...sizes,
       });
       input.value = '';
       return;
@@ -420,9 +428,13 @@
         role="radio"
         aria-checked={incomeType === 'business'}
         onclick={() => onIncomeTypeChange('business')}
-        class="px-3 py-1 rounded border"
-        class:bg-primary={incomeType === 'business'}
-        class:text-primary-foreground={incomeType === 'business'}
+        class={[
+          'px-3 py-1 rounded border',
+          {
+            'bg-primary': incomeType === 'business',
+            'text-primary-foreground': incomeType === 'business',
+          },
+        ]}
       >
         {m.journal_form_income_type_business()}
       </button>
@@ -431,9 +443,13 @@
         role="radio"
         aria-checked={incomeType === 'realEstate'}
         onclick={() => onIncomeTypeChange('realEstate')}
-        class="px-3 py-1 rounded border"
-        class:bg-primary={incomeType === 'realEstate'}
-        class:text-primary-foreground={incomeType === 'realEstate'}
+        class={[
+          'px-3 py-1 rounded border',
+          {
+            'bg-primary': incomeType === 'realEstate',
+            'text-primary-foreground': incomeType === 'realEstate',
+          },
+        ]}
       >
         {m.journal_form_income_type_real_estate()}
       </button>
@@ -521,7 +537,7 @@
       </span>
     </div>
     {#each debits as line, i (line.id)}
-      {@const subs = line.accountCode ? ledger.subAccountsFor(line.accountCode) : []}
+      {const subs = $derived(line.accountCode ? ledger.subAccountsFor(line.accountCode) : [])}
       <div
         class="grid grid-cols-[1fr_auto_auto] sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-start"
       >
@@ -594,12 +610,14 @@
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
       {#if line.accountCode}
-        <div class="flex gap-3 ml-1 mb-2 text-xs items-center text-muted-foreground">
-          <label class="flex items-center gap-1 cursor-pointer">
+        <div
+          class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
+        >
+          <label class="flex items-center gap-1 cursor-pointer whitespace-nowrap">
             <input type="checkbox" bind:checked={line.taxIncluded} />
             {m.journal_form_tax_included()}
           </label>
-          <label class="flex items-center gap-1">
+          <label class="flex items-center gap-1 whitespace-nowrap">
             {m.journal_form_home_office()}
             <input
               type="number"
@@ -654,7 +672,7 @@
               name="debit-item-{i}"
               aria-label={m.journal_form_inventory_item_select()}
               bind:value={line.itemId}
-              class="px-2 py-0.5 bg-background border rounded text-foreground"
+              class="max-w-full px-2 py-0.5 bg-background border rounded text-foreground"
             >
               <option value="">{m.journal_form_inventory_item_select()}</option>
               {#each ledger.inventoryItems as it (it.id)}
@@ -698,7 +716,7 @@
       </span>
     </div>
     {#each credits as line, i (line.id)}
-      {@const subs = line.accountCode ? ledger.subAccountsFor(line.accountCode) : []}
+      {const subs = $derived(line.accountCode ? ledger.subAccountsFor(line.accountCode) : [])}
       <div
         class="grid grid-cols-[1fr_auto_auto] sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-start"
       >
@@ -742,6 +760,7 @@
           value={line.amount}
           oninput={(e) => {
             line.amount = (e.target as HTMLInputElement).value;
+            autoCreditId = null;
           }}
           required
           min="0"
@@ -773,12 +792,14 @@
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
       {#if line.accountCode}
-        <div class="flex gap-3 ml-1 mb-2 text-xs items-center text-muted-foreground">
-          <label class="flex items-center gap-1 cursor-pointer">
+        <div
+          class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
+        >
+          <label class="flex items-center gap-1 cursor-pointer whitespace-nowrap">
             <input type="checkbox" bind:checked={line.taxIncluded} />
             {m.journal_form_tax_included()}
           </label>
-          <label class="flex items-center gap-1">
+          <label class="flex items-center gap-1 whitespace-nowrap">
             {m.journal_form_home_office()}
             <input
               type="number"
@@ -833,7 +854,7 @@
               name="credit-item-{i}"
               aria-label={m.journal_form_inventory_item_select()}
               bind:value={line.itemId}
-              class="px-2 py-0.5 bg-background border rounded text-foreground"
+              class="max-w-full px-2 py-0.5 bg-background border rounded text-foreground"
             >
               <option value="">{m.journal_form_inventory_item_select()}</option>
               {#each ledger.inventoryItems as it (it.id)}
@@ -872,7 +893,7 @@
   <div class="border-t pt-4 flex items-center justify-between text-sm">
     <div class="space-x-4 tabular-nums">
       <span class="text-muted-foreground">{m.journal_form_diff()}</span>
-      <span class:text-destructive={!balanced} class="font-medium">{formatJPY(diff)}</span>
+      <span class={['font-medium', { 'text-destructive': !balanced }]}>{formatJPY(diff)}</span>
       {#if balanced}
         <span class="text-xs text-muted-foreground">{m.journal_form_balanced()}</span>
       {/if}
@@ -880,12 +901,12 @@
   </div>
   <!-- 科目を選んだ瞬間に差し込まれる注意なので、読み上げにも届くよう role="status" を付ける。 -->
   {#if badDebtEvaluations.has('lumpSum')}
-    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-amber-600">
+    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-warning">
       {m.journal_form_bad_debt_lump_sum_notice()}
     </div>
   {/if}
   {#if badDebtEvaluations.has('individual')}
-    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-amber-600">
+    <div role="status" class="border border-amber-500 rounded-lg px-4 py-2 text-sm text-warning">
       {m.journal_form_bad_debt_individual_notice()}
     </div>
   {/if}

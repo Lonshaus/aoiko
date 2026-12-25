@@ -6,7 +6,7 @@
   let { owned }: Props = $props();
 </script>
 
-<span class="badge" class:owned aria-hidden="true">
+<span class={['badge', { owned }]} aria-hidden="true">
   <span class="badge-face">
     <!-- aoiko のロゴにある肉球。PNG の輪郭を実測して起こしたもの。 -->
     <svg class="emblem" viewBox="0 0 64 64">

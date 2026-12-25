@@ -23,9 +23,13 @@
   // - /reports：決算書の表が実測 1002px。カードの内側 48px も引くので max-w-6xl（内寸 1040px）
   // - /journal：仕訳一覧の表が min-w-[720px]。max-w-5xl（内寸 960px）
   // - /manual：長文なので広げると読みにくい。表は無いので max-w-5xl のまま
+  // - /csv-formats：見本 CSV の表と読み取り結果の表を並べる。max-w-5xl
+  // - /import：取込の確認表が min-w-[1028px]。max-w-6xl（内寸 1088px）
   const PAGE_MAX_WIDTH: Record<string, string> = {
     '/reports': 'max-w-6xl',
     '/journal': 'max-w-5xl',
+    '/csv-formats': 'max-w-5xl',
+    '/import': 'max-w-6xl',
   };
   const mainMaxWidth = $derived(
     isManual ? 'max-w-5xl' : (PAGE_MAX_WIDTH[router.path] ?? 'max-w-3xl'),
@@ -96,6 +100,7 @@
     '/receipt': memo(() => import('./routes/Receipt.svelte')),
     '/invoices': memo(() => import('./routes/Invoices.svelte')),
     '/settings': memo(() => import('./routes/Settings.svelte')),
+    '/csv-formats': memo(() => import('./routes/CsvFormats.svelte')),
     '/opening-setup': memo(() => import('./routes/OpeningSetup.svelte')),
   };
   const routeLoader = $derived(ROUTE_COMPONENT[router.path] ?? null);
@@ -158,7 +163,7 @@
 
 {#snippet navMark(kind: AnalysisKind | undefined)}
   {#if kind !== undefined}
-    {@const state = kindState(kind)}
+    {const state = $derived(kindState(kind))}
     {#if state !== null}
       {@render stateMark(kind, state, 'ml-0.5 align-super')}
     {/if}
@@ -167,7 +172,7 @@
 
 {#snippet navBadge(kind: AnalysisKind | undefined)}
   {#if kind !== undefined}
-    {@const state = kindState(kind)}
+    {const state = $derived(kindState(kind))}
     {#if state !== null}
       <span
         data-analysis-badge={kind}
@@ -200,7 +205,7 @@
         <span>{m.error_banner_message()}</span>
         <button
           type="button"
-          class="shrink-0 rounded px-2 py-1 hover:bg-destructive/20"
+          class="shrink-0 rounded px-2 py-1 hover:underline"
           onclick={() => (showErrorBanner = false)}
         >
           {m.common_close()}
@@ -211,14 +216,14 @@
       <div
         class="container mx-auto max-w-5xl px-4 md:px-8 py-4 flex items-center justify-between gap-6"
       >
-        <a href="/" use:link class="shrink-0 hover:opacity-80">
+        <a href="/" {@attach link} class="shrink-0 hover:opacity-80">
           <img src={logoWordmark} alt={m.app_name()} class="h-9 w-auto" />
         </a>
         <nav class="hidden lg:flex flex-wrap justify-end gap-x-4 gap-y-1 text-sm">
           {#each NAV_ITEMS as item (item.href)}
             <a
               href={item.href}
-              use:link
+              {@attach link}
               class="whitespace-nowrap text-muted-foreground hover:text-foreground transition-colors py-2 -my-2"
             >
               {item.label()}{@render navMark(item.analysis)}
@@ -268,7 +273,7 @@
           {#each NAV_ITEMS as item (item.href)}
             <a
               href={item.href}
-              use:link
+              {@attach link}
               class="rounded px-2 py-2.5 text-muted-foreground hover:text-foreground hover:bg-accent/50 transition-colors"
               onclick={() => (mobileNavOpen = false)}
             >
@@ -294,7 +299,7 @@
       <div class="print:hidden mb-4 flex justify-end">
         <a
           href="/manual/{helpChapter}"
-          use:link
+          {@attach link}
           class="text-sm text-muted-foreground hover:text-foreground transition-colors py-2 -my-2"
         >
           ？{m.nav_manual()}
@@ -306,19 +311,21 @@
         <Home />
       {:else if router.path === '/manual' || router.path.startsWith('/manual/')}
         {#await loadManual() then mod}
-          {@const Manual = mod.default}
+          {const Manual = $derived(mod.default)}
           <Manual />
         {/await}
       {:else if routeLoader}
         {#await routeLoader() then mod}
-          {@const Route = mod.default}
+          {const Route = $derived(mod.default)}
           <Route />
         {/await}
       {:else}
         <div class="space-y-4 py-12 text-center">
           <h2 class="text-lg font-semibold">{m.manual_not_found()}</h2>
           <p class="text-muted-foreground">{m.not_found_body()}</p>
-          <a href="/" use:link class="text-primary hover:underline py-2 -my-2">{m.nav_home()}</a>
+          <a href="/" {@attach link} class="text-primary hover:underline py-2 -my-2">
+            {m.nav_home()}
+          </a>
         </div>
       {/if}
       {#snippet failed(error)}

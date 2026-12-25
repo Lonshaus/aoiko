@@ -9,10 +9,9 @@ const NAV_COUNT = 11;
 
 async function openApp(page: Page, locale: string, width: number): Promise<void> {
   await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript((l) => localStorage.setItem('PARAGLIDE_LOCALE', l), locale);
   await page.goto('/');
   await acceptDisclaimer(page);
-  await page.evaluate((l) => localStorage.setItem('PARAGLIDE_LOCALE', l), locale);
-  await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', locale);
 }
 

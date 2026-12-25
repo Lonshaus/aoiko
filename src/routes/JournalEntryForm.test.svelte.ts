@@ -116,6 +116,80 @@ describe('仕訳フォームの金額欄', () => {
   });
 });
 
+describe('借方の金額を貸方へ写す', () => {
+  function click(label: string): void {
+    Array.from(container!.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === label)!
+      .click();
+    flushSync();
+  }
+
+  function typeDebit(...values: string[]): void {
+    for (const value of values) {
+      type('debit-amount-0', value);
+    }
+  }
+
+  test('1 文字ずつ打つと、貸方へ全桁が写る', () => {
+    typeDebit('1', '12', '123', '1234');
+    expect(field('credit-amount-0').value).toBe('1234');
+  });
+
+  test('借方を空にすると、写した貸方も空になる', () => {
+    typeDebit('500', '');
+    expect(field('credit-amount-0').value).toBe('');
+  });
+
+  test('手で入力した貸方は、借方を打っても変わらない', () => {
+    type('credit-amount-0', '100');
+    typeDebit('1', '10', '100', '1000');
+    expect(field('credit-amount-0').value).toBe('100');
+  });
+
+  test('写した貸方を手で直した後は、借方を打っても変わらない', () => {
+    typeDebit('1000');
+    expect(field('credit-amount-0').value).toBe('1000');
+    type('credit-amount-0', '900');
+    typeDebit('9', '90', '900', '9005');
+    expect(field('credit-amount-0').value).toBe('900');
+  });
+
+  test.each([
+    ['借方', () => m.journal_form_add_debit()],
+    ['貸方', () => m.journal_form_add_credit()],
+  ])('%sが 2 行のときは写さない', (_side, label) => {
+    click(label());
+    typeDebit('100');
+    expect(field('credit-amount-0').value).toBe('');
+  });
+
+  test('貸方を空にすると、次の借方の入力でまた写す', () => {
+    type('credit-amount-0', '100');
+    type('credit-amount-0', '');
+    typeDebit('200');
+    expect(field('credit-amount-0').value).toBe('200');
+  });
+
+  test('クリアした後の新しい仕訳でも写す', () => {
+    typeDebit('100');
+    type('credit-amount-0', '90');
+    click(m.journal_form_clear());
+    typeDebit('5');
+    expect(field('credit-amount-0').value).toBe('5');
+  });
+
+  test('保存した後の新しい仕訳でも写す', async () => {
+    fillAccounts();
+    typeDebit('100');
+    type('credit-amount-0', '100');
+    container!.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await db.journalLines.count()).toBe(2);
+    typeDebit('7');
+    expect(field('credit-amount-0').value).toBe('7');
+  });
+});
+
 describe('在庫数量の欄（R13）', () => {
   async function selectInventoryItem(): Promise<void> {
     await db.inventoryItems.add({ id: 'item1', name: '商品A' });
