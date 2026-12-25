@@ -105,7 +105,7 @@ A response within 7 days is the goal but cannot be guaranteed (volunteer-based).
 
 ### 3. AI API transmission content risk
 
-- Unclassified CSV-import rows (description and amount), receipt images, and the full text pasted into order import (which may include delivery names, addresses, and phone numbers) are sent according to the user's selected engine:
+- Unclassified CSV-import rows (description and amount) with the source account and the candidate counterpart accounts, receipt images, and the full text pasted into order import (which may include delivery names, addresses, and phone numbers) are sent according to the user's selected engine:
   - **Gemini** → `generativelanguage.googleapis.com` (handled per Google's data policy; whether it is used for training depends on your plan)
   - **OpenAI-compatible** (Ollama etc.) → user-specified baseURL. No off-device transmission for localhost
 <!-- only:browser -->

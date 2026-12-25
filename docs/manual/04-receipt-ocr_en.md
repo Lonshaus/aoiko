@@ -84,7 +84,7 @@ Once chosen, click **"Analyze"** to send to the selected reading method.
 
 Because data leaves the device, the **"Confirm send to external AI"** dialog appears right after you click the button:
 
-> This data (a receipt image, the description and amount of unclassified CSV rows, or the full pasted order-page text — check it for delivery names and addresses) will be sent to [host]. It is handled per the destination's privacy policy and your API plan. Free tiers may be used for model training; a paid-tier API key is recommended for sensitive receipts. Proceed?
+> This data (a receipt image, the description and amount of unclassified CSV rows with the source account and the candidate counterpart accounts, or the full pasted order-page text — check it for delivery names and addresses) will be sent to [host]. It is handled per the destination's privacy policy and your API plan. Free tiers may be used for model training; a paid-tier API key is recommended for sensitive receipts. Proceed?
 >
 > ☐ Don't ask again
 
@@ -157,12 +157,12 @@ When done, **"2. Extracted result (editable)"** expands below:
 
 > **AI engine path vs built-in rule engine path**:
 > - The AI engine extracts vendor and total, and picks up line items
-> - The built-in rule engine (Tesseract) only extracts **date, total, and T+13 invoice number** by rule-based extraction. **Vendor and items are left blank**. Raw OCR text is only held in memory as internal extraction data until you save the entry: it is not shown on any screen and not saved to the journal entry (description or memo)
+> - The built-in rule engine (Tesseract) only extracts **date, total, T+13 invoice number, and, when they add up to the total, the amounts per tax rate** by rule-based extraction. **Vendor and items are left blank**. Raw OCR text is only held in memory as internal extraction data until you save the entry: it is not shown on any screen and not saved to the journal entry (description or memo)
 <!-- /only -->
 <!-- only:native -->
 > **AI engine path vs built-in rule engine path**:
 > - The AI engine extracts vendor and total, and picks up line items
-> - Tesseract, one of the built-in rule engine's sub-engines, only extracts **date, total, and T+13 invoice number** by rule-based extraction. **Vendor and items are left blank**
+> - Tesseract, one of the built-in rule engine's sub-engines, only extracts **date, total, T+13 invoice number, and, when they add up to the total, the amounts per tax rate** by rule-based extraction. **Vendor and items are left blank**
 > - The OS's built-in text recognition, the other sub-engine, also extracts the **vendor** and **line items** on top of that. It returns the position and size of every word, so the line printed largest at the top of the receipt is taken as the vendor name, and rows between the top of the receipt and the total with a name on the left and an amount on the right are taken as items
 > - For both paths, raw OCR text is only held in memory as internal extraction data until you save the entry: it is not shown on any screen and not saved to the journal entry (description or memo)
 <!-- /only -->
@@ -252,7 +252,7 @@ Click **"Save entry"** to confirm. An entry (debit = expense, one line per tax-r
 ### Built-in rule engine (the OS's built-in text recognition)
 
 - No AI engine needed, and no extra download
-- On top of date, total and invoice number it also extracts the **vendor** and **line items**. Position and size come back per word, so the largest line at the top of the receipt becomes the vendor name, and rows between the top of the receipt and the total with a name on the left and an amount on the right become items. Misreadings pass straight through, so still check them
+- On top of date, total, invoice number and, when they add up to the total, the amounts per tax rate, it also extracts the **vendor** and **line items**. Position and size come back per word, so the largest line at the top of the receipt becomes the vendor name, and rows between the top of the receipt and the total with a name on the left and an amount on the right become items. Misreadings pass straight through, so still check them
 - The total is the rightmost amount on the line carrying the total keyword, so a layout that prints a quantity on the same line (`合計／ 1点 ¥159`) does not yield the quantity
 - Rows of the "text on the left, digits on the right" form such as phone numbers, cash register numbers and slip numbers, rows whose words contain separators, and rows whose left side is a date or digits only are not picked up as items
 - Always verify and correct the total and date
@@ -262,7 +262,7 @@ Click **"Save entry"** to confirm. An entry (debit = expense, one line per tax-r
 ### Built-in rule engine (the OS's built-in text recognition)
 
 - No AI engine needed, and aoiko itself downloads nothing extra
-- On top of date, total and invoice number it also extracts the **vendor** and **line items**. Position and size come back per word, so the largest line at the top of the receipt becomes the vendor name, and rows between the top of the receipt and the total with a name on the left and an amount on the right become items. Misreadings pass straight through, so still check them
+- On top of date, total, invoice number and, when they add up to the total, the amounts per tax rate, it also extracts the **vendor** and **line items**. Position and size come back per word, so the largest line at the top of the receipt becomes the vendor name, and rows between the top of the receipt and the total with a name on the left and an amount on the right become items. Misreadings pass straight through, so still check them
 - The total is the rightmost amount on the line carrying the total keyword, so a layout that prints a quantity on the same line (`合計／ 1点 ¥159`) does not yield the quantity
 - Rows of the "text on the left, digits on the right" form such as phone numbers, cash register numbers and slip numbers, rows whose words contain separators, and rows whose left side is a date or digits only are not picked up as items
 - Always verify and correct the total and date
