@@ -500,7 +500,7 @@ fn build_menu<R: tauri::Runtime>(
         .version(Some(app.package_info().version.to_string()))
         .license(Some("AGPL-3.0-or-later"))
         .website(Some("https://aoiko.lonshaus.net"))
-        .copyright(Some("Copyright (C) 2026 Lonshaus"))
+        .copyright(Some("Copyright (C) 2026 - 2027 Lonshaus"))
         .build();
     let file_menu = SubmenuBuilder::new(app, tr(locale, Key::WinFileMenu))
         .item(&print_item)
