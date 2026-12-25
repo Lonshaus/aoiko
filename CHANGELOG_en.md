@@ -4,6 +4,38 @@
 
 This file follows the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format and the versions follow [Semantic Versioning](https://semver.org/). For aoiko, a "breaking change" (major) means a change that makes existing backup JSON or in-browser data (IndexedDB) unreadable by the new version.
 
+## [2.1.0] - 2026-12-25
+
+Import with your own CSV formats, receipt entries split by tax rate, and the special rule for the life insurance deduction. Because the consent documents changed, you'll be asked to agree again on the next launch.
+
+### Changed
+
+- Added the special rule for the life insurance deduction. For 2026 (Reiwa 8) and 2027 (Reiwa 9), if you have a dependent under 23, the general life insurance deduction under the new system is calculated with the formula that has a ¥60,000 maximum. It applies to the on-screen estimate and to the 2026 .xtx file
+- Dependents on the Income & tax deductions screen have a new "Claimed by someone else" option. People you check are left out of the dependent deduction, specific relative special deduction and disability deduction, but still count for the life insurance deduction special rule and the income adjustment deduction. Use it, for example, when both spouses work and the other one claims the dependent deduction for a child
+- You can now import with CSV formats you make yourself or with edited versions of the built-in formats. Turn on "Use custom and edited CSV formats" in Settings to use them. Formats can be exported and imported as JSON files and are included in backups
+- The Receipts screen can now create journal entries with a separate line for each tax rate. When the amounts per tax rate can be read, the lines are split automatically
+- The disclaimer, privacy policy and security policy were updated to match how the app actually works
+- Stability improvements
+
+### Fixed
+
+- When you typed a debit amount one character at a time in a journal entry, only the first character was copied to the credit side
+- On narrow screens, journal entry lines ran past the right edge of the form
+- Receipt totals were read incorrectly when digit separators were garbled, when 0 and O were confused, or when the amount tendered or the change was taken for the total. The total is now checked against every line of the receipt and the sum of the items
+- Reading receipts with long runs of spaces took too long
+- The Import screen froze when a regular expression rule took a long time to match. Rows that take too long now show "Rule undecided" and their counterpart account stays empty, and a rule that is stopped twice is no longer used
+- Invalid regular expressions and patterns with invisible control characters could be saved as auto-classification rules. The Import screen now tells you about saved rules that can't be used
+- Long counterpart account names were cut off on the Import screen
+- After a CSV file failed to load, selecting the same file again did nothing
+- In the message for files that are too large, the file size and the limit could appear as the same number
+- On the Income & tax deductions screen, a spouse, dependents and family employees with an invalid age or number of months worked were still included in the estimate
+- Warning, error and success text and red buttons were hard to read in the light or dark theme
+- Reports printed from the dark theme kept their dark background
+- The Settings screen scrolled sideways in older versions of some browsers
+- When aoiko couldn't start because part of the app failed to load, the message didn't match the cause. It now asks you to reload and check your connection
+- In the English version, sentences with a count of 1 read unnaturally, and the delete button for dependents ran past the right edge of the card
+- Japanese terms were left in the Traditional Chinese screens, manual and documents
+
 ## [2.0.0] - 2026-12-01
 
 Support for the e-Tax specifications accepted from January 2027, new inputs for filing notices, the place for tax payment and comprehensive-taxation income, and AI analysis that keeps running in the background. Because the consent documents changed, you'll be asked to agree again on the next launch.
@@ -391,6 +423,7 @@ Initial release.
 - JSON backup and restore (File System Access API with OPFS automatic fallback)
 - PWA: bookkeeping, reports, depreciation, consumption-tax calculation, `.xtx`, invoices/quotes, and backup restore work offline (Tesseract's first-time language data fetch, cloud engines, and the third-party license list require a connection); trilingual UI (Japanese / English / Traditional Chinese)
 
+[2.1.0]: https://github.com/Lonshaus/aoiko/releases/tag/v2.1.0
 [2.0.0]: https://github.com/Lonshaus/aoiko/releases/tag/v2.0.0
 [1.2.8]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.8
 [1.2.7]: https://github.com/Lonshaus/aoiko/releases/tag/v1.2.7
