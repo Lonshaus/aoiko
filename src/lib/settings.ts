@@ -143,7 +143,7 @@ export type SettingsMap = {
   // DEFAULT_INVOICE_PREFIX/DEFAULT_QUOTE_PREFIX）を使う。
   invoiceNumberPrefix: string;
   quoteNumberPrefix: string;
-  // 少額特例（措法28の2）の年合計上限の月割に使う開業日・廃業日（開業設定と設定画面が書き込む）。
+  // 少額特例（措法28の2）の年合計上限の月割に使う開業日・廃業日（開業・廃業設定の画面が書き込む）。
   // 開業日は開業仕訳の無い年にだけ使う（depreciation.ts の selectEffectiveBusinessDates）。
   businessStartDate: string;
   businessCloseDate: string;

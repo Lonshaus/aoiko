@@ -68,8 +68,10 @@ describe('replaceOpeningEntries（A 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2026-08-01'),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -89,8 +91,10 @@ describe('replaceOpeningEntries（A 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: withAsset('2026-08-01'),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: '2026-07-01',
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     ).catch((e: unknown) => e);
@@ -130,8 +134,10 @@ describe('replaceOpeningEntries（A 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2025-10-01'),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -148,8 +154,10 @@ describe('replaceOpeningEntries（A 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2026-07-01', { expenses: [{ name: '名刺', amount: '0' }] }),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -165,15 +173,21 @@ describe('replaceOpeningEntries（A 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2026-07-01'),
-        formClose: '',
-        expectedStoredClose: '2026-12-31',
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: '2026-12-31' },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
     expect(await reversals()).toBe(0);
     expect(await getSetting('businessCloseDate')).toBe('2027-03-31');
     expect(await getSetting('businessStartDate')).toBeUndefined();
-    expect(result).toEqual({ reason: 'dates-changed' });
+    expect(result).toEqual({
+      reason: 'dates-changed',
+      conflicts: ['close'],
+      stored: { start: undefined, close: '2027-03-31' },
+    });
   });
 
   it('開業日の設定値の書き込みが失敗したら打ち消さない', async () => {
@@ -190,8 +204,10 @@ describe('replaceOpeningEntries（A 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2026-08-01'),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     ).catch((e: unknown) => e);
@@ -210,8 +226,7 @@ describe('replaceOpeningEntries（B 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2025-10-01'),
-        formClose: '',
-        expectedStoredClose: '2026-12-31',
+        dateSettings: { startExpected: '2026-07-01', close: { value: '', expected: '2026-12-31' } },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -234,8 +249,10 @@ describe('replaceOpeningEntries（B 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2026-07-01'),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -251,8 +268,10 @@ describe('replaceOpeningEntries（B 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2025-10-01'),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -268,8 +287,10 @@ describe('replaceOpeningEntries（B 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2025-10-01'),
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -278,15 +299,17 @@ describe('replaceOpeningEntries（B 類・修正前は関数が無く実行で�
     expect(await getSetting('businessStartDate')).toBeUndefined();
   });
 
-  it('廃業日が空欄なら、開業日より前の保存済みの廃業日は残し、読めない値には触らない', async () => {
+  it('廃業日を渡さなければ保存済みの値は残り、渡せば書き換える', async () => {
     await generateOpeningEntries(input('2026-07-01'));
     await setSetting('businessCloseDate', '2024-03-31');
     await replaceOpeningEntries(
       {
         reverseYear: 2026,
         input: input('2026-07-01'),
-        formClose: '',
-        expectedStoredClose: '2024-03-31',
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: '2024-03-31' },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -296,8 +319,10 @@ describe('replaceOpeningEntries（B 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2026-07-01'),
-        formClose: '',
-        expectedStoredClose: '2026/12/31',
+        dateSettings: {
+          startExpected: '2026-07-01',
+          close: { value: undefined, expected: '2026/12/31' },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -306,8 +331,10 @@ describe('replaceOpeningEntries（B 類・修正前は関数が無く実行で�
       {
         reverseYear: 2026,
         input: input('2026-07-01'),
-        formClose: '2027-06-30',
-        expectedStoredClose: '2026/12/31',
+        dateSettings: {
+          startExpected: '2026-07-01',
+          close: { value: '2027-06-30', expected: '2026/12/31' },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );
@@ -327,7 +354,7 @@ describe('generateOpeningEntries の日付設定（dateSettings）', () => {
         : original(row, key)) as typeof original);
     const outcome = await generateOpeningEntries(withAsset('2026-07-01'), {
       allowedFiledYears: ALL_YEARS,
-      dateSettings: { formClose: '', expectedStoredClose: undefined },
+      dateSettings: { startExpected: undefined, close: { value: undefined, expected: undefined } },
     }).catch((e: unknown) => e);
     expect(await db.journalEntries.count()).toBe(0);
     expect(await db.fixedAssets.count()).toBe(0);
@@ -338,18 +365,25 @@ describe('generateOpeningEntries の日付設定（dateSettings）', () => {
     await setSetting('businessCloseDate', '2027-03-31');
     const result = await generateOpeningEntries(input('2026-07-01'), {
       allowedFiledYears: ALL_YEARS,
-      dateSettings: { formClose: '', expectedStoredClose: '2026-12-31' },
+      dateSettings: {
+        startExpected: undefined,
+        close: { value: undefined, expected: '2026-12-31' },
+      },
     });
     expect(await db.journalEntries.count()).toBe(0);
     expect(await getSetting('businessCloseDate')).toBe('2027-03-31');
-    expect(result).toEqual({ reason: 'dates-changed' });
+    expect(result).toEqual({
+      reason: 'dates-changed',
+      conflicts: ['close'],
+      stored: { start: undefined, close: '2027-03-31' },
+    });
   });
 
   it('A 類：作成と同じ取引で開業日を書き、開業日以後の保存済みの廃業日は消す', async () => {
     await setSetting('businessCloseDate', '2026-12-31');
     await generateOpeningEntries(input('2026-07-01'), {
       allowedFiledYears: ALL_YEARS,
-      dateSettings: { formClose: '', expectedStoredClose: '2026-12-31' },
+      dateSettings: { startExpected: undefined, close: { value: '', expected: '2026-12-31' } },
     });
     expect(await getSetting('businessStartDate')).toBe('2026-07-01');
     expect(await getSetting('businessCloseDate')).toBeUndefined();
@@ -359,7 +393,10 @@ describe('generateOpeningEntries の日付設定（dateSettings）', () => {
     await generateOpeningEntries(input('2026-07-01'));
     const result = await generateOpeningEntries(input('2026-08-01'), {
       allowedFiledYears: ALL_YEARS,
-      dateSettings: { formClose: '2026-12-31', expectedStoredClose: undefined },
+      dateSettings: {
+        startExpected: undefined,
+        close: { value: '2026-12-31', expected: undefined },
+      },
     });
     expect(result).toEqual({ reason: 'already-exists' });
     expect(await getSetting('businessStartDate')).toBeUndefined();
@@ -370,8 +407,78 @@ describe('generateOpeningEntries の日付設定（dateSettings）', () => {
     await db.settings.put({ key: 'businessCloseDate', value: '', updatedAt: 1 });
     const result = await generateOpeningEntries(input('2026-07-01'), {
       allowedFiledYears: ALL_YEARS,
-      dateSettings: { formClose: '', expectedStoredClose: undefined },
+      dateSettings: { startExpected: undefined, close: { value: undefined, expected: undefined } },
     });
     expect('entryIds' in result).toBe(true);
+  });
+});
+
+describe('日付の食い違いと消去（dateSettings）', () => {
+  it('変えていない開業日より前の保存済みの廃業日は残す', async () => {
+    await setSetting('businessCloseDate', '2024-03-31');
+    await generateOpeningEntries(input('2026-07-01'), {
+      allowedFiledYears: ALL_YEARS,
+      dateSettings: {
+        startExpected: undefined,
+        close: { value: undefined, expected: '2024-03-31' },
+      },
+    });
+    expect(await getSetting('businessCloseDate')).toBe('2024-03-31');
+  });
+
+  it('空欄にした廃業日は、開業日より前の値でも消す', async () => {
+    await setSetting('businessCloseDate', '2024-03-31');
+    await generateOpeningEntries(input('2026-07-01'), {
+      allowedFiledYears: ALL_YEARS,
+      dateSettings: { startExpected: undefined, close: { value: '', expected: '2024-03-31' } },
+    });
+    expect(await getSetting('businessCloseDate')).toBeUndefined();
+  });
+
+  it.each([
+    ['start', { businessStartDate: '2026-02-01' }],
+    ['close', { businessCloseDate: '2027-03-31' }],
+  ] as const)(
+    '%s が食い違えば、打消し・作成・資産の削除をすべて取り消す',
+    async (field, stored) => {
+      await generateOpeningEntries(withAsset('2026-07-01'));
+      for (const [key, value] of Object.entries(stored)) {
+        await setSetting(key as 'businessStartDate' | 'businessCloseDate', value);
+      }
+      const entries = await db.journalEntries.toArray();
+      const assets = await db.fixedAssets.toArray();
+      const result = await replaceOpeningEntries(
+        {
+          reverseYear: 2026,
+          input: withAsset('2026-08-01'),
+          dateSettings: {
+            startExpected: undefined,
+            close: { value: undefined, expected: undefined },
+          },
+        },
+        { allowedFiledYears: ALL_YEARS },
+      );
+      expect(result).toMatchObject({ reason: 'dates-changed', conflicts: [field] });
+      expect(await db.journalEntries.toArray()).toEqual(entries);
+      expect(await db.fixedAssets.toArray()).toEqual(assets);
+      expect(await getSetting('businessStartDate')).toBe(
+        field === 'start' ? '2026-02-01' : undefined,
+      );
+    },
+  );
+
+  it('作成で開業日が食い違えば作らず、保存済みの値を返す', async () => {
+    await setSetting('businessStartDate', '2026-02-01');
+    const result = await generateOpeningEntries(withAsset('2026-07-01'), {
+      allowedFiledYears: ALL_YEARS,
+      dateSettings: { startExpected: undefined, close: { value: undefined, expected: undefined } },
+    });
+    expect(result).toEqual({
+      reason: 'dates-changed',
+      conflicts: ['start'],
+      stored: { start: '2026-02-01', close: undefined },
+    });
+    expect(await db.journalEntries.count()).toBe(0);
+    expect(await db.fixedAssets.count()).toBe(0);
   });
 });

@@ -77,7 +77,7 @@ describe('開業設定：開業日・廃業日の入力と確認画面の案内'
       setValue(input('jigyoStartDate'), '');
       setValue(input('jigyoCloseDate'), close);
       await tick();
-      expect(text()).toContain(m.opening_dates_invalid());
+      expect(text()).toContain(m.opening_start_required());
       const preview = button(m.opening_action_preview());
       expect(preview?.disabled).toBe(true);
       preview?.click();
@@ -86,7 +86,7 @@ describe('開業設定：開業日・廃業日の入力と確認画面の案内'
     },
   );
 
-  test('開業日より前の保存済みの廃業日を別の廃業日で置き換えるときは、確認画面で置き換わることを示す', async () => {
+  test('同じ年の保存済みの廃業日を別の廃業日で置き換えるときは変わる行を示し、使われなくなる案内は出さない', async () => {
     await setSetting('businessCloseDate', '2026-03-31');
     await render();
     setValue(input('jigyoStartDate'), '2026-07-01');
@@ -95,6 +95,9 @@ describe('開業設定：開業日・廃業日の入力と確認画面の案内'
     button(m.opening_action_preview())!.click();
     await waitFor(() => button(m.opening_action_confirm()) !== undefined);
     expect(text()).toContain(
+      m.opening_change_close_row({ before: '2026-03-31', after: '2026-12-31' }),
+    );
+    expect(text()).not.toContain(
       m.opening_close_date_replace_notice({ old: '2026-03-31', year: 2026 }),
     );
   });

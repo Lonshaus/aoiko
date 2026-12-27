@@ -262,7 +262,7 @@ The following Settings sections have their own dedicated chapters and are covere
 
 | Section | Chapter |
 |---|---|
-| Business start and closing dates | [13. Opening Setup § 2](13-opening-setup_en.md#2-business-start-date) (checking each year's start date, and correcting the start and closing dates) |
+| Business start and closing dates | [13. Opening & Closing Setup § 2](13-opening-setup_en.md#2-business-start-date) (Settings only shows each year's start date; enter the start and closing dates on the Opening & Closing Setup screen) |
 | Fixed assets | [08. Depreciation](08-depreciation_en.md) |
 | Prior-period carryover (opening balances) | [09. Prior-period carryover](09-carryover_en.md) |
 | Auto-classification rules | [03. CSV import](03-csv-import_en.md) |

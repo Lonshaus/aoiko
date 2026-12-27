@@ -36,54 +36,107 @@
     type ExpenseAmortization,
     type MissingOpeningAsset,
     type OpeningCustomItem,
+    type OpeningDateSettings,
     type OpeningRecoveryState,
     type OpeningRestorePreview,
     type OpeningSetupInput,
   } from '../domain/business-opening';
-  import { readBusinessDateSources, type BusinessDateSources } from '../domain/depreciation';
+  import {
+    hasConfirmedAssetEntries,
+    InvalidBusinessDateError,
+    readBusinessDateSources,
+    selectEffectiveBusinessDates,
+    type BusinessDateSelection,
+    type BusinessDateSources,
+  } from '../domain/depreciation';
+  import {
+    saveBusinessDateSettings,
+    type BusinessDateField,
+    type BusinessDateWrites,
+  } from '../domain/business-date-settings';
+  import {
+    changedBusinessDateYears,
+    draftBusinessDateSources,
+    retiredBusinessDates,
+  } from '../domain/business-date-edit';
+  import type { StoredBusinessDate } from '../domain/stored-business-date';
+  import BusinessDatesSummary from '../components/BusinessDatesSummary.svelte';
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
   import { getSetting } from '../lib/settings';
   import { describeStorageError } from '../lib/storage-error';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
   import type { DepreciationMethod } from '../db/types';
   import type { FilingType } from '../tax-schema/2026/xtx';
-
-  let businessStartDate = $state(todayISO());
-  // 少額特例の年合計上限の月割（措法28の2）に使う。未入力は廃業なし（全年扱い）。
-  let businessCloseDate = $state('');
   // 少額特例は青色申告限定（措法28の2）。
   let filingType = $state<FilingType>('blue');
   onMount(async () => {
     filingType = (await getSetting('filingType')) ?? 'blue';
   });
-  type Preload =
+  type DateSourcesState =
     | { status: 'loading' }
     | { status: 'ready'; sources: BusinessDateSources }
     | { status: 'failed'; reason: string };
-  // 保存済みの値を読み終えるまで欄を出さない。読んだ後に入れ直すと、利用者の入力を上書きしてしまう
-  let preload = $state.raw<Preload>({ status: 'loading' });
-  onMount(async () => {
-    try {
-      const sources = await readBusinessDateSources();
-      const latestYear = Math.max(...sources.openingStartByYear.keys());
-      const settingStart = sources.settingStart?.valid
-        ? String(sources.settingStart.value)
-        : undefined;
-      businessStartDate = sources.openingStartByYear.get(latestYear) ?? settingStart ?? todayISO();
-      const close = storedClose(sources);
-      businessCloseDate = close !== undefined && close >= businessStartDate ? close : '';
-      preload = { status: 'ready', sources };
-    } catch (e) {
-      preload = { status: 'failed', reason: describeStorageError(e) };
-    }
+  let dateSources = $state.raw<DateSourcesState>({ status: 'loading' });
+  $effect(() => {
+    const sub = liveQuery(() => readBusinessDateSources()).subscribe({
+      next: (sources) => {
+        dateSources = { status: 'ready', sources };
+      },
+      error: (e: unknown) => {
+        dateSources = { status: 'failed', reason: describeStorageError(e) };
+      },
+    });
+    return () => sub.unsubscribe();
   });
-  function storedClose(sources: BusinessDateSources): string | undefined {
-    return sources.settingClose?.valid ? String(sources.settingClose.value) : undefined;
-  }
-  const datesInvalid = $derived(
-    !isValidIsoDate(businessStartDate) ||
-      (businessCloseDate !== '' && !isValidIsoDate(businessCloseDate)),
+  const NO_DATE_SOURCES: BusinessDateSources = {
+    openingStartByYear: new Map(),
+    invalidOpeningDates: [],
+  };
+  const storedDates = $derived(
+    dateSources.status === 'ready' ? dateSources.sources : NO_DATE_SOURCES,
   );
+  // 変えた欄だけ持つ。shown は変え始めたときに欄に出ていた値、base はそのときの保存済みの値
+  interface DateEdit {
+    value: string;
+    shown: string;
+    base: unknown;
+  }
+  let startEdit = $state.raw<DateEdit | null>(null);
+  let closeEdit = $state.raw<DateEdit | null>(null);
+  function shownStartDate(sources: BusinessDateSources): string {
+    if (sources.settingStart?.valid === false) {
+      return '';
+    }
+    const setting = selectEffectiveBusinessDates(sources).startSources.find(
+      (s) => s.source === 'setting',
+    );
+    const latestYear = Math.max(...sources.openingStartByYear.keys());
+    return setting?.date ?? sources.openingStartByYear.get(latestYear) ?? '';
+  }
+  const shownStart = $derived(shownStartDate(storedDates));
+  const shownClose = $derived(
+    storedDates.settingClose?.valid ? String(storedDates.settingClose.value) : '',
+  );
+  const businessStartDate = $derived(startEdit?.value ?? shownStart);
+  // 少額特例の年合計上限の月割（措法28の2）に使う。未入力は廃業なし（全年扱い）。
+  const businessCloseDate = $derived(closeEdit?.value ?? shownClose);
+  function editStartDate(value: string): void {
+    startEdit =
+      startEdit === null
+        ? { value, shown: shownStart, base: storedDates.settingStart?.value }
+        : { ...startEdit, value };
+    redoOfferYear = null;
+    error = '';
+    writeFailed = false;
+  }
+  function editCloseDate(value: string): void {
+    closeEdit =
+      closeEdit === null
+        ? { value, shown: shownClose, base: storedDates.settingClose?.value }
+        : { ...closeEdit, value };
+    error = '';
+    writeFailed = false;
+  }
 
   interface ExpenseRow {
     name: string;
@@ -290,19 +343,29 @@
   let writeFailed = $state(false);
   // 既存の開業仕訳で作らなかった年。開業日を変えたら作り直しの案内と前回の結果を消す
   let redoOfferYear = $state<number | null>(null);
-  const canRedo = $derived(
-    redoOfferYear !== null && redoOfferYear === Number(businessStartDate.slice(0, 4)),
-  );
   let redoConfirmOpen = $state(false);
-  // 作り直しで打ち消す年。打ち消すのはいつも 1 つの年だけ
-  let redoYear = $state<number | null>(null);
+  // 作り直しで打ち消す年と作る年。打ち消すのはいつも 1 つの年だけ
+  let redoTarget = $state.raw({ reverseYear: 0, createYear: 0 });
   // 入力の年に開業仕訳が無く、ほかの年にある。再開業か開業日の変更かはデータから分からないので選んでもらう
-  let crossYear = $state<{ years: number[]; latest: number }>({ years: [], latest: 0 });
+  let crossYear = $state.raw<{ years: number[]; latest: number; year: number }>({
+    years: [],
+    latest: 0,
+    year: 0,
+  });
   let crossYearOpen = $state(false);
+  let savedDatesOnly = $state(false);
+  let depreciationConfirm = $state.raw<((proceed: boolean) => void) | null>(null);
 
   const hasAnyItem = $derived(
     expenses.length > 0 || convertedAssets.length > 0 || customItems.length > 0,
   );
+  const canRedo = $derived(
+    hasAnyItem && redoOfferYear !== null && redoOfferYear === Number(businessStartDate.slice(0, 4)),
+  );
+  // 欄を変える前の値と違う値。変えていなければ undefined
+  function touchedValue(edit: DateEdit | null): string | undefined {
+    return edit !== null && edit.value !== edit.shown ? edit.value : undefined;
+  }
   // 仕訳を生成する前に画面を離れると、入力した開業費・転用資産が全て消える。
   // 入力途中の行（追加ボタンを押していないもの）も対象に含める。
   const isDirty = $derived(
@@ -313,7 +376,9 @@
         newAssetName !== '' ||
         newAssetCost !== '' ||
         customName !== '' ||
-        customAmount !== ''),
+        customAmount !== '' ||
+        touchedValue(startEdit) !== undefined ||
+        touchedValue(closeEdit) !== undefined),
   );
   const unsavedToken = {};
   $effect(() => {
@@ -376,9 +441,6 @@
     if (convertedAssetErrors.length > 0) {
       return convertedAssetErrors.join(' / ');
     }
-    if (datesInvalid) {
-      return m.opening_dates_invalid();
-    }
     if (customAmortizationInvalid()) {
       return m.common_amount_invalid();
     }
@@ -387,45 +449,256 @@
     }
     return '';
   }
-  // 作成後に保存される廃業日。空欄なら開業日以後の保存済みの値は消し、それより前（再開業前の廃業日）は残す
-  function nextStoredClose(sources: BusinessDateSources): string | undefined {
-    if (businessCloseDate !== '') {
-      return businessCloseDate;
-    }
-    const stored = storedClose(sources);
-    return stored !== undefined && stored >= businessStartDate ? undefined : stored;
+  // 書くのは変えた欄と、保存済みの値が読めない欄（消す）
+  function dateWriteValue(
+    edit: DateEdit | null,
+    stored: StoredBusinessDate | undefined,
+  ): string | undefined {
+    return touchedValue(edit) ?? (stored?.valid === false ? '' : undefined);
   }
-  function closeChangeYears(sources: BusinessDateSources): number[] {
-    const stored = storedClose(sources);
-    const next = nextStoredClose(sources);
-    if (stored === next) {
-      return [];
+  const dateWrites = $derived<BusinessDateWrites>({
+    start: {
+      value: hasAnyItem ? businessStartDate : dateWriteValue(startEdit, storedDates.settingStart),
+      expected: startEdit ? startEdit.base : storedDates.settingStart?.value,
+    },
+    close: {
+      value: dateWriteValue(closeEdit, storedDates.settingClose),
+      expected: closeEdit ? closeEdit.base : storedDates.settingClose?.value,
+    },
+  });
+  // 書いた後に計算に使う日付。開業仕訳を作るときは作る年の仕訳を足し、打ち消す年の仕訳は除く
+  function datesAfter(
+    sources: BusinessDateSources,
+    writes: BusinessDateWrites,
+    opening?: { date: string; reverseYear?: number | undefined },
+  ): BusinessDateSelection {
+    const draft = draftBusinessDateSources(sources, {
+      start: writes.start.value,
+      close: writes.close.value,
+    });
+    if (opening === undefined) {
+      return selectEffectiveBusinessDates(draft);
     }
-    return [stored, next].flatMap((d) => (d === undefined ? [] : [Number(d.slice(0, 4))]));
+    const openingStartByYear = new Map(draft.openingStartByYear);
+    let invalidOpeningDates = draft.invalidOpeningDates;
+    const { date, reverseYear } = opening;
+    if (reverseYear !== undefined) {
+      openingStartByYear.delete(reverseYear);
+      invalidOpeningDates = invalidOpeningDates.filter(
+        (v) => Number(v.slice(0, 4)) !== reverseYear,
+      );
+    }
+    const year = Number(date.slice(0, 4));
+    const existing = openingStartByYear.get(year);
+    if (existing === undefined || date < existing) {
+      openingStartByYear.set(year, date);
+    }
+    return selectEffectiveBusinessDates({ ...draft, openingStartByYear, invalidOpeningDates });
   }
-  // 申告済みの確認に出す年。書き込む年・廃業日の変わる年の最も早い年から、今の年までを並べる
-  function affectedYears(years: number[]): number[] {
-    const from = Math.min(...years);
+  // 書くと残らなくなる、読めない保存済みの値
+  const removedUnreadable = $derived(
+    (['start', 'close'] as const).flatMap((f) => {
+      const stored = f === 'start' ? storedDates.settingStart : storedDates.settingClose;
+      return stored?.valid === false && dateWrites[f].value !== undefined
+        ? [String(stored.value)]
+        : [];
+    }),
+  );
+  // 項目が無いと開業仕訳は作らないので、開業仕訳が開業日を決める年は変えられない
+  function entryDecidingStart(): { year: number; date: string } | null {
+    if (startEdit === null || touchedValue(startEdit) === undefined) {
+      return null;
+    }
+    let year = Number(businessStartDate.slice(0, 4));
+    if (businessStartDate === '') {
+      year = Number(startEdit.shown.slice(0, 4));
+      if (
+        storedDates.settingStart?.valid === false ||
+        storedDates.openingStartByYear.get(year) !== startEdit.shown
+      ) {
+        return null;
+      }
+    }
+    const date = storedDates.openingStartByYear.get(year);
+    return date === undefined ? null : { year, date };
+  }
+  // 確認画面へ進めない理由。確定の時にも同じ判定を使う
+  const blockedReason = $derived.by(() => {
+    if ([businessStartDate, businessCloseDate].some((d) => d !== '' && !isValidIsoDate(d))) {
+      return m.opening_dates_invalid();
+    }
+    if (hasAnyItem) {
+      return businessStartDate === '' ? m.opening_start_required() : '';
+    }
+    const pending = [
+      expenseName,
+      expenseAmount,
+      newAssetName,
+      newAssetCost,
+      newAssetAcqDate,
+      customName,
+      customAmount,
+    ];
+    if (pending.some((v) => v !== '')) {
+      return m.opening_pending_item();
+    }
+    const decided = entryDecidingStart();
+    if (decided !== null) {
+      return m.opening_start_has_entry(decided);
+    }
+    const changed = changedBusinessDateYears(
+      selectEffectiveBusinessDates(storedDates),
+      datesAfter(storedDates, dateWrites),
+    );
+    return changed.length === 0 && removedUnreadable.length === 0
+      ? m.opening_nothing_to_save()
+      : '';
+  });
+  const startUsedYear = $derived.by(() => {
+    if (dateSources.status !== 'ready' || !isValidIsoDate(businessStartDate)) {
+      return null;
+    }
+    const year = Number(businessStartDate.slice(0, 4));
+    return storedDates.openingStartByYear.has(year) ? null : year;
+  });
+  const closeReopens = $derived.by(() => {
+    const draft = datesAfter(storedDates, dateWrites);
+    const close = draft.businessCloseDate;
+    if (close === undefined) {
+      return false;
+    }
+    const start = draft.businessStartDates.find((d) => d.slice(0, 4) === close.slice(0, 4));
+    return start !== undefined && close < start;
+  });
+  function startChangeRows(before: BusinessDateSelection, after: BusinessDateSelection): string[] {
+    const years = [...new Set([...before.startSources, ...after.startSources].map((s) => s.year))];
+    return years
+      .sort((a, b) => a - b)
+      .flatMap((year) => {
+        const from = before.startSources.find((s) => s.year === year)?.date;
+        const to = after.startSources.find((s) => s.year === year)?.date;
+        return from === to
+          ? []
+          : [
+              m.opening_change_start_row({
+                year,
+                before: from ?? m.opening_change_none(),
+                after: to ?? m.opening_change_none(),
+              }),
+            ];
+      });
+  }
+  // 項目なしで開業仕訳の無い年の開業日を入れたとき、ほかの年の開業仕訳がどうなるかを示す
+  function otherEntryYearsNote(): string {
+    if (hasAnyItem || !touchedValue(startEdit)) {
+      return '';
+    }
+    const year = Number(businessStartDate.slice(0, 4));
+    const entryYears = [...storedDates.openingStartByYear.keys()].sort((a, b) => a - b);
+    const earliest = entryYears[0];
+    if (
+      earliest === undefined ||
+      entryYears.includes(year) ||
+      storedDates.invalidOpeningDates.some((v) => Number(v.slice(0, 4)) === year)
+    ) {
+      return '';
+    }
+    const params = { years: entryYears.join('、'), year };
+    return year > earliest
+      ? m.opening_start_reopening(params)
+      : m.opening_start_before_entries(params);
+  }
+  const preview = $derived.by(() => {
+    const before = selectEffectiveBusinessDates(storedDates);
+    const after = datesAfter(
+      storedDates,
+      dateWrites,
+      hasAnyItem && isValidIsoDate(businessStartDate)
+        ? {
+            date: businessStartDate,
+            reverseYear: canRedo ? (redoOfferYear ?? undefined) : undefined,
+          }
+        : undefined,
+    );
+    const changes = startChangeRows(before, after);
+    if (before.businessCloseDate !== after.businessCloseDate) {
+      changes.push(
+        m.opening_change_close_row({
+          before: before.businessCloseDate ?? m.opening_change_none(),
+          after: after.businessCloseDate ?? m.opening_change_none(),
+        }),
+      );
+    }
+    for (const value of removedUnreadable) {
+      changes.push(m.opening_unreadable_removed({ value: value.slice(0, 40) }));
+    }
+    const retired = retiredBusinessDates(before, after);
+    const newIssues = after.issues.filter(
+      (i) =>
+        i.source === 'opening-entry' &&
+        !before.issues.some((b) => b.source === i.source && b.value === i.value),
+    );
+    const warnings = newIssues.map((i) => new InvalidBusinessDateError(i.source, i.value).message);
+    if (warnings.length === 0 && retired.start !== undefined) {
+      warnings.push(
+        m.opening_start_date_replace_notice({
+          old: retired.start,
+          year: Number(retired.start.slice(0, 4)),
+        }),
+      );
+    }
+    if (retired.close !== undefined) {
+      warnings.push(
+        m.opening_close_date_replace_notice({
+          old: retired.close,
+          year: Number(retired.close.slice(0, 4)),
+        }),
+      );
+    }
+    return { changes, warnings, note: otherEntryYearsNote() };
+  });
+  // 申告済みの確認に出す年。最も早い年から、今の年までを並べる
+  function affectedYears(years: number[], from = Math.min(...years)): number[] {
     const to = Math.max(...years, ledger.currentYear);
     if (!Number.isInteger(from) || from < 1900) {
       return [...new Set(years)];
     }
     return Array.from({ length: to - from + 1 }, (_, i) => from + i);
   }
-  const closeReplaceNotice = $derived.by(() => {
-    if (preload.status !== 'ready' || businessCloseDate === '') {
-      return '';
+  // 開業仕訳を書く年の範囲に、開業日・廃業日の変わる年から今の年までを加える
+  function dateGuardYears(written: number[], changed: number[]): number[] {
+    const years = new Set(written.length > 0 ? affectedYears(written) : []);
+    if (changed.length > 0) {
+      // 1900 年より前の年は誤入力として 1 つずつ足し、範囲は 1900 年から数える
+      const recent = [...changed, Number(todayISO().slice(0, 4))].filter((y) => y >= 1900);
+      const from = Math.max(Math.min(...changed), 1900);
+      for (const y of [...changed, ...affectedYears(recent, from)]) {
+        years.add(y);
+      }
     }
-    const stored = storedClose(preload.sources);
-    return stored !== undefined && stored < businessStartDate && stored !== businessCloseDate
-      ? m.opening_close_date_replace_notice({ old: stored, year: Number(stored.slice(0, 4)) })
-      : '';
-  });
-  function openingDetail(): string {
+    return [...years].sort((a, b) => a - b);
+  }
+  // 償却や除却の仕訳があるときは、計算に使う日付を変える前にもう一度確かめる
+  async function confirmDepreciation(changed: number[]): Promise<boolean> {
+    if (
+      changed.length === 0 ||
+      !(await hasConfirmedAssetEntries(ledger.fixedAssets.map((a) => a.id)))
+    ) {
+      return true;
+    }
+    return new Promise((resolve) => {
+      depreciationConfirm = resolve;
+    });
+  }
+  function answerDepreciation(proceed: boolean): void {
+    depreciationConfirm?.(proceed);
+    depreciationConfirm = null;
+  }
+  function openingDetail(input: OpeningSetupInput): string {
     return m.filed_year_warning_detail_opening({
-      expenses: expenses.length,
-      assets: convertedAssets.length,
-      custom: customItems.length,
+      expenses: input.expenses.length,
+      assets: input.convertedAssets.length,
+      custom: input.customItems.length,
     });
   }
   function openingInput(): OpeningSetupInput {
@@ -437,7 +710,7 @@
     }));
     return {
       businessStartDate,
-      expenses,
+      expenses: expenses.map((e) => ({ ...e })),
       expenseAmortization,
       ...(expenseAmortization === 'custom'
         ? { customAmortizationAmount: normalizeAmountInput(customAmortizationAmount) }
@@ -457,23 +730,69 @@
       customItems: items,
     };
   }
+  // 押した時点の内容。確認に出す年・各確認・書き込みはこれだけを使い、間に画面の値が変わっても変えない
+  interface Snapshot {
+    sources: BusinessDateSources;
+    writes: BusinessDateWrites;
+    input: OpeningSetupInput;
+    hasItems: boolean;
+    rejection: string;
+  }
+  let snapshot: Snapshot | null = null;
+  function takeSnapshot(): Snapshot | null {
+    if (dateSources.status !== 'ready') {
+      return null;
+    }
+    return {
+      sources: dateSources.sources,
+      writes: dateWrites,
+      input: openingInput(),
+      hasItems: hasAnyItem,
+      rejection: blockedReason || blockingError(),
+    };
+  }
   function showWriteFailure(e: unknown): void {
     error = describeStorageError(e);
     writeFailed = true;
   }
+  // 食い違った欄は入力を捨てて保存済みの値を出す。もう片方の入力は残す
+  function showDateConflict(conflicts: BusinessDateField[]): void {
+    if (conflicts.includes('start')) {
+      startEdit = null;
+    }
+    if (conflicts.includes('close')) {
+      closeEdit = null;
+    }
+    error = m.settings_business_dates_conflict({
+      fields:
+        conflicts.length > 1
+          ? m.settings_business_dates_field_both()
+          : conflicts[0] === 'start'
+            ? m.settings_business_dates_field_start()
+            : m.settings_business_dates_field_close(),
+    });
+  }
+  // 確認中に開業日がほかの画面で別の年へ変わっていれば、案内する作り直しは無いので食い違いとして伝える
+  function offerRedo(year: number): void {
+    if (startEdit === null && Number(businessStartDate.slice(0, 4)) !== year) {
+      showDateConflict(['start']);
+      return;
+    }
+    redoOfferYear = year;
+  }
+  function openingDateSettings(writes: BusinessDateWrites): OpeningDateSettings {
+    return { startExpected: writes.start.expected, close: writes.close };
+  }
   // 確認は呼出元で済ませておく。開業日・廃業日の設定値（少額特例の年合計上限の月割に使う）も同じ取引で書き、作らなかったときは書かない
   async function createOpening(
-    sources: BusinessDateSources,
+    current: Snapshot,
     options: { allowedFiledYears: readonly number[] },
   ): Promise<void> {
     let result: Awaited<ReturnType<typeof generateOpeningEntries>>;
     try {
-      result = await generateOpeningEntries(openingInput(), {
+      result = await generateOpeningEntries(current.input, {
         ...options,
-        dateSettings: {
-          formClose: businessCloseDate,
-          expectedStoredClose: sources.settingClose?.value,
-        },
+        dateSettings: openingDateSettings(current.writes),
       });
     } catch (e) {
       showWriteFailure(e);
@@ -481,109 +800,162 @@
     }
     if ('reason' in result) {
       if (result.reason === 'dates-changed') {
-        error = m.opening_dates_changed();
+        showDateConflict(result.conflicts);
         return;
       }
-      error = m.opening_already_exists();
-      redoOfferYear = Number(businessStartDate.slice(0, 4));
+      offerRedo(Number(current.input.businessStartDate.slice(0, 4)));
       return;
     }
     step = 'done';
   }
-  async function runGuarded(work: () => Promise<void>): Promise<void> {
-    if (preload.status !== 'ready' || generating) {
+  async function writeDates(
+    current: Snapshot,
+    options: { allowedFiledYears: readonly number[] },
+  ): Promise<void> {
+    let result: Awaited<ReturnType<typeof saveBusinessDateSettings>>;
+    try {
+      result = await saveBusinessDateSettings(current.writes, options);
+    } catch (e) {
+      showWriteFailure(e);
       return;
     }
-    const blocked = blockingError();
-    if (blocked !== '') {
-      error = blocked;
+    if (result.conflicts.length > 0) {
+      showDateConflict(result.conflicts);
+      return;
+    }
+    savedDatesOnly = true;
+    step = 'done';
+  }
+  async function saveDatesOnly(current: Snapshot): Promise<void> {
+    const changed = changedBusinessDateYears(
+      selectEffectiveBusinessDates(current.sources),
+      datesAfter(current.sources, current.writes),
+    );
+    // 計算に使う日付が変わらなければ、どの年の計算も変わらない
+    if (changed.length === 0) {
+      await writeDates(current, { allowedFiledYears: [] });
+      return;
+    }
+    const consent = await filedYearGuard.confirm(dateGuardYears([], changed));
+    if (!consent || !(await confirmDepreciation(changed))) {
+      return;
+    }
+    await writeDates(current, { allowedFiledYears: consent });
+  }
+  async function runGuarded(work: (current: Snapshot) => Promise<void>): Promise<void> {
+    const current = snapshot;
+    if (current === null || generating) {
+      return;
+    }
+    error = current.rejection;
+    writeFailed = false;
+    if (current.rejection !== '') {
+      snapshot = null;
       return;
     }
     generating = true;
-    error = '';
-    writeFailed = false;
     try {
-      await work();
+      await work(current);
     } catch (e) {
       error = describeStorageError(e);
     } finally {
       generating = false;
+      if (!crossYearOpen && !redoConfirmOpen) {
+        snapshot = null;
+      }
     }
   }
-  async function confirmAndCreate(sources: BusinessDateSources): Promise<void> {
-    const year = Number(businessStartDate.slice(0, 4));
-    const years = affectedYears([year, ...closeChangeYears(sources)]);
-    const consent = await filedYearGuard.confirm(years, { detail: openingDetail() });
-    if (!consent) {
+  async function confirmAndCreate(current: Snapshot): Promise<void> {
+    const date = current.input.businessStartDate;
+    const changed = changedBusinessDateYears(
+      selectEffectiveBusinessDates(current.sources),
+      datesAfter(current.sources, current.writes, { date }),
+    );
+    const years = dateGuardYears([Number(date.slice(0, 4))], changed);
+    const consent = await filedYearGuard.confirm(years, { detail: openingDetail(current.input) });
+    if (!consent || !(await confirmDepreciation(changed))) {
       return;
     }
-    await createOpening(sources, { allowedFiledYears: consent });
+    await createOpening(current, { allowedFiledYears: consent });
   }
   // 入力の年に開業仕訳があれば作成（既存ありの案内へ）、無くてほかの年にあれば選んでもらい、どこにも無ければそのまま作る
-  async function routeCreate(sources: BusinessDateSources, openingYears: number[]): Promise<void> {
-    const year = Number(businessStartDate.slice(0, 4));
+  async function routeCreate(current: Snapshot, openingYears: number[]): Promise<void> {
+    const year = Number(current.input.businessStartDate.slice(0, 4));
     const otherYears = openingYears.filter((y) => y !== year);
     if (!openingYears.includes(year) && otherYears.length > 0) {
-      crossYear = { years: otherYears, latest: otherYears[otherYears.length - 1]! };
+      crossYear = { years: otherYears, latest: otherYears[otherYears.length - 1]!, year };
       crossYearOpen = true;
       return;
     }
-    await confirmAndCreate(sources);
+    await confirmAndCreate(current);
   }
   async function handleGenerate() {
-    await runGuarded(async () => {
-      await routeCreate(await readBusinessDateSources(), await readOpeningYears());
+    snapshot = takeSnapshot();
+    await runGuarded(async (current) => {
+      if (current.hasItems) {
+        await routeCreate(current, await readOpeningYears());
+      } else {
+        await saveDatesOnly(current);
+      }
     });
   }
   async function chooseRestart() {
     crossYearOpen = false;
-    await runGuarded(async () => {
-      await confirmAndCreate(await readBusinessDateSources());
-    });
+    await runGuarded(confirmAndCreate);
   }
   function chooseChangeStart() {
     crossYearOpen = false;
-    redoYear = crossYear.latest;
+    redoTarget = { reverseYear: crossYear.latest, createYear: crossYear.year };
     redoConfirmOpen = true;
+  }
+  function cancelFlow(): void {
+    redoConfirmOpen = false;
+    crossYearOpen = false;
+    snapshot = null;
   }
   // 打ち消す年は押した時点のデータで決める。入力の年の開業仕訳が無くなっていれば作成と同じ流れにする
   async function openRedo() {
-    const year = Number(businessStartDate.slice(0, 4));
+    snapshot = takeSnapshot();
+    if (snapshot === null) {
+      return;
+    }
+    const year = Number(snapshot.input.businessStartDate.slice(0, 4));
     let openingYears: number[];
     try {
       openingYears = await readOpeningYears();
     } catch (e) {
       error = describeStorageError(e);
+      snapshot = null;
       return;
     }
     if (openingYears.includes(year)) {
-      redoYear = year;
+      redoTarget = { reverseYear: year, createYear: year };
       redoConfirmOpen = true;
       return;
     }
     redoOfferYear = null;
-    await handleGenerate();
+    await runGuarded((current) => routeCreate(current, openingYears));
   }
   // 1 つの年の開業仕訳を打ち消し、いまの入力で作る。打消し・作成・設定値の書き込みは 1 つの取引で行い、
   // 途中で止まれば何も変えない。確認は打ち消す前に 1 度だけ出す。ここでの読み取りは早めの判定で、決めるのは取引の中の読み直し
   async function handleRedo() {
     redoConfirmOpen = false;
-    const reverseYear = redoYear;
-    if (reverseYear === null) {
-      return;
-    }
-    await runGuarded(async () => {
-      const sources = await readBusinessDateSources();
+    const { reverseYear } = redoTarget;
+    await runGuarded(async (current) => {
       const openingYears = await readOpeningYears();
       if (!openingYears.includes(reverseYear)) {
         redoOfferYear = null;
-        await routeCreate(sources, openingYears);
+        await routeCreate(current, openingYears);
         return;
       }
-      const createYear = Number(businessStartDate.slice(0, 4));
-      const years = affectedYears([reverseYear, createYear, ...closeChangeYears(sources)]);
-      const consent = await filedYearGuard.confirm(years, { detail: openingDetail() });
-      if (!consent) {
+      const date = current.input.businessStartDate;
+      const changed = changedBusinessDateYears(
+        selectEffectiveBusinessDates(current.sources),
+        datesAfter(current.sources, current.writes, { date, reverseYear }),
+      );
+      const years = dateGuardYears([reverseYear, Number(date.slice(0, 4))], changed);
+      const consent = await filedYearGuard.confirm(years, { detail: openingDetail(current.input) });
+      if (!consent || !(await confirmDepreciation(changed))) {
         return;
       }
       let result: Awaited<ReturnType<typeof replaceOpeningEntries>>;
@@ -591,9 +963,8 @@
         result = await replaceOpeningEntries(
           {
             reverseYear,
-            input: openingInput(),
-            formClose: businessCloseDate,
-            expectedStoredClose: sources.settingClose?.value,
+            input: current.input,
+            dateSettings: openingDateSettings(current.writes),
           },
           { allowedFiledYears: consent },
         );
@@ -609,11 +980,10 @@
       switch (result.reason) {
         case 'nothing-to-reverse':
           redoOfferYear = null;
-          await routeCreate(await readBusinessDateSources(), await readOpeningYears());
+          await routeCreate(current, await readOpeningYears());
           return;
         case 'already-exists':
-          error = m.opening_already_exists();
-          redoOfferYear = result.year;
+          offerRedo(result.year);
           return;
         case 'has-depreciation':
           error = m.opening_redo_blocked({ assets: result.assetNames.join('、') });
@@ -622,7 +992,7 @@
           error = m.opening_redo_empty();
           return;
         case 'dates-changed':
-          error = m.opening_dates_changed();
+          showDateConflict(result.conflicts);
           return;
       }
     });
@@ -834,9 +1204,9 @@
     </a>
   </div>
   <p class="text-sm text-muted-foreground">{m.opening_intro()}</p>
-  {#if preload.status === 'failed'}
+  {#if dateSources.status === 'failed'}
     <p class="text-sm text-destructive" role="alert">
-      {m.opening_preload_failed({ reason: preload.reason })}
+      {m.opening_preload_failed({ reason: dateSources.reason })}
     </p>
   {/if}
   {#if visibleInterrupted.length > 0}
@@ -1085,37 +1455,60 @@
     </section>
   {/if}
 
-  {#if preload.status === 'loading'}
+  {#if dateSources.status === 'loading'}
     <p class="text-sm text-muted-foreground">{m.opening_loading()}</p>
   {:else if step === 'form'}
-    <section class="space-y-2 border rounded-lg p-6 bg-card text-card-foreground">
-      <h3 class="text-lg font-semibold">{m.opening_start_date_title()}</h3>
-      <input
-        type="date"
-        name="jigyoStartDate"
-        autocomplete="off"
-        aria-label={m.opening_start_date_title()}
-        bind:value={businessStartDate}
-        oninput={() => {
-          redoOfferYear = null;
-          error = '';
-          writeFailed = false;
-        }}
-        class="px-3 py-2 bg-background border rounded text-foreground text-sm tabular-nums supports-[-webkit-touch-callout:none]:appearance-none supports-[-webkit-touch-callout:none]:w-40 [&::-webkit-date-and-time-value]:text-left"
-      />
-      <label class="block text-sm font-medium mt-4">
-        {m.opening_business_close_date()}
-        <input
-          type="date"
-          name="jigyoCloseDate"
-          autocomplete="off"
-          bind:value={businessCloseDate}
-          class="px-3 py-2 bg-background border rounded text-foreground text-sm tabular-nums supports-[-webkit-touch-callout:none]:appearance-none supports-[-webkit-touch-callout:none]:w-40 [&::-webkit-date-and-time-value]:text-left"
-        />
-      </label>
-      {#if datesInvalid}
-        <p class="text-xs text-destructive">{m.opening_dates_invalid()}</p>
+    <section class="space-y-3 border rounded-lg p-6 bg-card text-card-foreground">
+      <p class="text-xs text-muted-foreground">{m.settings_business_dates_intro()}</p>
+      {#if dateSources.status === 'ready'}
+        <BusinessDatesSummary sources={dateSources.sources} />
       {/if}
+      <div class="space-y-1">
+        <label class="block text-sm font-medium">
+          {m.opening_start_date_title()}
+          <input
+            type="date"
+            name="jigyoStartDate"
+            autocomplete="off"
+            bind:value={() => businessStartDate, editStartDate}
+            class="px-3 py-2 bg-background border rounded text-foreground text-sm tabular-nums supports-[-webkit-touch-callout:none]:appearance-none supports-[-webkit-touch-callout:none]:w-40 [&::-webkit-date-and-time-value]:text-left"
+          />
+        </label>
+        {#if storedDates.settingStart?.valid === false}
+          <p class="text-xs text-destructive">
+            {m.settings_business_dates_stored_unreadable({
+              value: String(storedDates.settingStart.value).slice(0, 40),
+            })}
+          </p>
+        {/if}
+        {#if startUsedYear !== null}
+          <p class="text-xs text-muted-foreground">
+            {m.settings_business_dates_start_used({ year: startUsedYear })}
+          </p>
+        {/if}
+      </div>
+      <div class="space-y-1">
+        <label class="block text-sm font-medium">
+          {m.opening_business_close_date()}
+          <input
+            type="date"
+            name="jigyoCloseDate"
+            autocomplete="off"
+            bind:value={() => businessCloseDate, editCloseDate}
+            class="px-3 py-2 bg-background border rounded text-foreground text-sm tabular-nums supports-[-webkit-touch-callout:none]:appearance-none supports-[-webkit-touch-callout:none]:w-40 [&::-webkit-date-and-time-value]:text-left"
+          />
+        </label>
+        {#if storedDates.settingClose?.valid === false}
+          <p class="text-xs text-destructive">
+            {m.settings_business_dates_stored_unreadable({
+              value: String(storedDates.settingClose.value).slice(0, 40),
+            })}
+          </p>
+        {/if}
+        {#if closeReopens}
+          <p class="text-xs text-muted-foreground">{m.settings_business_dates_close_reopen()}</p>
+        {/if}
+      </div>
     </section>
 
     <section class="space-y-3 border rounded-lg p-6 bg-card text-card-foreground">
@@ -1462,10 +1855,15 @@
       {/if}
     </section>
 
-    <div class="flex justify-end">
+    <div class="flex flex-wrap items-center justify-end gap-2">
+      {#if blockedReason}
+        <p data-testid="opening-blocked-reason" class="text-sm text-muted-foreground">
+          {blockedReason}
+        </p>
+      {/if}
       <button
         type="button"
-        disabled={!hasAnyItem || datesInvalid}
+        disabled={blockedReason !== ''}
         onclick={() => (step = 'preview')}
         class="px-6 py-2 bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50"
       >
@@ -1474,7 +1872,12 @@
     </div>
   {:else if step === 'preview'}
     <section class="space-y-3 border rounded-lg p-6 bg-card text-card-foreground">
-      <h3 class="text-lg font-semibold">{m.opening_preview_title()}</h3>
+      <h3 class="text-lg font-semibold">
+        {hasAnyItem ? m.opening_preview_title() : m.opening_dates_only_title()}
+      </h3>
+      {#if hasAnyItem}
+        <p class="text-sm">{m.opening_preview_start_date({ date: businessStartDate })}</p>
+      {/if}
       {#if expenses.length > 0}
         <p class="text-sm">
           {m.opening_preview_expense({ amount: formatJPY(String(expenseTotal)) })}
@@ -1486,8 +1889,14 @@
       {#if customItems.length > 0}
         <p class="text-sm">{m.opening_preview_custom({ count: customItems.length })}</p>
       {/if}
-      {#if closeReplaceNotice}
-        <p class="text-sm text-warning">{closeReplaceNotice}</p>
+      {#each preview.changes as line, i (i)}
+        <p class="text-sm tabular-nums">{line}</p>
+      {/each}
+      {#each preview.warnings as line, i (i)}
+        <p class="text-sm text-warning">{line}</p>
+      {/each}
+      {#if preview.note}
+        <p class="text-sm text-muted-foreground">{preview.note}</p>
       {/if}
       {#if convertedAssetErrors.length > 0}
         <p class="text-sm text-destructive">{convertedAssetErrors.join(' / ')}</p>
@@ -1501,12 +1910,16 @@
             {m.opening_write_failed_nothing_changed()}
           </p>
         {/if}
+      {:else if canRedo && !generating}
+        <p data-testid="opening-error" class="text-sm text-destructive">
+          {m.opening_already_exists()}
+        </p>
       {/if}
       {#if canRedo}
         <button
           type="button"
           onclick={openRedo}
-          disabled={generating || preload.status !== 'ready'}
+          disabled={generating || dateSources.status !== 'ready'}
           class="px-4 py-2 border rounded hover:bg-accent disabled:opacity-50"
         >
           {m.opening_redo_button()}
@@ -1522,16 +1935,24 @@
         </button>
         <button
           type="button"
-          disabled={generating ||
-            convertedAssetErrors.length > 0 ||
-            datesInvalid ||
-            preload.status !== 'ready'}
+          disabled={generating || convertedAssetErrors.length > 0 || dateSources.status !== 'ready'}
           onclick={handleGenerate}
           class="px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90 disabled:opacity-50"
         >
-          {m.opening_action_confirm()}
+          {hasAnyItem ? m.opening_action_confirm() : m.settings_action_save()}
         </button>
       </div>
+    </section>
+  {:else if savedDatesOnly}
+    <section class="space-y-3 border rounded-lg p-6 bg-card text-card-foreground text-center">
+      <p class="text-sm">{m.opening_dates_only_done()}</p>
+      <a
+        href="/settings"
+        {@attach link}
+        class="inline-block px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90"
+      >
+        {m.opening_dates_only_go_settings()}
+      </a>
     </section>
   {:else}
     <section class="space-y-3 border rounded-lg p-6 bg-card text-card-foreground text-center">
@@ -1551,7 +1972,7 @@
   open={redoConfirmOpen}
   onOpenChange={(o: boolean) => {
     if (!o) {
-      redoConfirmOpen = false;
+      cancelFlow();
     }
   }}
 >
@@ -1559,10 +1980,7 @@
     <AlertDialog.Header>
       <AlertDialog.Title>{m.opening_redo_confirm_title()}</AlertDialog.Title>
       <AlertDialog.Description>
-        {m.opening_redo_confirm_desc({
-          reverseYear: redoYear ?? Number(businessStartDate.slice(0, 4)),
-          createYear: Number(businessStartDate.slice(0, 4)),
-        })}
+        {m.opening_redo_confirm_desc(redoTarget)}
       </AlertDialog.Description>
     </AlertDialog.Header>
     <AlertDialog.Footer>
@@ -1578,7 +1996,7 @@
   open={crossYearOpen}
   onOpenChange={(o: boolean) => {
     if (!o) {
-      crossYearOpen = false;
+      cancelFlow();
     }
   }}
 >
@@ -1588,17 +2006,44 @@
       <AlertDialog.Description>
         {m.opening_cross_year_desc({
           years: crossYear.years.join('、'),
-          year: Number(businessStartDate.slice(0, 4)),
+          year: crossYear.year,
         })}
+      </AlertDialog.Description>
+    </AlertDialog.Header>
+    <AlertDialog.Footer class="sm:flex-col-reverse">
+      <AlertDialog.Cancel>{m.common_cancel()}</AlertDialog.Cancel>
+      <AlertDialog.Action onclick={chooseRestart} class="h-auto min-h-9 whitespace-normal py-1.5">
+        {m.opening_cross_year_restart({ year: crossYear.latest })}
+      </AlertDialog.Action>
+      <AlertDialog.Action
+        onclick={chooseChangeStart}
+        class="h-auto min-h-9 whitespace-normal py-1.5"
+      >
+        {m.opening_cross_year_change({ year: crossYear.latest })}
+      </AlertDialog.Action>
+    </AlertDialog.Footer>
+  </AlertDialog.Content>
+</AlertDialog.Root>
+
+<AlertDialog.Root
+  open={depreciationConfirm !== null}
+  onOpenChange={(o: boolean) => {
+    if (!o) {
+      answerDepreciation(false);
+    }
+  }}
+>
+  <AlertDialog.Content>
+    <AlertDialog.Header>
+      <AlertDialog.Title>{m.settings_business_dates_confirm_title()}</AlertDialog.Title>
+      <AlertDialog.Description>
+        {m.settings_business_dates_confirm_desc()}
       </AlertDialog.Description>
     </AlertDialog.Header>
     <AlertDialog.Footer>
       <AlertDialog.Cancel>{m.common_cancel()}</AlertDialog.Cancel>
-      <AlertDialog.Action onclick={chooseRestart}>
-        {m.opening_cross_year_restart({ year: crossYear.latest })}
-      </AlertDialog.Action>
-      <AlertDialog.Action onclick={chooseChangeStart}>
-        {m.opening_cross_year_change({ year: crossYear.latest })}
+      <AlertDialog.Action onclick={() => answerDepreciation(true)}>
+        {m.settings_business_dates_confirm_action()}
       </AlertDialog.Action>
     </AlertDialog.Footer>
   </AlertDialog.Content>
