@@ -10,7 +10,12 @@ import { parseAmountInput, readStoredAmount } from '../lib/amount-input';
 import { deleteSetting, getSetting, setSetting } from '../lib/settings';
 import type { DepreciationMethod, FixedAsset, JournalEntry, JournalLine } from '../db/types';
 import { InvalidFixedAssetError, validateFixedAsset } from './fixed-asset-check';
-import { readStoredBusinessDate, sameStoredBusinessDate } from './stored-business-date';
+import {
+  writeBusinessDateSettingsInTx,
+  type BusinessDateWrite,
+  type BusinessDateWriteResult,
+} from './business-date-settings';
+import { readStoredBusinessDate } from './stored-business-date';
 import { m } from '../paraglide/messages';
 
 const KAIGYOHI_CODE = '1530'; // 開業費
@@ -310,10 +315,13 @@ type OpeningReplaceAbortReason =
 // 取引の中で書き込みを始めた後に成功以外で終わるときに投げる。投げれば取引ごと取り消される
 export class OpeningReplaceAborted extends Error {
   readonly reason: OpeningReplaceAbortReason;
-  constructor(reason: OpeningReplaceAbortReason) {
+  /** reason が dates-changed のときの食い違い */
+  readonly dates: BusinessDateWriteResult | undefined;
+  constructor(reason: OpeningReplaceAbortReason, dates?: BusinessDateWriteResult) {
     super(reason);
     this.name = 'OpeningReplaceAborted';
     this.reason = reason;
+    this.dates = dates;
   }
 }
 async function hasOpeningEntries(year: number): Promise<boolean> {
@@ -448,40 +456,28 @@ async function createOpeningInTx(
   }
   return { entryIds, assetIds };
 }
-// 取引の中から呼ぶ。開業日は入力の値を書く。廃業日は入力があれば書き、空欄なら開業日以後の保存済みの値は消し、
-// それより前（再開業前の廃業日）と読めない値は残す。申告済みの確認に出した年は確認の前に読んだ廃業日で数えているので、
-// 取引の中で読んだ値が違えば書かない
-async function writeOpeningDateSettingsInTx(
-  formStart: string,
-  formClose: string,
-  expectedStoredClose: unknown,
-): Promise<void> {
-  const storedClose: unknown = await getSetting('businessCloseDate');
-  if (!sameStoredBusinessDate(storedClose, expectedStoredClose)) {
-    throw new OpeningReplaceAborted('dates-changed');
-  }
-  await setSetting('businessStartDate', formStart);
-  if (formClose !== '') {
-    await setSetting('businessCloseDate', formClose);
-    return;
-  }
-  const stored = readStoredBusinessDate(storedClose);
-  if (stored?.valid === true && String(stored.value) >= formStart) {
-    await deleteSetting('businessCloseDate');
-  }
-}
 export interface OpeningDateSettings {
-  /** 入力の廃業日。空文字列は空欄 */
-  formClose: string;
-  /** 確認の前に読んだ保存済みの廃業日（元の値のまま） */
-  expectedStoredClose: unknown;
+  /** 確認の前に読んだ保存済みの開業日（元の値のまま） */
+  startExpected: unknown;
+  close: BusinessDateWrite;
+}
+export type OpeningDatesChanged = { reason: 'dates-changed' } & BusinessDateWriteResult;
+// 取引の中から呼ぶ。申告済みの確認に出した年は確認の前に読んだ値で数えているので、違えば取引ごと取り消す
+async function writeOpeningDatesInTx(start: string, settings: OpeningDateSettings): Promise<void> {
+  const result = await writeBusinessDateSettingsInTx({
+    start: { value: start, expected: settings.startExpected },
+    close: settings.close,
+  });
+  if (result.conflicts.length > 0) {
+    throw new OpeningReplaceAborted('dates-changed', result);
+  }
 }
 // 開業設定：開業費・転用資産・自由項目をまとめて仕訳・固定資産登録として書き込む。
 // dateSettings を渡すと、開業日・廃業日の設定値も同じ取引で書く（作らなかったときは書かない）。
 export async function generateOpeningEntries(
   input: OpeningSetupInput,
   options?: { allowedFiledYears?: readonly number[]; dateSettings?: OpeningDateSettings },
-): Promise<OpeningSetupResult | { reason: 'already-exists' } | { reason: 'dates-changed' }> {
+): Promise<OpeningSetupResult | { reason: 'already-exists' } | OpeningDatesChanged> {
   const date = input.businessStartDate;
   const year = Number(date.slice(0, 4));
   await assertYearsWritable([year], options);
@@ -500,18 +496,14 @@ export async function generateOpeningEntries(
           return created;
         }
         if (options?.dateSettings !== undefined) {
-          await writeOpeningDateSettingsInTx(
-            date,
-            options.dateSettings.formClose,
-            options.dateSettings.expectedStoredClose,
-          );
+          await writeOpeningDatesInTx(date, options.dateSettings);
         }
         return created;
       },
     );
   } catch (e) {
-    if (e instanceof OpeningReplaceAborted && e.reason === 'dates-changed') {
-      return { reason: 'dates-changed' };
+    if (e instanceof OpeningReplaceAborted && e.dates !== undefined) {
+      return { reason: 'dates-changed', ...e.dates };
     }
     throw e;
   }
@@ -633,7 +625,7 @@ export type OpeningReplaceResult =
   | { reason: 'already-exists'; year: number }
   | OpeningRemovalBlocked
   | { reason: 'empty' }
-  | { reason: 'dates-changed' };
+  | OpeningDatesChanged;
 // 作り直し：1 つの年の開業仕訳を打ち消し、いまの入力で作り、開業日・廃業日の設定値を書く。
 // 途中で止まると開業仕訳が無いまま残るので、すべてを 1 つの取引で行う。
 // 判定は確認の前の読み取りではなく取引の中で読み直した値で行う（確認の間のほかの画面での変更も見つける）。
@@ -641,8 +633,7 @@ export async function replaceOpeningEntries(
   args: {
     reverseYear: number;
     input: OpeningSetupInput;
-    formClose: string;
-    expectedStoredClose: unknown;
+    dateSettings: OpeningDateSettings;
   },
   options?: { allowedFiledYears?: readonly number[] },
 ): Promise<OpeningReplaceResult> {
@@ -683,7 +674,7 @@ export async function replaceOpeningEntries(
         if (created.entryIds.length === 0 && created.assetIds.length === 0) {
           throw new OpeningReplaceAborted('empty');
         }
-        await writeOpeningDateSettingsInTx(date, args.formClose, args.expectedStoredClose);
+        await writeOpeningDatesInTx(date, args.dateSettings);
         return created;
       },
     );
@@ -693,6 +684,9 @@ export async function replaceOpeningEntries(
     }
     if (e.reason === 'already-exists') {
       return { reason: 'already-exists', year: createYear };
+    }
+    if (e.reason === 'dates-changed') {
+      return { reason: e.reason, ...e.dates! };
     }
     return { reason: e.reason };
   }

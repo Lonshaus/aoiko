@@ -111,6 +111,12 @@ async function preview(): Promise<void> {
 function confirmButton(): HTMLButtonElement {
   return buttonByText(container!, m.opening_action_confirm())!;
 }
+// 償却仕訳があるときに書く前に出る、開業日・廃業日の変更の確認
+async function acceptDateChange(): Promise<void> {
+  await waitFor(() => bodyText().includes(m.settings_business_dates_confirm_title()));
+  buttonByText(document.body, m.settings_business_dates_confirm_action())!.click();
+  await waitFor(() => !bodyText().includes(m.settings_business_dates_confirm_title()));
+}
 
 async function seedOpening(start: string, assetName?: string): Promise<void> {
   await generateOpeningEntries(
@@ -204,11 +210,9 @@ describe('開業設定の画面を開いたときの開業日・廃業日の欄'
     expect(text()).not.toContain(m.opening_loading());
   });
 
-  test('開業仕訳が無ければ設定の開業日、それも無ければ今日の日付が開業日の欄に入る', async () => {
+  test('開業仕訳が無ければ設定の開業日が入り、それも無ければ開業日の欄は空欄', async () => {
     await render();
-    const today = new Date();
-    const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    expect(input('jigyoStartDate').value).toBe(iso);
+    expect(input('jigyoStartDate').value).toBe('');
     unmount(instance!);
     container!.remove();
     await setSetting('businessStartDate', '2025-05-20');
@@ -216,12 +220,12 @@ describe('開業設定の画面を開いたときの開業日・廃業日の欄'
     expect(input('jigyoStartDate').value).toBe('2025-05-20');
   });
 
-  test('同じ画面に「廃業日（未入力は廃業なし）」の欄があり、保存済みの廃業日が開業日と同じ日かそれより後のときだけ最初から入る', async () => {
+  test('同じ画面に「廃業日（未入力は廃業なし）」の欄があり、保存済みの廃業日は開業日より前でも最初から入る', async () => {
     await setSetting('businessStartDate', '2026-07-01');
     await setSetting('businessCloseDate', '2026-06-30');
     await render();
     expect(text()).toContain(m.opening_business_close_date());
-    expect(input('jigyoCloseDate').value).toBe('');
+    expect(input('jigyoCloseDate').value).toBe('2026-06-30');
     unmount(instance!);
     container!.remove();
     await setSetting('businessCloseDate', '2026-07-01');
@@ -363,10 +367,15 @@ describe('開業日・廃業日の設定値（G6・G7）', () => {
     await waitFor(() => text().includes(m.opening_done_message()));
   });
 
-  test('開業仕訳があれば最も新しい年の開業仕訳の日付を開業日に入れる', async () => {
+  test('使われる設定の開業日が無ければ、最も新しい年の開業仕訳の日付を開業日に入れる', async () => {
     await seedOpening('2023-04-01');
     await seedOpening('2026-07-01');
     await setSetting('businessStartDate', '2025-01-01');
+    await render();
+    expect(input('jigyoStartDate').value).toBe('2025-01-01');
+    unmount(instance!);
+    container!.remove();
+    await db.settings.delete('businessStartDate');
     await render();
     expect(input('jigyoStartDate').value).toBe('2026-07-01');
   });
@@ -403,6 +412,16 @@ describe('開業日・廃業日の設定値（G6・G7）', () => {
     await setDates('2026-09-01');
     await setSetting('businessStartDate', '2026-05-01');
     await new Promise((r) => setTimeout(r, 100));
+    expect(input('jigyoStartDate').value).toBe('2026-09-01');
+  });
+
+  test('入力していない欄は、ほかの画面での変更に追従する', async () => {
+    await setSetting('businessStartDate', '2026-03-01');
+    await render();
+    await setDates('2026-09-01');
+    await setSetting('businessStartDate', '2026-05-01');
+    await setSetting('businessCloseDate', '2026-11-30');
+    await waitFor(() => input('jigyoCloseDate').value === '2026-11-30');
     expect(input('jigyoStartDate').value).toBe('2026-09-01');
   });
 });
@@ -469,6 +488,7 @@ describe('ほかの年に開業仕訳があるときの作成（G9）', () => {
     buttonByText(document.body, m.opening_cross_year_change({ year: 2026 }))!.click();
     await waitFor(() => buttonByText(document.body, m.opening_redo_confirm_action()) !== undefined);
     buttonByText(document.body, m.opening_redo_confirm_action())!.click();
+    await acceptDateChange();
     await waitFor(() => text().includes(m.opening_redo_blocked({ assets: '旧PC' })));
     expect(await openingEntries(2026)).toHaveLength(seeded);
     expect(await openingEntries(2025)).toHaveLength(0);
@@ -481,7 +501,7 @@ describe('ほかの年に開業仕訳があるときの作成（G9）', () => {
     await render();
     expect(input('jigyoStartDate').value).toBe('2023-04-01');
     expect(input('jigyoCloseDate').value).toBe('2024-03-31');
-    await setDates('2026-07-01', '');
+    await setDates('2026-07-01');
     await addExpense();
     await preview();
     confirmButton().click();
@@ -489,6 +509,7 @@ describe('ほかの年に開業仕訳があるときの作成（G9）', () => {
       () => buttonByText(document.body, m.opening_cross_year_restart({ year: 2023 })) !== undefined,
     );
     buttonByText(document.body, m.opening_cross_year_restart({ year: 2023 }))!.click();
+    await acceptDateChange();
     await waitFor(() => text().includes(m.opening_done_message()));
     const seeded2023 = (await openingEntries(2023)).length;
     expect(seeded2023).toBeGreaterThan(0);
@@ -513,7 +534,7 @@ describe('ほかの年に開業仕訳があるときの作成（G9）', () => {
     await lockYears(2024);
     await rerender();
     expect(input('jigyoStartDate').value).toBe('2026-07-01');
-    expect(input('jigyoCloseDate').value).toBe('');
+    expect(input('jigyoCloseDate').value).toBe('2024-03-31');
     await setDates('2026-07-01', '2027-06-30');
     await addExpense();
     await preview();
@@ -524,6 +545,7 @@ describe('ほかの年に開業仕訳があるときの作成（G9）', () => {
     await waitFor(() => filedYearGuard.pending !== null);
     expect(filedYearGuard.pending?.years).toEqual([2024]);
     await filedYearGuard.resolve(true);
+    await acceptDateChange();
     await waitFor(() => buttonByText(container!, m.opening_redo_button()) !== undefined);
     buttonByText(container!, m.opening_redo_button())!.click();
     const desc = m.opening_redo_confirm_desc({ reverseYear: 2026, createYear: 2026 });
@@ -532,6 +554,7 @@ describe('ほかの年に開業仕訳があるときの作成（G9）', () => {
     await waitFor(() => filedYearGuard.pending !== null);
     expect(filedYearGuard.pending?.years).toEqual([2024]);
     await filedYearGuard.resolve(true);
+    await acceptDateChange();
     await waitFor(() => text().includes(m.opening_done_message()));
     expect(await openingEntries(2023)).toHaveLength(seeded2023);
     expect((await openingEntries(2026, 'reversed')).length).toBeGreaterThan(0);
@@ -544,7 +567,7 @@ describe('ほかの年に開業仕訳があるときの作成（G9）', () => {
     await seedOpening('2025-04-01');
     await setSetting('businessCloseDate', '2026-03-31');
     await render();
-    await setDates('2026-07-01', '');
+    await setDates('2026-07-01');
     await addExpense();
     await preview();
     confirmButton().click();

@@ -171,8 +171,10 @@ describe('findInterruptedOpeningYears（A 類・修正前は関数が無く実�
           convertedAssets: [],
           customItems: [],
         },
-        formClose: '',
-        expectedStoredClose: undefined,
+        dateSettings: {
+          startExpected: undefined,
+          close: { value: undefined, expected: undefined },
+        },
       },
       { allowedFiledYears: ALL_YEARS },
     );

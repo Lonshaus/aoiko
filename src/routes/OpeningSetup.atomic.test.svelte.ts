@@ -239,7 +239,9 @@ describe('A 類：作り直しは打消し・作成・設定値をまとめて�
     expect(await openingEntries(2026, 'reversed')).toHaveLength(0);
     expect(await reversalCount()).toBe(0);
     expect(await getSetting('businessCloseDate')).toBe('2027-03-31');
-    expect(text()).toContain(m.opening_dates_changed());
+    expect(text()).toContain(
+      m.settings_business_dates_conflict({ fields: m.settings_business_dates_field_close() }),
+    );
   });
 
   test('作成で、申告済みの確認の間にほかの画面で廃業日が変わったら作らない', async () => {
@@ -260,7 +262,9 @@ describe('A 類：作り直しは打消し・作成・設定値をまとめて�
     expect(await openingEntries(2026)).toHaveLength(0);
     expect(await getSetting('businessCloseDate')).toBe('2027-03-31');
     expect(await getSetting('businessStartDate')).toBeUndefined();
-    expect(text()).toContain(m.opening_dates_changed());
+    expect(text()).toContain(
+      m.settings_business_dates_conflict({ fields: m.settings_business_dates_field_close() }),
+    );
   });
 });
 

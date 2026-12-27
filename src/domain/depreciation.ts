@@ -10,11 +10,7 @@ import {
   smallAssetAnnualCap,
 } from '../tax-schema/2026/limits';
 import { oldStraightLineRate } from './business-opening';
-import {
-  readStoredBusinessDate,
-  sameStoredBusinessDate,
-  type StoredBusinessDate,
-} from './stored-business-date';
+import { readStoredBusinessDate, type StoredBusinessDate } from './stored-business-date';
 import {
   findInvalidFixedAssets,
   fixedAssetIssueScope,
@@ -22,7 +18,7 @@ import {
   InvalidFixedAssetError,
 } from './fixed-asset-check';
 import { isValidIsoDate } from '../lib/date';
-import { deleteSetting, getSetting, setSetting } from '../lib/settings';
+import { getSetting } from '../lib/settings';
 import type { FixedAsset, JournalEntry, JournalLine } from '../db/types';
 import { m } from '../paraglide/messages';
 // 減価償却の計算と仕訳生成。
@@ -306,48 +302,22 @@ export interface BusinessDateSelection extends EffectiveBusinessDates {
   startSources: { year: number; date: string; source: 'opening-entry' | 'setting' }[];
   issues: BusinessDateIssue[];
 }
-
-export type BusinessDateField = 'start' | 'close';
-interface BusinessDateWrite {
-  /** 書くときの値。空文字列は消す。書かない欄は undefined */
-  value: string | undefined;
-  /** 書く前にこの値と保存済みの値が同じであることを確かめる */
-  expected: unknown;
-}
-// 2 つの値は 1 つの取引で書く。どちらかがほかの画面で変わっていたら何も書かず、変わった欄を返す
-export async function saveBusinessDateSettings(
-  writes: {
-    start: BusinessDateWrite;
-    close: BusinessDateWrite;
-  },
-  options?: { allowedFiledYears?: readonly number[] },
-): Promise<{ conflicts: BusinessDateField[]; stored: Record<BusinessDateField, unknown> }> {
-  return db.transaction('rw', db.settings, async () => {
-    markConfirmedWrite(options);
-    const stored = {
-      start: await getSetting('businessStartDate'),
-      close: await getSetting('businessCloseDate'),
-    };
-    const conflicts = (['start', 'close'] as const).filter(
-      (f) => !sameStoredBusinessDate(stored[f], writes[f].expected),
-    );
-    if (conflicts.length > 0) {
-      return { conflicts, stored };
-    }
-    const keys = { start: 'businessStartDate', close: 'businessCloseDate' } as const;
-    for (const f of ['start', 'close'] as const) {
-      const value = writes[f].value;
-      if (value === undefined) {
-        continue;
-      }
-      if (value === '') {
-        await deleteSetting(keys[f]);
-      } else {
-        await setSetting(keys[f], value);
-      }
-    }
-    return { conflicts: [], stored };
-  });
+// 指定した資産の減価償却または除却・売却の確定仕訳があるか
+export async function hasConfirmedAssetEntries(ids: readonly string[]): Promise<boolean> {
+  const tags = ids.map((id) => `#${String(id).slice(0, 8)}`);
+  if (tags.length === 0) {
+    return false;
+  }
+  const found = await db.journalEntries
+    .filter(
+      (e) =>
+        e.status === 'confirmed' &&
+        e.originalEntryId === undefined &&
+        tags.some((tag) => e.description.includes(tag)) &&
+        ['減価償却', '固定資産除却', '固定資産売却'].some((k) => e.description.includes(k)),
+    )
+    .first();
+  return found !== undefined;
 }
 // DB を読めなければ reject する。日付が読めないことは呼出元が selectEffectiveBusinessDates で扱う
 export async function readBusinessDateSources(): Promise<BusinessDateSources> {

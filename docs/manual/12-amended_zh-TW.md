@@ -155,6 +155,6 @@ aoiko 上數字固定後：
 
 ## 6. 下一步
 
-- 開業設定 → [13. 開業設定](13-opening-setup_zh-TW.md)
+- 開業・歇業設定 → [13. 開業・歇業設定](13-opening-setup_zh-TW.md)
 - 輸入所得扣除・稅額扣抵 → [14. 所得扣除・稅額扣抵](14-income-deductions_zh-TW.md)
 - 請款單的開立與管理 → [15. 請款單](15-invoices_zh-TW.md)

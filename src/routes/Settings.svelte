@@ -37,7 +37,7 @@
     validateFixedAsset,
     type FixedAssetIssue,
   } from '../domain/fixed-asset-check';
-  import { isValidIsoDate, toISODateLocal, todayISO } from '../lib/date';
+  import { toISODateLocal, todayISO } from '../lib/date';
   import { nativeBridge } from '../lib/native-bridge';
   import { readPreviewPlatform, writePreviewPlatform } from '../lib/doc-preview';
   import { isPlatform, PLATFORMS, type Platform } from '../lib/build-only';
@@ -67,6 +67,7 @@
   import { IMPORT_DEFAULT_PARTS, type BackupPartId } from '../backup/parts';
   import BackupPartsChecklist from '../components/BackupPartsChecklist.svelte';
   import UnreadableDateEntries from '../components/UnreadableDateEntries.svelte';
+  import BusinessDatesSummary from '../components/BusinessDatesSummary.svelte';
   import { stashRestoreNotice, takeRestoreNotice } from '../lib/restore-notice';
   import { takeSettingsTarget } from '../lib/settings-target';
   import { describeFoundAmounts, findOversizedAmounts } from '../domain/oversized-amounts';
@@ -91,14 +92,12 @@
     generateYearEndDepreciation,
     InvalidBusinessDateError,
     readBusinessDateSources,
-    saveBusinessDateSettings,
+    hasConfirmedAssetEntries,
     selectEffectiveBusinessDates,
     serviceStartDate,
-    type BusinessDateField,
     type BusinessDateSelection,
     type BusinessDateSources,
   } from '../domain/depreciation';
-  import { readStoredBusinessDate, type StoredBusinessDate } from '../domain/stored-business-date';
   import { readVisibleInterruptedOpeningYears } from '../domain/business-opening';
   import {
     aggregateTransferIncome,
@@ -473,30 +472,10 @@
     | { status: 'error'; reason: string };
   // 少額特例の年合計上限の月割（措法28の2）に使う開業日・廃業日の出どころ。開業設定や復元で変わっても追従する
   let businessDateSources = $state.raw<BusinessDateSourcesState>({ status: 'loading' });
-  let bizStartInput = $state('');
-  let bizCloseInput = $state('');
-  // 欄ごとに、変えたかと、変え始めたときに画面が出していた保存済みの値（保存の前にほかの画面での変更と突き合わせる）
-  let startEdited = $state(false);
-  let closeEdited = $state(false);
-  let startBase: unknown = undefined;
-  let closeBase: unknown = undefined;
-  let bizDatesError = $state('');
-  let bizDatesConflict = $state('');
-  let bizDatesSaved = $state(false);
-  function storedDateText(v: StoredBusinessDate | undefined): string {
-    return v?.valid ? String(v.value) : '';
-  }
   $effect(() => {
     const sub = liveQuery(() => readBusinessDateSources()).subscribe({
       next: (sources) => {
         businessDateSources = { status: 'ok', sources };
-        // 入力途中の欄は書き換えない。変えていない欄は保存済みの値に追従させる
-        if (!startEdited) {
-          bizStartInput = storedDateText(sources.settingStart);
-        }
-        if (!closeEdited) {
-          bizCloseInput = storedDateText(sources.settingClose);
-        }
       },
       error: (e: unknown) => {
         businessDateSources = { status: 'error', reason: describeStorageError(e) };
@@ -509,46 +488,6 @@
       ? selectEffectiveBusinessDates(businessDateSources.sources)
       : null,
   );
-  // 欄を変え始めた最初の入力のときに、画面が出している値をそのまま基準にする（読み直すと間の変更を見落とす）
-  function markBusinessDateEdited(field: BusinessDateField): void {
-    bizDatesSaved = false;
-    if (businessDateSources.status !== 'ok') {
-      return;
-    }
-    const { settingStart, settingClose } = businessDateSources.sources;
-    if (field === 'start' && !startEdited) {
-      startBase = settingStart?.value;
-      startEdited = true;
-    }
-    if (field === 'close' && !closeEdited) {
-      closeBase = settingClose?.value;
-      closeEdited = true;
-    }
-  }
-  // 書くのは変えた欄と、保存済みの値が読めない欄（空欄で表示しており、そのまま保存すると消える）
-  function writesBusinessDate(field: BusinessDateField, sources: BusinessDateSources): boolean {
-    return field === 'start'
-      ? startEdited || sources.settingStart?.valid === false
-      : closeEdited || sources.settingClose?.valid === false;
-  }
-  function inputBusinessDate(value: string): StoredBusinessDate | undefined {
-    return value !== '' ? { value, valid: isValidIsoDate(value) } : undefined;
-  }
-  // 書く欄だけを欄の値に置き換えた出どころ
-  function draftBusinessDateSources(sources: BusinessDateSources): BusinessDateSources {
-    const { settingStart, settingClose, ...rest } = sources;
-    const start = writesBusinessDate('start', sources)
-      ? inputBusinessDate(bizStartInput)
-      : settingStart;
-    const close = writesBusinessDate('close', sources)
-      ? inputBusinessDate(bizCloseInput)
-      : settingClose;
-    return {
-      ...rest,
-      ...(start !== undefined ? { settingStart: start } : {}),
-      ...(close !== undefined ? { settingClose: close } : {}),
-    };
-  }
   // 作り直しの途中で止まった年。ここでは示すだけで、元に戻す操作は開業設定の画面で行う
   let interruptedOpeningYears = $state.raw<number[]>([]);
   $effect(() => {
@@ -558,29 +497,6 @@
       },
     });
     return () => sub.unsubscribe();
-  });
-  const bizStartNote = $derived.by(() => {
-    if (businessDateSources.status !== 'ok' || !isValidIsoDate(bizStartInput)) {
-      return '';
-    }
-    const year = Number(bizStartInput.slice(0, 4));
-    return businessDateSources.sources.openingStartByYear.has(year)
-      ? m.settings_business_dates_start_unused()
-      : m.settings_business_dates_start_used({ year });
-  });
-  const bizCloseReopen = $derived.by(() => {
-    if (businessDateSources.status !== 'ok') {
-      return false;
-    }
-    const draft = selectEffectiveBusinessDates(
-      draftBusinessDateSources(businessDateSources.sources),
-    );
-    const close = draft.businessCloseDate;
-    if (close === undefined) {
-      return false;
-    }
-    const start = draft.businessStartDates.filter((d) => d.slice(0, 4) === close.slice(0, 4))[0];
-    return start !== undefined && close < start;
   });
   let pendingFilingType = $state<FilingType | null>(null);
   let confirmingFilingType = $state(false);
@@ -1962,23 +1878,6 @@
     return Array.from({ length: end - start + 1 }, (_, i) => start + i);
   }
 
-  async function hasConfirmedAssetEntries(ids: readonly string[]): Promise<boolean> {
-    const tags = ids.map((id) => `#${String(id).slice(0, 8)}`);
-    if (tags.length === 0) {
-      return false;
-    }
-    const found = await db.journalEntries
-      .filter(
-        (e) =>
-          e.status === 'confirmed' &&
-          e.originalEntryId === undefined &&
-          tags.some((tag) => e.description.includes(tag)) &&
-          ['減価償却', '固定資産除却', '固定資産売却'].some((k) => e.description.includes(k)),
-      )
-      .first();
-    return found !== undefined;
-  }
-
   async function saveLife() {
     const id = lifeEditId;
     if (!id) {
@@ -2045,133 +1944,6 @@
     }
     await commit();
   }
-  // 計算に使う開業日・廃業日のうち変わるものの年
-  function changedBusinessDateYears(
-    before: BusinessDateSelection,
-    after: BusinessDateSelection,
-  ): number[] {
-    const kept = new Set(
-      before.businessStartDates.filter((d) => after.businessStartDates.includes(d)),
-    );
-    const dates = [...before.businessStartDates, ...after.businessStartDates].filter(
-      (d) => !kept.has(d),
-    );
-    if (before.businessCloseDate !== after.businessCloseDate) {
-      for (const d of [before.businessCloseDate, after.businessCloseDate]) {
-        if (d !== undefined) {
-          dates.push(d);
-        }
-      }
-    }
-    return dates.map((d) => Number(d.slice(0, 4)));
-  }
-  // 少額特例の枠は変わった年の償却額を変え、落選した資産の翌年以降の償却額も変える。lifeAffectedYears と同じく今の年まで並べる
-  function businessDateAffectedYears(years: readonly number[]): number[] {
-    const start = Math.min(...years);
-    const end = Math.max(depreciationYear, ledger.currentYear);
-    if (!Number.isInteger(start) || start < 1900) {
-      return [end];
-    }
-    if (start > end) {
-      return [...new Set(years)].sort((a, b) => a - b);
-    }
-    return Array.from({ length: end - start + 1 }, (_, i) => start + i);
-  }
-  // 食い違った欄だけ最新の値に戻す。もう片方の入力は残す
-  function applyBusinessDateConflict(
-    conflicts: BusinessDateField[],
-    stored: Record<BusinessDateField, unknown>,
-  ): void {
-    if (conflicts.includes('start')) {
-      startEdited = false;
-      startBase = undefined;
-      bizStartInput = storedDateText(readStoredBusinessDate(stored.start));
-    }
-    if (conflicts.includes('close')) {
-      closeEdited = false;
-      closeBase = undefined;
-      bizCloseInput = storedDateText(readStoredBusinessDate(stored.close));
-    }
-    bizDatesConflict = m.settings_business_dates_conflict({
-      fields:
-        conflicts.length > 1
-          ? m.settings_business_dates_field_both()
-          : conflicts[0] === 'start'
-            ? m.settings_business_dates_field_start()
-            : m.settings_business_dates_field_close(),
-    });
-  }
-  async function saveBusinessDates() {
-    bizDatesError = '';
-    bizDatesConflict = '';
-    bizDatesSaved = false;
-    if (businessDateSources.status !== 'ok') {
-      return;
-    }
-    const startInput = bizStartInput;
-    const closeInput = bizCloseInput;
-    if (
-      (startInput !== '' && !isValidIsoDate(startInput)) ||
-      (closeInput !== '' && !isValidIsoDate(closeInput))
-    ) {
-      bizDatesError = m.settings_business_dates_input_invalid();
-      return;
-    }
-    const sources = businessDateSources.sources;
-    const writeStart = writesBusinessDate('start', sources);
-    const writeClose = writesBusinessDate('close', sources);
-    // 突き合わせる値：変えた欄は変え始めたときの値、変えていない欄はここで年を数えるのに使う値
-    const expectedStart = startEdited ? startBase : sources.settingStart?.value;
-    const expectedClose = closeEdited ? closeBase : sources.settingClose?.value;
-    const changed = changedBusinessDateYears(
-      selectEffectiveBusinessDates(sources),
-      selectEffectiveBusinessDates(draftBusinessDateSources(sources)),
-    );
-    const save = async (options: { allowedFiledYears: readonly number[] }) => {
-      try {
-        const result = await saveBusinessDateSettings(
-          {
-            start: { value: writeStart ? startInput : undefined, expected: expectedStart },
-            close: { value: writeClose ? closeInput : undefined, expected: expectedClose },
-          },
-          options,
-        );
-        if (result.conflicts.length > 0) {
-          applyBusinessDateConflict(result.conflicts, result.stored);
-          return;
-        }
-        startEdited = false;
-        closeEdited = false;
-        startBase = undefined;
-        closeBase = undefined;
-        bizDatesSaved = true;
-      } catch (e) {
-        bizDatesError = describeStorageError(e);
-      }
-    };
-    // 使われない設定値だけを変えたときは、どの年の計算も変わらない
-    if (changed.length === 0) {
-      await save({ allowedFiledYears: [] });
-      return;
-    }
-    const consent = await filedYearGuard.confirm(businessDateAffectedYears(changed));
-    if (!consent) {
-      return;
-    }
-    const commit = () => save({ allowedFiledYears: consent });
-    if (await hasConfirmedAssetEntries(ledger.fixedAssets.map((a) => a.id))) {
-      pendingConfirm = {
-        title: m.settings_business_dates_confirm_title(),
-        desc: m.settings_business_dates_confirm_desc(),
-        action: m.settings_business_dates_confirm_action(),
-        run: commit,
-      };
-      confirmingDelete = true;
-      return;
-    }
-    await commit();
-  }
-
   function startEditDisposal(a: FixedAsset) {
     disposeEditId = a.id;
     const disposed: unknown = a.disposedDate;
@@ -2852,19 +2624,44 @@
     </div>
   </form>
 
-  <div class="border rounded-lg p-6 bg-card text-card-foreground flex items-center justify-between">
-    <div>
-      <h3 class="text-lg font-semibold">{m.opening_entry_title()}</h3>
-      <p class="text-xs text-muted-foreground">{m.opening_entry_intro()}</p>
+  <section
+    data-testid="business-dates-section"
+    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
+    <h3 class="text-lg font-semibold">{m.opening_entry_title()}</h3>
+    <p class="text-xs text-muted-foreground">{m.opening_entry_intro()}</p>
+    {#if interruptedOpeningYears.length > 0}
+      <p data-testid="settings-interrupted-opening-years" class="text-sm text-warning">
+        {m.opening_interrupted_years({ years: interruptedOpeningYears.join('、') })}
+        <a href="/opening-setup" {@attach link} class="underline">{m.opening_entry_action()}</a>
+      </p>
+    {/if}
+    {#if businessDateSources.status === 'loading'}
+      <p class="text-sm text-muted-foreground">{m.settings_business_dates_loading()}</p>
+    {:else if businessDateSources.status === 'error'}
+      <p class="text-sm text-destructive" role="alert">
+        {m.settings_business_dates_load_failed({ reason: businessDateSources.reason })}
+      </p>
+    {:else}
+      <BusinessDatesSummary sources={businessDateSources.sources} />
+      {#each businessDateSelection?.issues ?? [] as issue (issue.source + issue.value)}
+        {#if issue.source !== 'opening-entry'}
+          <p class="text-xs text-destructive">
+            {new InvalidBusinessDateError(issue.source, issue.value).message}
+          </p>
+        {/if}
+      {/each}
+    {/if}
+    <div class="flex justify-end">
+      <a
+        href="/opening-setup"
+        {@attach link}
+        class="px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90 whitespace-nowrap"
+      >
+        {m.opening_entry_action()}
+      </a>
     </div>
-    <a
-      href="/opening-setup"
-      {@attach link}
-      class="px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90 whitespace-nowrap"
-    >
-      {m.opening_entry_action()}
-    </a>
-  </div>
+  </section>
 
   <section
     bind:this={ctSection}
@@ -3772,127 +3569,6 @@
       {/if}
     </section>
   {/if}
-
-  <section
-    data-testid="business-dates-section"
-    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
-  >
-    <h3 class="text-lg font-semibold">{m.settings_business_dates_title()}</h3>
-    <p class="text-xs text-muted-foreground">{m.settings_business_dates_intro()}</p>
-    {#if interruptedOpeningYears.length > 0}
-      <p data-testid="settings-interrupted-opening-years" class="text-sm text-warning">
-        {m.opening_interrupted_years({ years: interruptedOpeningYears.join('、') })}
-        <a href="/opening-setup" {@attach link} class="underline">{m.opening_entry_action()}</a>
-      </p>
-    {/if}
-    {#if businessDateSources.status === 'loading'}
-      <p class="text-sm text-muted-foreground">{m.settings_business_dates_loading()}</p>
-    {:else if businessDateSources.status === 'error'}
-      <p class="text-sm text-destructive" role="alert">
-        {m.settings_business_dates_load_failed({ reason: businessDateSources.reason })}
-      </p>
-    {:else}
-      {const sources = $derived(businessDateSources.sources)}
-      <div class="space-y-1">
-        <h4 class="text-sm font-medium">{m.settings_business_dates_effective_title()}</h4>
-        {#if businessDateSelection && businessDateSelection.startSources.length > 0}
-          <ul class="text-sm space-y-0.5 tabular-nums">
-            {#each businessDateSelection.startSources as src (src.year)}
-              <li>
-                {m.settings_business_dates_effective_row({
-                  year: src.year,
-                  date: src.date,
-                  source:
-                    src.source === 'setting'
-                      ? m.settings_business_dates_source_setting()
-                      : m.settings_business_dates_source_opening_entry(),
-                })}
-              </li>
-            {/each}
-          </ul>
-        {:else}
-          <p class="text-sm text-muted-foreground">
-            {m.settings_business_dates_effective_none()}
-          </p>
-        {/if}
-        {#each sources.invalidOpeningDates as value, i (i)}
-          <p class="text-xs text-destructive">
-            {m.settings_business_dates_opening_entry_unreadable({ value: value.slice(0, 40) })}
-          </p>
-        {/each}
-      </div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <label class="block">
-          <span class="text-xs text-muted-foreground">
-            {m.settings_business_dates_start_label()}
-          </span>
-          <input
-            type="date"
-            name="businessStartDateSetting"
-            autocomplete="off"
-            bind:value={bizStartInput}
-            oninput={() => markBusinessDateEdited('start')}
-            class="mt-1 block px-3 h-10 bg-background border rounded text-foreground text-sm tabular-nums supports-[-webkit-touch-callout:none]:appearance-none supports-[-webkit-touch-callout:none]:w-40 [&::-webkit-date-and-time-value]:text-left"
-          />
-          {#if sources.settingStart && !sources.settingStart.valid}
-            <span class="block mt-1 text-xs text-destructive">
-              {m.settings_business_dates_stored_unreadable({
-                value: String(sources.settingStart.value).slice(0, 40),
-              })}
-            </span>
-          {/if}
-          {#if bizStartNote}
-            <span class="block mt-1 text-xs text-muted-foreground">{bizStartNote}</span>
-          {/if}
-        </label>
-        <label class="block">
-          <span class="text-xs text-muted-foreground">
-            {m.settings_business_dates_close_label()}
-          </span>
-          <input
-            type="date"
-            name="businessCloseDateSetting"
-            autocomplete="off"
-            bind:value={bizCloseInput}
-            oninput={() => markBusinessDateEdited('close')}
-            class="mt-1 block px-3 h-10 bg-background border rounded text-foreground text-sm tabular-nums supports-[-webkit-touch-callout:none]:appearance-none supports-[-webkit-touch-callout:none]:w-40 [&::-webkit-date-and-time-value]:text-left"
-          />
-          {#if sources.settingClose && !sources.settingClose.valid}
-            <span class="block mt-1 text-xs text-destructive">
-              {m.settings_business_dates_stored_unreadable({
-                value: String(sources.settingClose.value).slice(0, 40),
-              })}
-            </span>
-          {/if}
-          {#if bizCloseReopen}
-            <span class="block mt-1 text-xs text-muted-foreground">
-              {m.settings_business_dates_close_reopen()}
-            </span>
-          {/if}
-        </label>
-      </div>
-      <div class="flex flex-wrap items-center justify-end gap-2">
-        {#if bizDatesError}
-          <span class="text-xs text-destructive">{bizDatesError}</span>
-        {/if}
-        {#if bizDatesConflict}
-          <span data-testid="business-dates-conflict" class="text-xs text-destructive">
-            {bizDatesConflict}
-          </span>
-        {/if}
-        {#if bizDatesSaved}
-          <span class="text-xs text-success">{m.settings_basic_saved()}</span>
-        {/if}
-        <button
-          type="button"
-          onclick={saveBusinessDates}
-          class="px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90"
-        >
-          {m.settings_action_save()}
-        </button>
-      </div>
-    {/if}
-  </section>
 
   <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
     <h3 class="text-lg font-semibold">{m.settings_asset_title()}</h3>
