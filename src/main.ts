@@ -2,6 +2,7 @@ import './lib/preview-platform-init';
 import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
+import { backup } from './stores/backup.svelte';
 import { db, ensureAccountsForYears, seedAndReconcileAccounts } from './db';
 import { startupAccountYears } from './db/year-accounts';
 import { uniqueIndexKeys } from './db/unique-index-keys';
@@ -30,6 +31,7 @@ async function start(): Promise<void> {
   const currentYear = await getSetting('currentYear');
   const entryYears = await uniqueIndexKeys(db.journalEntries.orderBy('year'));
   await ensureAccountsForYears(startupAccountYears(currentYear, entryYears));
+  backup.watchChanges();
   mount(App, {
     target: document.getElementById('app')!,
   });

@@ -471,6 +471,19 @@ const TABLE_FIELDS: ReadonlyMap<string, Fields> = new Map<string, Fields>([
     ],
   ],
   [
+    'frequentItems',
+    [
+      req('id', strNE),
+      req('name', str),
+      req('accountCode', str),
+      opt('paymentAccountCode', str),
+      opt('taxRate', enumOf<0 | 0.08 | 0.1>()([0, 0.08, 0.1])),
+      opt('amount', dec),
+      req('createdAt', num),
+      req('updatedAt', num),
+    ],
+  ],
+  [
     'reportSnapshots',
     [
       req('id', str),
@@ -779,6 +792,17 @@ const SETTING_VALUES: ReadonlyMap<string, Spec> = new Map<string, Spec>([
     ),
   ],
   ['customCsvFormatsEnabled', bool],
+  // 知らない業種の id で復元が止まらないよう、industries は列挙にしない。
+  [
+    'accountProfile',
+    obj(
+      req('industries', arr(str)),
+      opt('stock', bool),
+      opt('staff', bool),
+      opt('bills', bool),
+      opt('loans', bool),
+    ),
+  ],
   ['aiEngine', enumOf<AiEngine>()(['gemini', 'openai-compatible', 'apple-ai', 'chrome-ai'])],
   ['geminiModel', str],
   ['openaiBaseUrl', str],

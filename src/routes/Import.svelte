@@ -61,7 +61,7 @@
   const builtinFormats = $derived(csvFormats.available.filter((f) => f.origin !== 'custom'));
   const customFormats = $derived(csvFormats.available.filter((f) => f.origin === 'custom'));
   const knownAccount = $derived(
-    currentParser ? ledger.accounts.find((a) => a.code === currentParser.accountCode) : null,
+    currentParser ? ledger.allAccounts.find((a) => a.code === currentParser.accountCode) : null,
   );
   const knownSubAccounts = $derived(
     currentParser ? ledger.subAccountsFor(currentParser.accountCode) : [],

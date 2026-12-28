@@ -74,7 +74,7 @@
     custom && !collides && collidesWithAny(model.displayName, otherCustomNames, skeleton),
   );
   const named = $derived(model.headerMode !== 'none');
-  const selectedAccount = $derived(ledger.accounts.find((a) => a.code === model.accountCode));
+  const selectedAccount = $derived(ledger.allAccounts.find((a) => a.code === model.accountCode));
 
   function problemsAt(path: string): string[] {
     return problems.filter((p) => p.path === path).map((p) => problemText(p, snapshot));
@@ -336,7 +336,7 @@
           <span class={captionClass}>{m.csv_format_field_account()}</span>
           <AccountSelect
             bind:value={model.accountCode}
-            groups={ledger.groupedAccounts()}
+            groups={ledger.selectableGroupedAccounts()}
             placeholder={m.csv_format_account_placeholder()}
             name="csvFormatAccountCode"
             ariaLabel={m.csv_format_field_account()}
@@ -356,7 +356,7 @@
             </p>
           {/if}
           <p class={captionClass}>{m.csv_format_account_hint()}</p>
-          {#if model.accountCode !== '' && !ledger.accounts.some((a) => a.code === model.accountCode)}
+          {#if model.accountCode !== '' && !ledger.allAccounts.some((a) => a.code === model.accountCode)}
             <p
               class="text-xs text-amber-700 [@media_screen_and_(prefers-color-scheme:dark)]:text-amber-400"
             >

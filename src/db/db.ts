@@ -9,6 +9,7 @@ import type {
   Budget,
   CsvFormatRecord,
   FixedAsset,
+  FrequentItem,
   ImportBatch,
   Invoice,
   InventoryItem,
@@ -42,6 +43,7 @@ class AoikoDB extends Dexie {
   // 支援のスタンプ帳。バックアップには含めない（backup/parts.ts の DEVICE_ONLY_TABLES）。
   stamps!: Table<Stamp, string>;
   csvFormats!: Table<CsvFormatRecord, string>;
+  frequentItems!: Table<FrequentItem, string>;
 
   constructor() {
     // Dexie のクエリキャッシュを使うと、科目を書き換えたあとの再実行でライブクエリの追跡が切れ、
@@ -161,6 +163,10 @@ class AoikoDB extends Dexie {
     // 利用者が作った CSV 形式と、編集した組み込み形式。表を足すだけなので移行は要らない。
     this.version(13).stores({
       csvFormats: 'id',
+    });
+    // よく使う項目。表を足すだけなので移行は要らない。
+    this.version(14).stores({
+      frequentItems: 'id, name',
     });
   }
 }

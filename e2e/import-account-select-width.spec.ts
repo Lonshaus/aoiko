@@ -1,12 +1,35 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
-import { acceptDisclaimer } from './helpers';
+import { acceptDisclaimer, setProcessingYear } from './helpers';
 // ブラウザ標準の矢印が取る幅
 const ARROW_PX = 24;
+// 名前が最も長い科目（5810）は初めは非表示のため、手動で有効にした状態にする
+async function activateLongestAccount(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('aoiko');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction('accounts', 'readwrite');
+          const store = tx.objectStore('accounts');
+          const request = store.get(['5810', 2026]);
+          request.onsuccess = () => store.put({ ...request.result, isActive: true });
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      }),
+  );
+}
 
 async function loadSample(page: Page): Promise<Locator> {
   await page.goto('/');
   await acceptDisclaimer(page);
+  await setProcessingYear(page, 2026);
+  await activateLongestAccount(page);
   await page.goto('/import');
   await page.locator('[name=importParser]').selectOption('sbi-shinsei');
   await page

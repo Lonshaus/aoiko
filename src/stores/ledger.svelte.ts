@@ -5,12 +5,16 @@ import { uniqueIndexKeys } from '../db/unique-index-keys';
 import { D, type Decimal } from '../lib/decimal';
 import { readStoredAmount } from '../lib/amount-input';
 import { countsTowardTotals, plContribution } from '../domain/journal';
+import { isAccountVisible, readAccountProfile } from '../domain/account-visibility';
+import { loadReferencedCodes } from '../domain/account-references';
+import { groupByCategory, isOfferedFor, type AccountGroup } from '../domain/account-groups';
 // 現状の勘定科目スキーマは 2026 年分のみ。年度セレクタ／翌年分スキーマ追加までの既定値。
 const DEFAULT_YEAR = 2026;
 import type {
   Account,
-  AccountCategory,
+  AccountProfile,
   FixedAsset,
+  FrequentItem,
   IncomeType,
   InventoryItem,
   JournalEntry,
@@ -19,21 +23,7 @@ import type {
   Vendor,
 } from '../db/types';
 
-const CATEGORY_ORDER: AccountCategory[] = ['asset', 'liability', 'equity', 'revenue', 'expense'];
-
-const CATEGORY_LABEL: Record<AccountCategory, string> = {
-  asset: '資産',
-  liability: '負債',
-  equity: '純資産',
-  revenue: '収益',
-  expense: '費用',
-};
-
-export interface AccountGroup {
-  category: AccountCategory;
-  label: string;
-  items: Account[];
-}
+export type { AccountGroup };
 
 interface LedgerRowSide {
   code: string;
@@ -119,11 +109,28 @@ function emptyOverview(): MonthlyOverview {
     unreadableCount: 0,
   };
 }
+// 科目・プロフィール・使用状況を 1 回の読み取りにまとめ、途中の状態が画面に出ないようにする。
+async function loadAccountLists(year: number) {
+  const all = (await loadAccountsForYear(year)).sort((a, b) => (a.code < b.code ? -1 : 1));
+  const profile = readAccountProfile((await db.settings.get('accountProfile'))?.value);
+  const referencedCodes = await loadReferencedCodes(all, [profile]);
+  return {
+    all,
+    profile,
+    visible: all.filter((a) => isAccountVisible(a, { profile, referencedCodes })),
+    selectable: all.filter((a) => a.isActive !== false),
+  };
+}
 // Dexie の liveQuery を Svelte 5 のルーンへ橋渡しするシングルトン。
 // SPA のライフサイクル全体で生存するので unsubscribe は不要。
 class LedgerStore {
+  // 選択肢に出す科目
   accounts = $state<Account[]>([]);
   allAccounts = $state<Account[]>([]);
+  // 利用者が切っていない科目すべて。AI の分類候補はプロフィールで絞らない
+  selectableAccounts = $state<Account[]>([]);
+  accountProfile = $state<AccountProfile | undefined>(undefined);
+  frequentItems = $state<FrequentItem[]>([]);
   subAccounts = $state<SubAccount[]>([]);
   vendors = $state<Vendor[]>([]);
   parserRules = $state<ParserRule[]>([]);
@@ -188,6 +195,12 @@ class LedgerStore {
         },
       ),
       this.sub(
+        () => db.frequentItems.orderBy('name').toArray(),
+        (v) => {
+          this.frequentItems = v;
+        },
+      ),
+      this.sub(
         () => db.inventoryItems.orderBy('name').toArray(),
         (v) => {
           this.inventoryItems = v;
@@ -246,11 +259,14 @@ class LedgerStore {
     }
     const year = this.currentYear;
     this.yearSubs = [
+      // Dexie は async 関数の querier だけ、await をまたいで読み取りを追跡する
       this.sub(
-        async () => (await loadAccountsForYear(year)).sort((a, b) => (a.code < b.code ? -1 : 1)),
+        async () => await loadAccountLists(year),
         (v) => {
-          this.allAccounts = v;
-          this.accounts = v.filter((a) => a.isActive !== false);
+          this.allAccounts = v.all;
+          this.accounts = v.visible;
+          this.selectableAccounts = v.selectable;
+          this.accountProfile = v.profile;
         },
       ),
       this.sub(
@@ -273,19 +289,11 @@ class LedgerStore {
   }
 
   groupedAccounts(incomeType: IncomeType = 'business'): AccountGroup[] {
-    const byCategory = new Map<AccountCategory, Account[]>();
-    for (const a of this.accounts) {
-      if ((a.incomeType ?? 'business') !== incomeType) {
-        continue;
-      }
-      const arr = byCategory.get(a.category) ?? [];
-      arr.push(a);
-      byCategory.set(a.category, arr);
-    }
-    return CATEGORY_ORDER.flatMap((cat) => {
-      const items = byCategory.get(cat);
-      return items ? [{ category: cat, label: CATEGORY_LABEL[cat], items }] : [];
-    });
+    return groupByCategory(this.accounts.filter((a) => isOfferedFor(a, incomeType)));
+  }
+  // 登録用の欄は、まだ使っていない非表示の科目も選べるようにする。
+  selectableGroupedAccounts(): AccountGroup[] {
+    return groupByCategory(this.selectableAccounts.filter((a) => isOfferedFor(a, 'business')));
   }
 
   private async computeRecentRows(year: number): Promise<LedgerRow[]> {

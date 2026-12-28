@@ -11,6 +11,7 @@
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
   import { allowFiledYearWriteInThisTransaction } from '../db/filed-year-guard';
   import { ledger } from '../stores/ledger.svelte';
+  import { withCurrentAccount } from '../domain/account-groups';
   import { analysis } from '../stores/analysis.svelte';
   import { orderDraft, type PreparedOrder, type ReviewItem } from '../stores/order-draft.svelte';
   import type { JournalLine } from '../db/types';
@@ -498,7 +499,7 @@
             name="orderPaymentAccount"
             class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
           >
-            {#each accountGroups as group (group.category)}
+            {#each withCurrentAccount(accountGroups, draft.paymentAccount, ledger.allAccounts) as group (group.category)}
               <optgroup label={group.label}>
                 {#each group.items as a (a.code)}
                   <option value={a.code}>{a.code} {a.name}</option>

@@ -1221,6 +1221,7 @@ describe('区分ごとの復元', () => {
       },
     },
     customCsvFormatsEnabled: true,
+    accountProfile: { industries: ['it'], stock: true, staff: false, loans: true },
     aiEngine: 'openai-compatible',
     geminiModel: 'gemini-x',
     openaiBaseUrl: 'http://localhost:11434/v1',
@@ -1257,6 +1258,16 @@ describe('区分ごとの復元', () => {
     await db.parserRules.add(rule);
     await db.importBatches.add(batch);
     await db.csvFormats.add(csvFormat);
+    await db.frequentItems.add({
+      id: 'fi1',
+      name: '事務所の家賃',
+      accountCode: '5260',
+      paymentAccountCode: '1130',
+      taxRate: 0.1,
+      amount: '80000',
+      createdAt: 1,
+      updatedAt: 2,
+    });
     await db.attachments.add({
       id: 'at1',
       entryId: 'e1',

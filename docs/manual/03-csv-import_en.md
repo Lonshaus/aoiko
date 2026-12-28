@@ -133,6 +133,7 @@ If you set up a Gemini API key or an OpenAI-compatible endpoint in [01. Initial 
 - Badges **"AI↑"** / **"AI↓"** indicate confidence
 
 > - **What's sent**: CSV row text (amount, description) + list of accounts
+> - **Accounts sent**: accounts hidden by your account display settings are still candidates. Accounts whose "Active" box you switched off by hand are not
 > - **Where it goes**: the selected engine (`generativelanguage.googleapis.com` for Gemini, your baseURL for local)
 > - **Confirmation**: a pre-send dialog is shown for cloud engines (with a "Don't ask again" option)
 

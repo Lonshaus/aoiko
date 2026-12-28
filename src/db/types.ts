@@ -119,6 +119,25 @@ export interface Account {
   isActive?: boolean;
   incomeType?: IncomeType;
 }
+// industries は業種の id。質問の欄は未回答なら持たない。
+export interface AccountProfile {
+  industries: string[];
+  stock?: boolean;
+  staff?: boolean;
+  bills?: boolean;
+  loans?: boolean;
+}
+// 利用者が登録する記帳のひな形。仕訳とは別で、選んでも保存するまで帳簿は変わらない。
+export interface FrequentItem {
+  id: string;
+  name: string;
+  accountCode: string;
+  paymentAccountCode?: string;
+  taxRate?: number;
+  amount?: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface SubAccount {
   id: string;

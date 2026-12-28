@@ -176,6 +176,8 @@ beforeEach(async () => {
   await db.delete();
   await db.open();
   vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(ACCOUNTS);
+  vi.spyOn(ledger, 'selectableAccounts', 'get').mockReturnValue(ACCOUNTS);
+  vi.spyOn(ledger, 'allAccounts', 'get').mockReturnValue(ACCOUNTS);
   importDraft.selectedParserName = parser.name;
   await setSetting('aiEngine', 'openai-compatible');
   await setSetting('openaiBaseUrl', 'http://127.0.0.1:41741/v1');
