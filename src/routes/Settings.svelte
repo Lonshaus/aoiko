@@ -5527,7 +5527,7 @@
         bind:value={hoRatioAccount}
         name="homeOfficeAccount"
         aria-label={m.journal_form_account_select()}
-        class="px-3 h-9 bg-background border rounded text-foreground text-sm"
+        class="min-w-0 max-w-full px-3 h-9 bg-background border rounded text-foreground text-sm"
       >
         <option value="">{m.journal_form_account_select()}</option>
         {#each expenseAccounts as a (a.code)}

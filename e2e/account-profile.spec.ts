@@ -11,8 +11,8 @@ test('業種を選んで適用し、項目を登録して記帳する', async ({
   await expect(debit.locator('option[value="1530"]')).toHaveCount(0);
 
   await page.getByRole('link', { name: '勘定科目の設定を開く' }).click();
-  await page.locator('[name="profileIndustry-design"]').check();
-  await page.getByRole('button', { name: '変更を確認' }).click();
+  await choose(page.locator('[name="profileIndustry-design"]'));
+  await page.getByRole('button', { name: '変更を確認' }).press('Enter');
   await expect(page.getByTestId('account-profile-appear')).toContainText('1530 開業費');
   await page.getByRole('button', { name: '適用' }).click();
   await expect(page.getByText('保存しました。')).toBeVisible();
@@ -46,6 +46,11 @@ test('業種を選んで適用し、項目を登録して記帳する', async ({
   await expect(page.getByText('開業前の名刺代').last()).toBeVisible();
   await expect(debit.locator('option[value="1530"]')).toHaveCount(1);
 });
+// 設定画面は読み込みの途中で下へずれ、クリックだと外れることがあるため、キーボードで操作する。
+async function choose(control: Locator): Promise<void> {
+  await control.press('Space');
+  await expect(control).toBeChecked();
+}
 
 async function seed(page: Page): Promise<void> {
   await page.evaluate(
@@ -120,11 +125,23 @@ async function overflowing(container: Locator): Promise<string[]> {
     return outside;
   });
 }
-
-async function pageOverflow(page: Page): Promise<number> {
-  return page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  );
+// ページが横にはみ出していれば、その幅と、画面の右端より外へ出ている部品を返す。
+async function pageOverflow(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const root = document.documentElement;
+    const over = root.scrollWidth - root.clientWidth;
+    if (over <= 0) {
+      return [];
+    }
+    const outside = Array.from(document.querySelectorAll('main *'))
+      .map((el) => ({ el, right: el.getBoundingClientRect().right }))
+      .filter(({ right }) => right > root.clientWidth + 0.5)
+      .map(({ el, right }) => {
+        const label = el.getAttribute('name') ?? el.textContent?.trim().slice(0, 20) ?? '';
+        return `${el.tagName} ${label} ${Math.round(right)}`;
+      });
+    return [`page +${over}`, ...outside];
+  });
 }
 
 for (const locale of ['ja', 'en', 'zh-TW']) {
@@ -145,18 +162,18 @@ for (const locale of ['ja', 'en', 'zh-TW']) {
       await page.goto('/settings');
       const profile = page.getByTestId('account-profile');
       for (const industry of ['it', 'retail', 'food']) {
-        await profile.locator(`[name="profileIndustry-${industry}"]`).check();
+        await choose(profile.locator(`[name="profileIndustry-${industry}"]`));
       }
-      await profile.locator('[name="profileQuestion-loans"][value="no"]').check();
-      await profile.locator('[name="profileQuestion-bills"][value="yes"]').check();
-      await profile.locator('button').first().click();
+      await choose(profile.locator('[name="profileQuestion-loans"][value="no"]'));
+      await choose(profile.locator('[name="profileQuestion-bills"][value="yes"]'));
+      await profile.locator('button').first().press('Enter');
       await expect(profile.getByTestId('account-profile-preview')).toBeVisible();
       expect(await overflowing(profile)).toEqual([]);
       const itemForm = page.getByTestId('frequent-item-form');
       const items = page.locator('section').filter({ has: itemForm });
       await expect(items.locator('li')).toHaveCount(1);
       expect(await overflowing(items)).toEqual([]);
-      expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+      expect(await pageOverflow(page)).toEqual([]);
 
       await page.goto('/journal');
       await page.getByRole('cell', { name: '横幅の確認' }).click();
@@ -172,3 +189,17 @@ for (const locale of ['ja', 'en', 'zh-TW']) {
     });
   }
 }
+
+test('家事按分の科目欄は、狭い画面でも枠の中に収まる', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', '長い科目名で欄が広がるかを、ブラウザ 1 つだけで測る');
+  await page.setViewportSize({ width: 280, height: 900 });
+  await page.goto('/');
+  await acceptDisclaimer(page);
+  await page.goto('/settings');
+  const select = page.locator('select[name="homeOfficeAccount"]');
+  await expect(select.locator('option[value="5810"]')).toHaveCount(1);
+  const over = await select.evaluate(
+    (el) => el.getBoundingClientRect().right - el.closest('form')!.getBoundingClientRect().right,
+  );
+  expect(over).toBeLessThanOrEqual(0.5);
+});
