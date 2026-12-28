@@ -30,7 +30,13 @@ import {
 } from '../backup/schedule';
 import { todayISO } from '../lib/date';
 import { saveFile } from '../lib/save-file';
-import { normalizeAutoBackupParts, type BackupPartId } from '../backup/parts';
+import {
+  BACKUP_PART_IDS,
+  BACKUP_PART_SETTING_KEYS,
+  BACKUP_PART_TABLES,
+  normalizeAutoBackupParts,
+  type BackupPartId,
+} from '../backup/parts';
 // 証憑写真を含めないときに実体の代わりに渡す。
 async function* noAttachments<T>(): AsyncGenerator<T> {}
 
@@ -80,7 +86,6 @@ class BackupManager {
   private adapter: BackupAdapter | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private subs: Subscription[] = [];
-  private skipFirstAutoBackup = true;
   // writing 中に来た要求を1件だけ覚えておき、書込完了後に追い掛けて再実行する
   private backupPending = false;
   // タイムアウトの後も裏で走り続けている掃除がある間は次を重ねない
@@ -96,28 +101,48 @@ class BackupManager {
       this.lastError = describeStorageError(e);
       this.status = 'error';
     });
-    // 仕訳・明細・取引先・固定資産の変更を購読し、デバウンスでバックアップ
-    this.subs.push(
-      liveQuery(async () => ({
-        e: await db.journalEntries.count(),
-        l: await db.journalLines.count(),
-        v: await db.vendors.count(),
-        a: await db.fixedAssets.count(),
-      })).subscribe({
-        next: () => {
-          if (this.skipFirstAutoBackup) {
-            this.skipFirstAutoBackup = false;
-            return;
-          }
-          this.scheduleBackup();
-        },
-        error: (e: unknown) => {
-          this.lastError = e instanceof Error ? e.message : String(e);
-          this.status = 'error';
-        },
-      }),
-    );
   }
+  // 自動保存の対象の変更を区分ごとに購読する。起動処理の書き込みで保存しないよう、それが済んでから呼ぶ。
+  watchChanges(): void {
+    if (this.subs.length > 0) {
+      return;
+    }
+    for (const part of BACKUP_PART_IDS) {
+      let first = true;
+      this.subs.push(
+        liveQuery(async () => {
+          for (const table of BACKUP_PART_TABLES[part]) {
+            await db.table(table).count();
+          }
+          const keys = BACKUP_PART_SETTING_KEYS[part];
+          if (keys.length > 0) {
+            // where().anyOf() はキーの範囲全体を監視し、backup() が書くキーに反応して止まらなくなる
+            await db.settings.bulkGet([...keys]);
+          }
+        }).subscribe({
+          next: () => {
+            if (first) {
+              first = false;
+              return;
+            }
+            void this.scheduleIfSelected(part).catch(this.reportWatchError);
+          },
+          error: this.reportWatchError,
+        }),
+      );
+    }
+  }
+
+  private async scheduleIfSelected(part: BackupPartId): Promise<void> {
+    if ((await autoBackupParts()).has(part)) {
+      this.scheduleBackup();
+    }
+  }
+
+  private reportWatchError = (e: unknown): void => {
+    this.lastError = e instanceof Error ? e.message : String(e);
+    this.status = 'error';
+  };
   // 永続化ストレージはアダプタに関係なく要求する。IndexedDB（帳簿本体）が
   // 破棄対象かどうかの話であり、FSA を使える環境でも同じく必要。
   // Firefox の persist() は利用者が許可の確認に答えるまで返らないため、完了を待たずに実行する。

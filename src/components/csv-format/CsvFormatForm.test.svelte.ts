@@ -160,6 +160,10 @@ beforeEach(async () => {
   vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(
     ACCOUNTS_2026.filter((a) => a.isActive !== false),
   );
+  vi.spyOn(ledger, 'selectableAccounts', 'get').mockReturnValue(
+    ACCOUNTS_2026.filter((a) => a.isActive !== false),
+  );
+  vi.spyOn(ledger, 'allAccounts', 'get').mockReturnValue(ACCOUNTS_2026);
   onsave = vi.fn(async () => null);
   ondiscard = vi.fn();
   onsaveasnew = vi.fn(async () => null);

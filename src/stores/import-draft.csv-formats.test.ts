@@ -136,6 +136,8 @@ beforeEach(async () => {
   await db.delete();
   await db.open();
   vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(LEDGER_ACCOUNTS);
+  vi.spyOn(ledger, 'selectableAccounts', 'get').mockReturnValue(LEDGER_ACCOUNTS);
+  vi.spyOn(ledger, 'allAccounts', 'get').mockReturnValue(LEDGER_ACCOUNTS);
   vi.mocked(parserA.parse).mockClear();
   reportMissing.mockReset();
   reportMissing.mockReturnValue([]);
@@ -162,6 +164,8 @@ afterEach(async () => {
   analysis.unseen = {};
   analysis.notices = [];
   ledger.accounts = [];
+  ledger.selectableAccounts = [];
+  ledger.allAccounts = [];
   vi.restoreAllMocks();
   await db.delete();
 });

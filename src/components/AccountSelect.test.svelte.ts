@@ -1,8 +1,9 @@
-import { describe, expect, it, afterEach } from 'vitest';
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import { mount, unmount, flushSync, type ComponentProps } from 'svelte';
 import AccountSelect from './AccountSelect.svelte';
 import type { AccountGroup } from '../stores/ledger.svelte';
 import type { Account } from '../db/types';
+import { ledger } from '../stores/ledger.svelte';
 
 function makeAccount(code: string, name: string, category: Account['category']): Account {
   return { code, year: 2026, name, category, displayOrder: 0 };
@@ -161,5 +162,29 @@ describe('AccountSelect', () => {
     });
     expect(select.hasAttribute('aria-invalid')).toBe(false);
     expect(select.hasAttribute('aria-describedby')).toBe(false);
+  });
+});
+
+describe('AccountSelect: 一覧に無い科目の値', () => {
+  const hidden = makeAccount('504', '貸倒金', 'expense');
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([false, true])('科目名を区分の中に出す（開いた後：%s）', (open) => {
+    vi.spyOn(ledger, 'allAccounts', 'get').mockReturnValue([
+      ...groups.flatMap((g) => g.items),
+      hidden,
+    ]);
+    const select = mountSelect({ value: '504', groups, placeholder: '選択' });
+    if (open) {
+      select.dispatchEvent(new Event('focus'));
+      flushSync();
+      expect(select.querySelector('optgroup[label="費用"] option[value="504"]')).not.toBeNull();
+    }
+    const option = select.querySelector<HTMLOptionElement>('option[value="504"]')!;
+    expect(option.textContent?.trim()).toBe('504 貸倒金');
+    expect(select.value).toBe('504');
   });
 });

@@ -46,8 +46,14 @@ for (const locale of ['ja', 'zh-TW', 'en']) {
             const open = indexedDB.open('aoiko');
             open.onerror = () => reject(open.error);
             open.onsuccess = () => {
-              const tx = open.result.transaction('inventoryItems', 'readwrite');
+              const tx = open.result.transaction(['inventoryItems', 'settings'], 'readwrite');
               tx.objectStore('inventoryItems').put({ id: 'long-item', name });
+              // 仕入（5020）は、仕入があると回答した帳簿で選べる
+              tx.objectStore('settings').put({
+                key: 'accountProfile',
+                value: { industries: [], stock: true },
+                updatedAt: 1,
+              });
               tx.oncomplete = () => {
                 open.result.close();
                 resolve();

@@ -75,7 +75,7 @@ There's no method to choose between. Pick a destination folder once, and everyth
 4. **"Allow"** on the access-permission dialog
 5. On success, the **"Folder"** field in Settings shows the folder you chose and **"Status"** reads **"✓ OK"**
 
-From then on, on every entry add/edit, the items you chose under [§ 3-6, "Items to include in backups"](#3-6-items-to-include-in-backups) are written automatically. Instead of a zip, it's written as loose files: one snapshot (JSON) per backup under `snapshots/`, and, when "Receipt photos" is selected, receipt photos ([02. § 1-7](02-journal_en.md#1-7-attaching-a-receipt-photo)) under `attachments/`, each named by the SHA-256 of its content. A photo stored once is reused wherever it's attached, so pasting the same photo into several entries doesn't duplicate it, and a photo that hasn't changed is never rewritten by a later backup.
+From then on, whenever data you chose under [§ 3-6, "Items to include in backups"](#3-6-items-to-include-in-backups) is added, edited, or deleted (not only journal entries), the chosen items are written automatically. Instead of a zip, it's written as loose files: one snapshot (JSON) per backup under `snapshots/`, and, when "Receipt photos" is selected, receipt photos ([02. § 1-7](02-journal_en.md#1-7-attaching-a-receipt-photo)) under `attachments/`, each named by the SHA-256 of its content. A photo stored once is reused wherever it's attached, so pasting the same photo into several entries doesn't duplicate it, and a photo that hasn't changed is never rewritten by a later backup.
 
 > **Google Drive / iCloud / Dropbox integration tip**: if the FSA folder you chose is on a cloud-synced path, this effectively gives you cloud backup. Example: `~/Google Drive/My Drive/aoiko-backup/` → local writes auto-sync to Google Drive.
 >
@@ -89,7 +89,7 @@ From then on, on every entry add/edit, the items you chose under [§ 3-6, "Items
 3. Choose **any location**
 4. On success, the **"Folder"** field in Settings shows the folder you chose and **"Status"** reads **"✓ OK"**
 
-From then on, on every entry add/edit, the items you chose under [§ 3-4, "Items to include in backups"](#3-4-items-to-include-in-backups) are written automatically. Instead of a zip, it's written as loose files: one snapshot (JSON) per backup under `snapshots/`, and, when "Receipt photos" is selected, receipt photos ([02. § 1-7](02-journal_en.md#1-7-attaching-a-receipt-photo)) under `attachments/`, each named by the SHA-256 of its content. A photo stored once is reused wherever it's attached, so pasting the same photo into several entries doesn't duplicate it, and a photo that hasn't changed is never rewritten by a later backup.
+From then on, whenever data you chose under [§ 3-4, "Items to include in backups"](#3-4-items-to-include-in-backups) is added, edited, or deleted (not only journal entries), the chosen items are written automatically. Instead of a zip, it's written as loose files: one snapshot (JSON) per backup under `snapshots/`, and, when "Receipt photos" is selected, receipt photos ([02. § 1-7](02-journal_en.md#1-7-attaching-a-receipt-photo)) under `attachments/`, each named by the SHA-256 of its content. A photo stored once is reused wherever it's attached, so pasting the same photo into several entries doesn't duplicate it, and a photo that hasn't changed is never rewritten by a later backup.
 
 > **Cloud-sync folder tip**: if the folder you chose is on a cloud-synced path, this effectively gives you cloud backup. Example: choose `iCloud Drive/aoiko-backup/` → the written JSON auto-syncs to iCloud.
 <!-- /only -->
@@ -100,7 +100,7 @@ From then on, on every entry add/edit, the items you chose under [§ 3-4, "Items
 On non-FSA browsers, the only option is **OPFS**. OPFS is **a private storage area managed internally by the browser** — you cannot inspect it from Finder or Explorer.
 
 OPFS backup:
-- Written automatically (same trigger as FSA — every entry update)
+- Written automatically (same trigger as FSA — any change to the data you chose, not only journal entries)
 - Browser site-data clear **wipes OPFS** along with IndexedDB
 - It **does not protect against device or browser loss**, which is a backup's real purpose
 
@@ -158,9 +158,9 @@ Under **Settings > Backup > "Items to include in backups"**, choose what automat
 
 | Item | Contents | Default |
 |---|---|---|
-| **Bookkeeping data** | Journal entries, accounts, vendors, fixed assets, deductions, budgets, receivables and payables, invoices, import rules, CSV formats, and more | Always on (cannot be unchecked) |
+| **Bookkeeping data** | Journal entries, accounts, vendors, fixed assets, deductions, budgets, receivables and payables, invoices, import rules, CSV formats, frequent items, and more | Always on (cannot be unchecked) |
 | **Receipt photos** | Available only together with bookkeeping data | Included |
-| **Business and filing settings** | Working year, filing method, consumption tax, business details, home-office ratios, and more | Included |
+| **Business and filing settings** | Working year, filing method, consumption tax, business details, home-office ratios, account display, and more | Included |
 | **AI and external sending settings** | AI engine, endpoint, models, and receipt reading method | Included |
 | **API keys** | Gemini and OpenAI-compatible API keys | Not included |
 | **Filer info (user identification number, name, place for tax payment, address, business office location, tax office)** | The filer info from [01. § 3a](01-setup_en.md#3a-register-filer-info-and-the-blue-return-deduction-required-for-xtx-submission) | Not included |
@@ -253,6 +253,7 @@ If a backup folder is already configured, click **"Restore from backup folder"**
 - **Receipt photos in a legacy (plain-JSON) backup**: a legacy plain-JSON backup does not contain the photo files themselves. If it holds only the photo records, "Receipt photos" is selected from the start, and restoring as is replaces this device's photos with empty ones. Uncheck "Receipt photos" to keep this device's photos. The ledger data itself — entries, amounts, etc. — restores normally
 - **Device-specific settings do not move**: the disclaimer consent, confirmations you turned off with "Don't ask again" and similar, the backup folder and the choice of items to include in backups, the "Got it" of the stored data check, and the like are not in backups, and restoring leaves this device's values unchanged
 - **CSV formats**: custom and edited CSV formats are restored together with "Bookkeeping data", and this device's CSV formats are replaced by the backup's. The following are not restored, and their total count is shown on the Settings screen after the restore: formats this version cannot read, all but the last readable copy when the same format appears more than once, and formats beyond the limit of 200 (when the same format appears more than once, it is counted at the position of its first appearance). Edited versions of built-in formats this version does not have are restored as custom formats, and that count is shown too. Neither count is shown when it is 0. When a backup is created, saved CSV format rows that would make the restore reject the whole backup (for example rows that are malformed and cannot be read) are left out. Rows whose definition this version cannot read (for example a format from a newer version) are still written, as long as the row itself is well formed. The on/off setting **"Use custom and edited CSV formats"** is restored together with "Business and filing settings"
+- **Frequent items and account display**: frequent items are restored with "Bookkeeping data", and the account display answers (industry and questions) with "Business and filing settings", replacing what is on the device. Restoring an earlier backup that has neither empties the frequent items and returns the answers to not set. In that case the number of items to be deleted, and the return to not set, are shown before you run the restore. An earlier version of aoiko does not read either of them
 - **Always export manually first** if work is in progress
 - After restoring, do the BS consistency check ([06. § 4-1](06-reports_en.md#4-1-mismatch-warning))
 - If the restored data has an amount of ¥100 trillion or more, or an unreadable amount, the stored data check ([§ 5-5](#5-5-stored-data-check)) lists the items concerned after the app reloads

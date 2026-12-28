@@ -32,9 +32,11 @@ The bottom half of the **"Home"** screen contains the **New journal entry** form
 
 If you enter an unreadable value in an amount field, "Enter the amount as a number of 0 or more (e.g. 5000)" appears below that line. If you enter a value of ¥100 trillion or more, the message is "The amount is too large. Enter an amount under ¥100 trillion". In both cases, **"Add entry"** cannot be pressed while the error is showing.
 
+The account pickers show only the accounts set to appear ([01. § 6a](01-setup_en.md#6a-choose-which-accounts-appear-optional)). If an account is missing, "**Open account settings**" in the form takes you to Settings.
+
 ### 1-2. Recording real estate income entries (only if enabled in Settings)
 
-Once **Settings > Use real estate income** is turned on, a **"Business" / "Real estate"** toggle appears at the top of the form. Choosing "Real estate" narrows the account dropdown to real-estate-only accounts (named with a "（不動産）" suffix). The toggle keeps its state while you stay on the Home screen entering further entries, so you don't need to reselect it for every entry when recording a batch of similar transactions. It resets to "Business" once you navigate to another screen.
+Once **Settings > Use real estate income** is turned on, a **"Business" / "Real estate"** toggle appears at the top of the form. Choosing "Real estate" narrows the revenue and expense accounts to real-estate-only accounts (named with a "（不動産）" suffix). Asset, liability and equity accounts such as cash, ordinary deposits and loans are available in both, so you can record rent received (debit `1130 普通預金`, credit `4210 賃貸料（不動産）`) or an expense paid. When you switch, only the lines whose account is not available on the other side are emptied. The toggle keeps its state while you stay on the Home screen entering further entries, so you don't need to reselect it for every entry when recording a batch of similar transactions. It resets to "Business" once you navigate to another screen.
 
 > While this setting is off, the toggle doesn't appear at all and the screen is unchanged from before.
 
@@ -99,6 +101,18 @@ aoiko has no payroll calculation or automatic withholding-tax feature. If you em
 | Withdraw personal funds from business account | 1610 事業主貸 | 1130 普通預金 |
 | Home rent, 30% business portion | 5260 地代家賃 (Rent) 30% / 1610 事業主貸 70% | 1130 普通預金 |
 
+### 1-10. Fill in a frequent item
+
+Once you register items in Settings ([01. § 6b](01-setup_en.md#6b-register-frequent-items-optional)), a "**Frequent item**" selector appears above the form, as long as there is an item usable with the current income type.
+
+- A revenue or equity account goes to the first credit line, and any other account to the first debit line. The payment or deposit account goes to the first line of the other side
+- The tax rate is the item's (or the account's default), and the payment or deposit line is exempt (対象外)
+- The amount goes to both sides when each side has one line, and only to the item's line otherwise
+- The item name fills the description if it is empty
+- A line whose account is replaced has its subaccount, tax category, usage category, inventory item and quantity cleared, and returns to tax included. The home-office ratio becomes the new account's default
+- Choosing another item or "**None**" empties the values the previous item filled in and you did not change. Amounts, tax rates and descriptions you changed stay, unless the next item writes that field
+- Choosing an item does not save anything. Check the lines and press "**Add entry**"
+
 ## 2. Browsing entries — Journal list
 
 Click **"Journal"** in the navigation to open the journal list.
@@ -127,6 +141,8 @@ Click on a row to **expand** it. Each debit/credit line is shown with account, s
 A line whose saved amount cannot be read shows "Cannot read the amount" instead of the amount. An entry with an unreadable amount on the debit side shows the same text in the amount (total) column of the list. An amount with decimals is shown as is, without rounding (for example ¥0.5 or ¥1,234.56). When you filter by amount range, a line with an unreadable amount does not match the range. "Recent entries" on the Home screen look the same. The monthly revenue and expense totals on the Home screen leave out the unreadable lines and show "Entries with unreadable amounts, not included in the totals: 〔count〕".
 
 Below the line details you'll find a list of **receipt photos** (click a thumbnail for full size) and a field to add more. Whether the entry came from CSV import, OCR, or manual entry, you can attach a receipt photo here after the fact (the same confirmation flow from 1-7 applies).
+
+An entry with one revenue or expense line and one payment or deposit line shows "**Save as frequent item**" when expanded (the 事業主貸 line split off by the home-office allocation is not counted). It does not appear for correction entries and corrected entries, expense refunds, sales returns, entries with a tax category or usage category set, entries with a tax-excluded line, entries with more lines, or entries whose home-office ratio differs from the account's default. The amount is not registered unless you check "**Also register the amount (…)**". Subaccounts, inventory items, quantities and whether there is a qualified invoice are not registered. The entry itself does not change.
 
 ### 2-3. Pagination
 

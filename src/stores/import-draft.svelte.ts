@@ -91,7 +91,8 @@ export async function computeInventoryLive(): Promise<boolean> {
 }
 // 相手科目コードから税区分由来の既定税率を引く。
 export function defaultTaxRateFor(accountCode: string): number {
-  const acc = ledger.accounts.find((a) => a.code === accountCode);
+  // 非表示の科目でもルールや取引先の指定先になれる
+  const acc = ledger.allAccounts.find((a) => a.code === accountCode);
   return taxRateForCategory(acc?.taxCategory);
 }
 
@@ -507,7 +508,7 @@ export class ImportDraft {
         amount: g.row.transaction.amount,
       })),
       candidateAccounts: counterpartCandidates(
-        ledger.accounts,
+        ledger.selectableAccounts,
         prepared.knownAccountCode,
         knownSide,
         inventoryLive,

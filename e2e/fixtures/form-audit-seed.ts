@@ -82,6 +82,8 @@ export function buildFormAuditBackup(disclaimerVersion: number): string {
     lastDownloadAt: BASE_TIME,
     realEstateIncomeEnabled: true,
     taxRegistration: 'taxable',
+    // 商品管理の検査で仕入（5020）を選ぶため、仕入・在庫ありにする
+    accountProfile: { industries: [], stock: true },
   };
   const settings = Object.entries(settingValues).map(([key, value]) => ({
     key,

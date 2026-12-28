@@ -66,6 +66,9 @@
   } from '../domain/restore';
   import { IMPORT_DEFAULT_PARTS, type BackupPartId } from '../backup/parts';
   import BackupPartsChecklist from '../components/BackupPartsChecklist.svelte';
+  import AccountProfileForm from '../components/AccountProfileForm.svelte';
+  import FrequentItems from '../components/FrequentItems.svelte';
+  import { hasProfileContent } from '../domain/account-visibility';
   import UnreadableDateEntries from '../components/UnreadableDateEntries.svelte';
   import { stashRestoreNotice, takeRestoreNotice } from '../lib/restore-notice';
   import { takeSettingsTarget } from '../lib/settings-target';
@@ -306,6 +309,7 @@
   let backupSection = $state<HTMLElement | null>(null);
   let dataCheckSection = $state<HTMLElement | null>(null);
   let basicSection = $state<HTMLFormElement | null>(null);
+  let accountsSection = $state<HTMLElement | null>(null);
 
   let accountantExportError = $state('');
   let yayoiExportStatus = $state('');
@@ -673,10 +677,10 @@
     userZeimushoName = next.name;
   }
 
-  const accountGroups = $derived(ledger.groupedAccounts());
+  const accountGroups = $derived(ledger.selectableGroupedAccounts());
 
   const subGroups = $derived.by(() => {
-    const accountMap = new Map(ledger.accounts.map((a) => [a.code, a]));
+    const accountMap = new Map(ledger.allAccounts.map((a) => [a.code, a]));
     const groups = new Map<string, { account: Account; items: SubAccount[] }>();
     for (const sa of ledger.subAccounts) {
       const acc = accountMap.get(sa.accountCode);
@@ -694,6 +698,21 @@
       (a, b) => a.account.displayOrder - b.account.displayOrder,
     );
   });
+
+  const visibleAccountCodes = $derived(new Set(ledger.accounts.map((a) => a.code)));
+  // 復元で消える、このバックアップに無い内容。確定する前に知らせる。
+  const restoreDroppedItemCount = $derived(
+    restoreSelectedParts.includes('books') && !restorePayload?.tables.frequentItems?.length
+      ? ledger.frequentItems.length
+      : 0,
+  );
+  const restoreDropsProfile = $derived(
+    restoreSelectedParts.includes('business') &&
+      hasProfileContent(ledger.accountProfile) &&
+      !(restorePayload?.tables.settings ?? []).some(
+        (r) => (r as { key?: unknown }).key === 'accountProfile',
+      ),
+  );
 
   const allAccountGroups = $derived.by(() => {
     type G = { category: string; label: string; items: Account[] };
@@ -860,12 +879,17 @@
     } else if (target === 'basic') {
       await tick();
       basicSection?.scrollIntoView({ block: 'start' });
+    } else if (target === 'accounts') {
+      await tick();
+      accountsSection?.scrollIntoView({ block: 'start' });
     }
   });
 
-  const expenseAccounts = $derived(ledger.accounts.filter((a) => a.category === 'expense'));
+  const expenseAccounts = $derived(
+    ledger.selectableAccounts.filter((a) => a.category === 'expense'),
+  );
   function accountLabel(code: string): string {
-    const a = ledger.accounts.find((x) => x.code === code);
+    const a = ledger.allAccounts.find((x) => x.code === code);
     return a ? `${a.code} ${a.name}` : code;
   }
   async function addHomeOfficeRatio() {
@@ -1372,7 +1396,8 @@
   }
 
   async function toggleAccountActive(account: Account) {
-    const next = account.isActive === false ? true : false;
+    // 表示中の状態の逆を、利用者の指定として書く
+    const next = !visibleAccountCodes.has(account.code);
     await ensureAccountsForYears([account.year]);
     await db.accounts
       .where('[code+year]')
@@ -4860,6 +4885,8 @@
     {/if}
   </section>
 
+  <FrequentItems ondelete={askDelete} />
+
   <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
     <h3 class="text-lg font-semibold">{m.settings_csv_formats_title()}</h3>
     <p class="text-xs text-muted-foreground">{m.settings_csv_formats_intro()}</p>
@@ -4885,18 +4912,22 @@
     {/if}
   </section>
 
-  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <section
+    bind:this={accountsSection}
+    class="scroll-mt-20 space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_account_title()}</h3>
     <p class="text-xs text-muted-foreground">
       {m.settings_account_intro()}
     </p>
+    <AccountProfileForm />
     {#each allAccountGroups as group (group.category)}
       <details class="border rounded">
         <summary class="cursor-pointer px-3 py-2 text-sm font-medium">
           {group.label}
           <span class="text-xs text-muted-foreground ml-2">
             {m.settings_account_active_count({
-              active: group.items.filter((a) => a.isActive !== false).length,
+              active: group.items.filter((a) => visibleAccountCodes.has(a.code)).length,
               total: group.items.length,
             })}
           </span>
@@ -4908,8 +4939,8 @@
                 <span class="font-mono text-xs text-muted-foreground mr-2">{a.code}</span>
                 <span
                   class={{
-                    'line-through': a.isActive === false,
-                    'opacity-50': a.isActive === false,
+                    'line-through': !visibleAccountCodes.has(a.code),
+                    'opacity-50': !visibleAccountCodes.has(a.code),
                   }}
                 >
                   {a.name}
@@ -4918,7 +4949,7 @@
               <label class="flex items-center gap-2 cursor-pointer text-xs py-2">
                 <input
                   type="checkbox"
-                  checked={a.isActive !== false}
+                  checked={visibleAccountCodes.has(a.code)}
                   onchange={() => toggleAccountActive(a)}
                 />
                 {m.settings_account_active_label()}
@@ -5409,6 +5440,14 @@
         />
         {#if restoreKeepsAttachments}
           <p class="text-xs text-muted-foreground">{m.settings_restore_attachments_kept_note()}</p>
+        {/if}
+        {#if restoreDroppedItemCount > 0}
+          <p class="text-xs text-destructive">
+            {m.settings_restore_frequent_items_dropped({ count: restoreDroppedItemCount })}
+          </p>
+        {/if}
+        {#if restoreDropsProfile}
+          <p class="text-xs text-destructive">{m.settings_restore_profile_dropped()}</p>
         {/if}
       </div>
       <button

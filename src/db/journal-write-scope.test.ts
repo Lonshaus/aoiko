@@ -95,9 +95,9 @@ describe('仕訳を書く取引の範囲', () => {
         'domain/invoice.ts:208',
         'domain/reverse.ts:49',
         'domain/snapshots.ts:6',
-        'routes/JournalEntryForm.svelte:378',
-        'routes/OrderImport.svelte:242',
-        'routes/Receipt.svelte:293',
+        'routes/JournalEntryForm.svelte:395',
+        'routes/OrderImport.svelte:243',
+        'routes/Receipt.svelte:294',
       ].sort(),
     );
   });

@@ -1,5 +1,16 @@
 <script lang="ts">
-  import { clearUnsavedGuard, setUnsavedGuard } from '../router.svelte';
+  import { clearUnsavedGuard, link, setUnsavedGuard } from '../router.svelte';
+  import { stashSettingsTarget } from '../lib/settings-target';
+  import {
+    applyFrequentItem,
+    defaultRatioFor,
+    emptyLine,
+    emptyUnofferedLines,
+    itemFitsMode,
+    type AppliedItem,
+    type DraftLine,
+  } from '../domain/frequent-items';
+  import { withCurrentAccount } from '../domain/account-groups';
   import { db } from '../db';
   import { validateLines } from '../domain/journal';
   import { expandHomeOffice, type SplittableLine } from '../domain/home-office';
@@ -20,20 +31,6 @@
   import { m } from '../paraglide/messages';
   import type { IncomeType, InputUsageCategory, JournalLine, TaxCategory } from '../db/types';
   import FilePicker from '../components/FilePicker.svelte';
-
-  type DraftLine = {
-    id: string;
-    accountCode: string;
-    subAccountId: string;
-    amount: string;
-    taxRate: number;
-    taxIncluded: boolean;
-    homeOfficeRatio: string; // '' = 未設定 (=100%), '0.30' 等
-    taxCategory: '' | TaxCategory; // '' = 科目の既定値を使用
-    inputUsageCategory: '' | InputUsageCategory; // '' = taxableOnly 扱い
-    itemId: string; // 簡易在庫管理。仕入・売上科目でのみ意味を持つ
-    quantity: string;
-  };
   // 簡易在庫管理の対象科目（仕入・売上高）。不動産用の複製科目は対象外
   // （不動産所得に在庫の概念は無い）。
   const INVENTORY_TRACKED_ACCOUNTS = new Set(['5020', '4110']);
@@ -65,19 +62,6 @@
   ];
 
   const today = () => todayISO();
-  const emptyLine = (): DraftLine => ({
-    id: newId(),
-    accountCode: '',
-    subAccountId: '',
-    amount: '',
-    taxRate: 0,
-    taxIncluded: true,
-    homeOfficeRatio: '',
-    taxCategory: '',
-    inputUsageCategory: '',
-    itemId: '',
-    quantity: '',
-  });
   // emptyLine() と同じ内容か（id は無視）。未保存判定に使う
   const lineIsEmpty = (l: DraftLine): boolean =>
     l.accountCode === '' &&
@@ -116,12 +100,42 @@
   let incomeType = $state<IncomeType>('business');
 
   const accountGroups = $derived(ledger.groupedAccounts(incomeType));
+  const fittingItems = $derived(
+    ledger.frequentItems.filter((i) => itemFitsMode(i, ledger.allAccounts, incomeType)),
+  );
+  let selectedItemId = $state('');
+  let appliedItem: AppliedItem | null = null;
+  // 続けて選んだときは最後の 1 件だけを反映する
+  let applySequence = 0;
 
   function onIncomeTypeChange(next: IncomeType) {
     incomeType = next;
-    for (const l of [...debits, ...credits]) {
-      l.accountCode = '';
-      l.subAccountId = '';
+    debits = emptyUnofferedLines(debits, ledger.allAccounts, next);
+    credits = emptyUnofferedLines(credits, ledger.allAccounts, next);
+    if (!fittingItems.some((i) => i.id === selectedItemId)) {
+      selectedItemId = '';
+    }
+  }
+
+  async function onFrequentItemChange(id: string) {
+    selectedItemId = id;
+    const sequence = ++applySequence;
+    // 欄を 1 回でまとめて書き換えるため、比率は先に読む
+    const ratios = (await getSetting('homeOfficeAccountRatios')) ?? {};
+    if (sequence !== applySequence) {
+      return;
+    }
+    const item = ledger.frequentItems.find((i) => i.id === id) ?? null;
+    const result = applyFrequentItem({ debits, credits, description }, item, appliedItem, {
+      chart: ledger.allAccounts,
+      ratios,
+    });
+    debits = result.debits;
+    credits = result.credits;
+    description = result.description;
+    appliedItem = result.applied;
+    if (result.mirrorCreditId !== undefined) {
+      autoCreditId = result.mirrorCreditId;
     }
   }
 
@@ -188,7 +202,7 @@
     // 借方は科目別の家事按分既定比率を自動入力（行ごとに変更可）。登録が無い科目は未適用に戻す
     if (side === 'debit') {
       const ratios = (await getSetting('homeOfficeAccountRatios')) ?? {};
-      line.homeOfficeRatio = ratios[line.accountCode] ?? '';
+      line.homeOfficeRatio = defaultRatioFor(line.accountCode, side, ratios);
     }
   }
   // 借方・貸方が 1 行ずつで、貸方が空か自動で写した金額のままなら、借方の金額を貸方へ写す
@@ -215,6 +229,9 @@
     debits = [emptyLine()];
     credits = [emptyLine()];
     autoCreditId = null;
+    selectedItemId = '';
+    appliedItem = null;
+    applySequence++;
     error = '';
   }
 
@@ -456,6 +473,23 @@
     </div>
   {/if}
 
+  {#if fittingItems.length > 0}
+    <label class="block">
+      <span class="text-xs text-muted-foreground">{m.journal_form_frequent_item()}</span>
+      <select
+        name="frequentItem"
+        value={selectedItemId}
+        onchange={(e) => onFrequentItemChange(e.currentTarget.value)}
+        class="mt-1 h-10 w-full px-3 bg-background border rounded text-foreground"
+      >
+        <option value="">{m.journal_form_frequent_item_none()}</option>
+        {#each fittingItems as item (item.id)}
+          <option value={item.id}>{item.name}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
+
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
     <label class="block sm:col-span-1">
       <span class="text-xs text-muted-foreground">{m.journal_form_label_date()}</span>
@@ -529,6 +563,18 @@
     </label>
   </div>
 
+  <p class="text-xs text-muted-foreground">
+    {m.journal_form_missing_account_hint()}
+    <a
+      href="/settings"
+      {@attach link}
+      onclick={() => stashSettingsTarget('accounts')}
+      class="underline"
+    >
+      {m.journal_form_missing_account_link()}
+    </a>
+  </p>
+
   <div class="border-t pt-4 space-y-2">
     <div class="flex items-center justify-between">
       <h3 class="text-sm font-medium text-muted-foreground">{m.journal_side_debit()}</h3>
@@ -551,7 +597,7 @@
             class="h-10 w-full px-3 bg-background border rounded text-foreground"
           >
             <option value="" disabled>{m.journal_form_account_select()}</option>
-            {#each accountGroups as group (group.category)}
+            {#each withCurrentAccount(accountGroups, line.accountCode, ledger.allAccounts) as group (group.category)}
               <optgroup label={group.label}>
                 {#each group.items as a (a.code)}
                   <option value={a.code}>{a.code} {a.name}</option>
@@ -730,7 +776,7 @@
             class="h-10 w-full px-3 bg-background border rounded text-foreground"
           >
             <option value="" disabled>{m.journal_form_account_select()}</option>
-            {#each accountGroups as group (group.category)}
+            {#each withCurrentAccount(accountGroups, line.accountCode, ledger.allAccounts) as group (group.category)}
               <optgroup label={group.label}>
                 {#each group.items as a (a.code)}
                   <option value={a.code}>{a.code} {a.name}</option>

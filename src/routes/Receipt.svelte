@@ -21,6 +21,7 @@
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
   import { allowFiledYearWriteInThisTransaction } from '../db/filed-year-guard';
   import { ledger } from '../stores/ledger.svelte';
+  import { withCurrentAccount } from '../domain/account-groups';
   import { analysis } from '../stores/analysis.svelte';
   import { receiptDraft, type PreparedReceipt } from '../stores/receipt-draft.svelte';
   import type { JournalLine } from '../db/types';
@@ -647,7 +648,7 @@
             name="receiptCounterpartAccount"
             class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
           >
-            {#each accountGroups as group (group.category)}
+            {#each withCurrentAccount(accountGroups, draft.counterpartAccount, ledger.allAccounts) as group (group.category)}
               <optgroup label={group.label}>
                 {#each group.items as a (a.code)}
                   <option value={a.code}>{a.code} {a.name}</option>
@@ -663,7 +664,7 @@
             name="receiptKnownAccount"
             class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
           >
-            {#each accountGroups as group (group.category)}
+            {#each withCurrentAccount(accountGroups, draft.knownAccount, ledger.allAccounts) as group (group.category)}
               <optgroup label={group.label}>
                 {#each group.items as a (a.code)}
                   <option value={a.code}>{a.code} {a.name}</option>

@@ -119,7 +119,7 @@
     (pendingImport ?? []).map((d, i) => ({
       displayName: d.displayName,
       accountCode: d.accountCode,
-      accountName: ledger.accounts.find((a) => a.code === d.accountCode)?.name ?? null,
+      accountName: ledger.allAccounts.find((a) => a.code === d.accountCode)?.name ?? null,
       encoding: d.encoding,
       collides: collidesWithBuiltin(d.displayName, builtinDisplayNames, skeleton),
       duplicates: importDuplicates[i] ?? false,

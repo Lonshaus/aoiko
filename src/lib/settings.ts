@@ -2,7 +2,7 @@ import { db } from '../db/db';
 import type { SimplifiedTaxCategory } from '../tax-schema/2026/simplified-tax';
 import type { AoiroDeductionKind } from '../tax-schema/2026/aoiro-deduction';
 import type { FilingType, TaxPlaceKind } from '../tax-schema/2026/xtx';
-import type { TaxFilingMethod, TaxRegistration } from '../db/types';
+import type { AccountProfile, TaxFilingMethod, TaxRegistration } from '../db/types';
 import type { BackupRetentionCount, BlobRetentionDays } from '../backup/schedule';
 import type { NativeBackupFolder } from '../backup/native';
 import type { BackupPartId } from '../backup/parts';
@@ -153,6 +153,8 @@ export type SettingsMap = {
   dismissedMissingOpeningAssets: string[];
   // 自作・編集した CSV 形式を使うか（未設定は false）。切っても csvFormats の行は消さない。
   customCsvFormatsEnabled: boolean;
+  // 科目の表示を決める業種と質問の回答。読むときは readAccountProfile を通す。
+  accountProfile: AccountProfile;
 };
 // DISCLAIMER.md の内容が本質的に変わったらインクリメントする。
 // バージョン mismatch で再同意を要求する。

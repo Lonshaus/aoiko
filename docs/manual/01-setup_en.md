@@ -191,6 +191,45 @@ In the **"Vendors"** section:
 
 > Vendor-based aggregates and journal-list filtering also reference these vendors. Note that only entries created by issuing an invoice carry a vendor (manual entry and CSV import cannot set one).
 
+## 6a. Choose which accounts appear (optional)
+
+At first, the account pickers in journal entry and elsewhere show only the accounts commonly used by sole proprietors. In the "**Accounts**" section of Settings, "**Show accounts that fit your business**" adds or removes accounts to match your business. Everything there is optional.
+
+1. Under "**Industry (choose any that apply)**", check the industries that apply
+2. Answer the four questions with "Yes" or "No" (leave "Not answered" if you prefer)
+3. Press "**Check changes**" to see which accounts will appear and which will be hidden
+4. Press "**Apply**" to save (your answers are saved even when the accounts shown do not change)
+
+Choosing retail and online sales, food and drink, beauty and barbering, or manufacturing and crafts fills the stock question with "Yes" if it is not answered. You can change it before saving.
+
+| Question | Accounts shown by "Yes" | Accounts hidden by "No" |
+|---|---|---|
+| Purchases or stock | 仕入, 棚卸資産, 期首商品棚卸高, 期末商品棚卸高 | The same four |
+| Salaries | 給料賃金, 専従者給与, 福利厚生費, 預り金 | 給料賃金, 専従者給与 |
+| Promissory notes | 受取手形, 支払手形 | The same two |
+| Loans | 借入金, 利子割引料 | The same two |
+
+- Accounts in use stay visible whatever you answer. These are accounts used by a journal entry, a subaccount, a vendor's default account, an auto-classification rule, a home-office default ratio, a custom or edited CSV format, a fixed asset, or a frequent item
+- An account whose "**Active**" box you switched by hand keeps your choice
+- The forms for registering a subaccount, a vendor, an auto-classification rule, a home-office default ratio, a frequent item, or a CSV format also offer accounts that are not shown, except those you switched off by hand. An account you register there is shown from then on
+- Real-estate income accounts are not affected by these answers
+- Hiding an account does not change recorded amounts, tax rates, reports, or exports
+- "**Clear answers**" goes through the same check before you apply it
+
+## 6b. Register frequent items (optional)
+
+Register transactions you record often in the "**Frequent items**" section of Settings.
+
+| Field | Content |
+|---|---|
+| **Item name** | Required. Up to 60 characters, and different from your other items |
+| **Account** | Required. Real-estate income accounts are offered only while real estate income is turned on |
+| **Payment or deposit account (optional)** | An account other than the one above |
+| **Tax rate** | The account's default when not specified |
+| **Amount (optional)** | For a fixed amount |
+
+"**Add**" registers the item, and "**Edit**" and "**Delete**" in the list change it. To use an item, see [02. § 1-10](02-journal_en.md#1-10-fill-in-a-frequent-item).
+
 ## 7. Prepare OCR / AI (if needed)
 
 Needed for AI classification (CSV auto-classification), order import (paste Amazon / Rakuten etc.), or reading receipts with AI OCR. Skip otherwise (receipt OCR alone can always use the AI-free built-in rule engine).
@@ -266,7 +305,7 @@ The following Settings sections have their own dedicated chapters and are covere
 | Fixed assets | [08. Depreciation](08-depreciation_en.md) |
 | Prior-period carryover (opening balances) | [09. Prior-period carryover](09-carryover_en.md) |
 | Auto-classification rules | [03. CSV import](03-csv-import_en.md) |
-| Accounts | The standard chart of accounts, where you can hide or show each account with its "Active" checkbox (hidden accounts drop out of the journal-entry picker). There is no UI to add or delete accounts themselves (use the subaccounts in § 5 for finer detail) |
+| Accounts | The standard chart of accounts. Your industry and answers decide which accounts appear ([§ 6a](#6a-choose-which-accounts-appear-optional)), and you can switch each one at any time with its "Active" checkbox (hidden accounts drop out of the journal-entry picker). There is no UI to add or delete accounts themselves (use the subaccounts in § 5 for finer detail) |
 | Home-office allocation default ratios | [02. Creating journal entries](02-journal_en.md#1-3-use-the-home-office-mixed-use-allocation) |
 | Qualified e-bookkeeping requirements | Self-check display for the search-capability requirements |
 | Stored data check | [11. Backup and restore § 5-5](11-backup_en.md#5-5-stored-data-check) |

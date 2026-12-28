@@ -64,7 +64,7 @@ beforeEach(async () => {
     updatedAt: Date.now(),
   });
   // 科目の選択肢は ledger の購読から届くが、届く時期が揺れるので値を固定する。
-  vi.spyOn(ledger, 'accounts', 'get').mockReturnValue([
+  vi.spyOn(ledger, 'selectableAccounts', 'get').mockReturnValue([
     { code: '5150', year: 2026, name: '通信費', category: 'expense', displayOrder: 1 },
   ]);
   container = document.createElement('div');

@@ -105,6 +105,7 @@ const ALL_SETTING_KEYS: Record<keyof SettingsMap, true> = {
   dismissedInterruptedOpeningYears: true,
   dismissedMissingOpeningAssets: true,
   customCsvFormatsEnabled: true,
+  accountProfile: true,
 };
 
 const SETTING_PARTS: readonly (readonly string[])[] = [
