@@ -16,7 +16,7 @@
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
   <key>NSHumanReadableCopyright</key>
-  <string>2026 Lonshaus</string>
+  <string>2026 - 2027 Lonshaus</string>
   <!-- この app が持つ言語の一覧。AppKit と WebKit は、この一覧と利用者の優先言語の交差から
        プロセスの実効言語を決め、フレームワーク側の文字列（保存パネル・印刷パネル・
        input[type=file]・コンテキストメニュー）をそこから引く。宣言が無いと英語専用の app と

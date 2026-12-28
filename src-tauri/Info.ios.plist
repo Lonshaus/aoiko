@@ -25,7 +25,7 @@
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>
   <key>NSHumanReadableCopyright</key>
-  <string>2026 Lonshaus</string>
+  <string>2026 - 2027 Lonshaus</string>
   <!-- 同上。ローカルの接続先は http のため、平文通信を LAN に限って許可する。
        外部への平文通信は許可しない（ATS の既定のまま）。 -->
   <key>NSAppTransportSecurity</key>
