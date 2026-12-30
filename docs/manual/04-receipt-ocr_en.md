@@ -84,13 +84,13 @@ Once chosen, click **"Analyze"** to send to the selected reading method.
 
 Because data leaves the device, the **"Confirm send to external AI"** dialog appears right after you click the button:
 
-> This data (a receipt image, the description and amount of unclassified CSV rows with the source account and the candidate counterpart accounts, or the full pasted order-page text — check it for delivery names and addresses) will be sent to [host]. It is handled per the destination's privacy policy and your API plan. Free tiers may be used for model training; a paid-tier API key is recommended for sensitive receipts. Proceed?
+> This data (a receipt image, the description and amount of unclassified CSV rows with the candidate counterpart accounts (code, name, description and examples), or the full pasted order-page text — check it for delivery names and addresses) will be sent to [host]. It is handled per the destination's privacy policy and your API plan. Free tiers may be used for model training; a paid-tier API key is recommended for sensitive receipts. Proceed?
 >
 > ☐ Don't ask again
 
 - Check the content, then click **"Send"** to proceed
 - **"Cancel"** to abort
-- Checking "Don't ask again" before "Send" skips this dialog for all future external sends (one flag shared by OCR, CSV, and order-import AI sends)
+- Checking "Don't ask again" before "Send" skips this dialog for later external sends from receipt OCR, CSV import and order import, whatever the engine. The confirmation of "Ask AI for suggestions" in simple input is a separate setting ([01. § 7](01-setup_en.md#confirmation-before-sending-to-an-external-ai))
 
 > **If you've checked it**: if that was a mistake, undo it from **Settings > Basic info > "Restore hidden confirmations"**. **Settings > Data management > "Delete all data"** also clears it but wipes your books — last resort only.
 <!-- only:browser -->
@@ -130,7 +130,7 @@ Analysis can take from a few seconds to several tens of seconds. In the meantime
 - While it runs, a round mark appears next to **"Receipts"** in the navigation: yellow while it runs, blue when it finishes, and red if it fails. When the screen is narrow and the navigation is folded into a menu button, the button shows the mark too (if there are several, only one is shown, in the order red, blue, yellow). Opening the menu also shows the state in words: **"Analyzing"**, **"Ready to review"**, or **"Failed"**. A notice also appears at the bottom of the screen; select it to return to the Receipts screen. The notice disappears after a few seconds, but the mark stays until you open the Receipts screen
 - When you return, the chosen image and the extracted result are still there. They are kept until you register the entry or discard them with **"Cancel"**
 - Reloading the page, or closing the tab or app, loses the image and the result (a confirmation appears when you try to close)
-- Only one analysis runs at a time. While any of Receipts, Orders, or the AI classification on the CSV import screen is analyzing, the analyze buttons on the other screens are disabled and show "Another analysis is already running, so this one can't start."
+- Only one analysis runs at a time. While any of Receipts, Orders, the AI classification on the CSV import screen, or "Ask AI for suggestions" in simple input is analyzing, the analyze buttons on the other screens are disabled and show "Another analysis is already running, so this one can't start."
 - You cannot choose a different image while analyzing. This keeps the result and the image from getting out of step
 - **"Stop analysis"** cancels it, and the result of a cancelled analysis is not used. Most engines stop right away
 <!-- only:apple -->
@@ -197,6 +197,8 @@ Two dropdowns at the bottom of the result:
 |---|---|---|
 | **Counterpart account (expense)** | `5910 雑費` (Miscellaneous expenses) | The expense account for this receipt |
 | **Payment source** | `1110 現金` (Cash) | How it was paid (cash / ordinary deposit / payable etc.) |
+
+"**Find**" beside an account field searches accounts from everyday words ([02. § 1-11](02-journal_en.md#1-11-finding-an-account)).
 
 For a simple business expense (no home-office allocation), switch to the appropriate account (e.g. food receipt → `5170 接待交際費` (Entertainment expenses); stationery → `5200 消耗品費` (Consumables)).
 

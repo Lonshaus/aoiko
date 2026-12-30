@@ -11,8 +11,12 @@
   import { shouldConfirmExternalSend } from '../domain/send-confirm';
   import { getSetting, setSetting } from '../lib/settings';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
+  import { describeStorageError } from '../lib/storage-error';
   import { formatJPY } from '../lib/decimal';
   import AccountSelect from '../components/AccountSelect.svelte';
+  import AccountFinder from '../components/AccountFinder.svelte';
+  import AccountFinderButton from '../components/AccountFinderButton.svelte';
+  import type { FinderTarget } from '../components/account-finder';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import DiscardCandidatesDialog from '../components/DiscardCandidatesDialog.svelte';
   import ScrollX from '../components/ScrollX.svelte';
@@ -67,6 +71,8 @@
     currentParser ? ledger.subAccountsFor(currentParser.accountCode) : [],
   );
   const accountGroups = $derived(ledger.groupedAccounts());
+  // 行がいくつあっても、検索のダイアログは 1 つだけ置く
+  let finding = $state.raw<FinderTarget | null>(null);
   const validCount = $derived(
     draft.rows.filter((r) => !r.skip && r.counterpartAccountCode.length > 0).length,
   );
@@ -147,6 +153,21 @@
     row.llmConfidence = '';
     // 科目変更時は税区分由来の既定税率に追従する
     row.taxRate = defaultTaxRateFor(row.counterpartAccountCode);
+  }
+
+  function findCounterpart(opener: HTMLElement, row: RowState) {
+    finding = {
+      opener,
+      field: m.import_th_counterpart(),
+      accounts: () => ledger.selectableFor('business'),
+      // 同じ科目を選び直したときは、select と同じく何も変えない
+      onpick: (code) => {
+        if (row.counterpartAccountCode !== code) {
+          row.counterpartAccountCode = code;
+          onCounterpartAccountChange(row);
+        }
+      },
+    };
   }
 
   async function classifyRemainingWithLlm() {
@@ -309,7 +330,7 @@
       } else if (e instanceof DuplicateImportError) {
         draft.error = e.message;
       } else {
-        draft.error = e instanceof Error ? e.message : String(e);
+        draft.error = describeStorageError(e);
       }
     } finally {
       draft.importing = false;
@@ -431,6 +452,13 @@
         class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm"
       >
         ⚠ {draft.duplicateNotice}
+      </div>
+    {/if}
+    {#if draft.enteredNotice}
+      <div
+        class="border border-amber-500 bg-amber-500/10 text-foreground rounded-lg px-4 py-2 text-sm"
+      >
+        ⚠ {draft.enteredNotice}
       </div>
     {/if}
     {#if draft.ruleTimeouts.length > 0}
@@ -555,6 +583,15 @@
                     bind:value={row.description}
                     class="w-full px-2 py-1 bg-background border rounded text-foreground text-sm"
                   />
+                  {#if row.overlap}
+                    <span
+                      class="mt-1 block w-fit text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 [@media_screen_and_(prefers-color-scheme:dark)]:text-amber-400"
+                    >
+                      {row.overlap === 'csv'
+                        ? m.import_badge_overlap_csv()
+                        : m.import_badge_overlap_entry()}
+                    </span>
+                  {/if}
                 </td>
                 <td class="px-3 py-2 text-right tabular-nums whitespace-nowrap">
                   {#if row.amountIssue}
@@ -590,36 +627,42 @@
                       disabled={row.skip}
                       class="w-72 shrink-0 px-2 py-1 bg-background border rounded text-foreground text-sm disabled:opacity-50"
                     />
-                    {#if row.matchedRuleId}
-                      <span
-                        class="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary whitespace-nowrap"
-                        title={m.import_badge_rule_title()}
-                      >
-                        {m.import_badge_rule()}
-                      </span>
-                    {:else if row.vendorMatched}
-                      <span
-                        class="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary whitespace-nowrap"
-                        title={m.import_badge_vendor_title()}
-                      >
-                        {m.import_badge_vendor()}
-                      </span>
-                    {:else if row.llmConfidence === 'high'}
-                      <span
-                        class="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary whitespace-nowrap"
-                        title={m.import_badge_llm_high_title()}
-                      >
-                        {m.import_badge_llm_high()}
-                      </span>
-                    {:else if row.llmConfidence === 'low'}
-                      <span
-                        class="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground whitespace-nowrap"
-                        title={m.import_badge_llm_low_title()}
-                      >
-                        {m.import_badge_llm_low()}
-                      </span>
-                    {/if}
+                    <AccountFinderButton
+                      field={m.import_th_counterpart()}
+                      disabled={row.skip}
+                      onopen={(opener) => findCounterpart(opener, row)}
+                      class="py-1"
+                    />
                   </div>
+                  {#if row.matchedRuleId}
+                    <span
+                      class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary whitespace-nowrap"
+                      title={m.import_badge_rule_title()}
+                    >
+                      {m.import_badge_rule()}
+                    </span>
+                  {:else if row.vendorMatched}
+                    <span
+                      class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary whitespace-nowrap"
+                      title={m.import_badge_vendor_title()}
+                    >
+                      {m.import_badge_vendor()}
+                    </span>
+                  {:else if row.llmConfidence === 'high'}
+                    <span
+                      class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary whitespace-nowrap"
+                      title={m.import_badge_llm_high_title()}
+                    >
+                      {m.import_badge_llm_high()}
+                    </span>
+                  {:else if row.llmConfidence === 'low'}
+                    <span
+                      class="block w-fit text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground whitespace-nowrap"
+                      title={m.import_badge_llm_low_title()}
+                    >
+                      {m.import_badge_llm_low()}
+                    </span>
+                  {/if}
                   <!-- 相手科目を選んだら印は消すが、AI の分類対象に戻さないためフラグは残す -->
                   {#if row.ruleUndetermined && !row.counterpartAccountCode}
                     <span
@@ -756,3 +799,5 @@
   onconfirm={confirmDiscard}
   oncancel={cancelDiscard}
 />
+
+<AccountFinder target={finding} onclose={() => (finding = null)} />

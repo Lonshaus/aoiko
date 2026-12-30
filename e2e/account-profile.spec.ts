@@ -1,11 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { acceptDisclaimer, setProcessingYear } from './helpers';
+import { acceptDisclaimer, setProcessingYear, useDetailedForm } from './helpers';
 // 業種で科目の表示を変え、よく使う項目を登録して記帳するまで。
 
 test('業種を選んで適用し、項目を登録して記帳する', async ({ page }) => {
   await page.goto('/');
   await acceptDisclaimer(page);
   await setProcessingYear(page, 2026);
+  await useDetailedForm(page);
   const debit = page.locator('select[name="debit-account-0"]');
   await expect(debit.locator('option[value="5200"]')).toHaveCount(1);
   await expect(debit.locator('option[value="1530"]')).toHaveCount(0);
@@ -153,6 +154,7 @@ for (const locale of ['ja', 'en', 'zh-TW']) {
       await acceptDisclaimer(page);
       await expect(page.locator('html')).toHaveAttribute('lang', locale);
       await seed(page);
+      await useDetailedForm(page);
 
       await page.locator('[name="frequentItem"]').selectOption('long');
       await expect(page.locator('select[name="debit-account-0"]')).toHaveValue('5810');

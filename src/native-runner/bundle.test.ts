@@ -119,6 +119,10 @@ const CLASSIFY_ANSWERS: Record<string, unknown> = {
   },
   debit: { classifications: [{ ref: '2', accountCode: '4110', confidence: 'high' }] },
 };
+// 1 つ目（出金）のグループの問い合わせかどうか。
+function isPayment(body: string | undefined): boolean {
+  return body?.includes('文具店') === true;
+}
 
 function spec(
   kind: 'receipt' | 'order' | 'classify',
@@ -236,9 +240,7 @@ describe('domain の関数を直接走らせたときと同じ結果になる', 
 
   test('classify（2 グループ）と進捗', async () => {
     const answer = async (request: VmRequest) =>
-      openaiReply(
-        CLASSIFY_ANSWERS[request.body?.includes('求められる側：借方') ? 'credit' : 'debit'],
-      );
+      openaiReply(CLASSIFY_ANSWERS[isPayment(request.body) ? 'credit' : 'debit']);
     const progress: [number, number][] = [];
     const vmSide = record(answer);
     const { runner } = loadRunner(script, vmSide.answer, (done, total) => {
@@ -305,17 +307,17 @@ describe('失敗と取消し', () => {
     expect(en.error.message).toMatch(/[A-Za-z]/);
   });
 
-  test('分類の 2 つ目のグループで失敗すると、1 つ目のグループを partial に残す', async () => {
+  test('分類の 2 つ目のグループで設定の誤りが分かると、1 つ目のグループを partial に残す', async () => {
     const { runner } = loadRunner(script, async (request) =>
-      request.body?.includes('求められる側：借方')
+      isPayment(request.body)
         ? openaiReply(CLASSIFY_ANSWERS.credit)
-        : { status: 500, body: 'down' },
+        : { status: 401, body: 'down' },
     );
     const out = JSON.parse(
       await runner.run(spec('classify', 'openai-compatible', { groups: GROUPS })),
     );
     expect(out.outcome).toBe('failed');
-    expect(out.error).toEqual({ code: 'llm', message: 'LLM API エラー 500: down', status: 500 });
+    expect(out.error).toEqual({ code: 'llm', message: 'LLM API エラー 401: down', status: 401 });
     expect(out.partial).toHaveLength(1);
     expect(out.partial[0].group).toBe(0);
     expect(out.partial[0].suggestions.map((s: { ref: string }) => s.ref)).toEqual(['0', '1']);
@@ -497,18 +499,34 @@ describe('端末内のエンジン', () => {
     expect(run.mock.calls[0]?.[0]).toBe(1);
   });
 
+  test.each([1, 2, 3, 4, 5, 6, 7])('apple-ai の注文のコード %i は従来と同じ文言', async (code) => {
+    const out = await runLocal(localSpec('order', 'apple-ai'), {
+      appleAiRun: () => Promise.reject(code),
+    });
+    const today = await messageOf(
+      new AppleAiAdapter({ appleAiRun: () => Promise.reject(code) }).runDataTask('order', {}),
+    );
+    expect(out).toEqual({ outcome: 'failed', error: { code: 'llm', message: today } });
+  });
+
   test.each([1, 2, 3, 4, 5, 6, 7])(
-    'apple-ai の分類・注文のコード %i は従来と同じ文言',
+    'apple-ai の分類のコード %i は従来と同じ文言で、使えない（4）以外は行の失敗として返る',
     async (code) => {
-      for (const kind of ['order', 'classify'] as const) {
-        const out = await runLocal(localSpec(kind, 'apple-ai'), {
-          appleAiRun: () => Promise.reject(code),
-        });
-        const today = await messageOf(
-          new AppleAiAdapter({ appleAiRun: () => Promise.reject(code) }).runDataTask(kind, {}),
-        );
-        expect(out).toEqual({ outcome: 'failed', error: { code: 'llm', message: today } });
-      }
+      const out = await runLocal(localSpec('classify', 'apple-ai'), {
+        appleAiRun: () => Promise.reject(code),
+      });
+      const today = await messageOf(
+        new AppleAiAdapter({ appleAiRun: () => Promise.reject(code) }).runDataTask('classify', {}),
+      );
+      const failed = { accountCode: null, confidence: 'none', failed: true };
+      expect(out).toEqual(
+        code === 4
+          ? { outcome: 'failed', error: { code: 'llm', message: today } }
+          : {
+              outcome: 'done',
+              result: { suggestions: [[{ ref: '0', ...failed, reason: today }]] },
+            },
+      );
     },
   );
 

@@ -18,12 +18,14 @@ export const BOOK_TABLES = [
   'importBatches',
   'csvFormats',
   'frequentItems',
+  'pendingItems',
 ] as const;
 // 後のバージョンで帳簿データに加えた表。それより前のバックアップには無いので、帳簿データを
 // 名乗っていても欠けていてよい（復元すると空になる）。
 export const BOOK_TABLES_ADDED_LATER: ReadonlySet<string> = new Set([
   'csvFormats',
   'frequentItems',
+  'pendingItems',
 ]);
 export const ATTACHMENT_TABLES = ['attachments'] as const;
 // settings 表は区分を持たず、行ごとにキーで区分を決める。
@@ -63,6 +65,7 @@ export const BUSINESS_SETTING_KEYS = [
   'wariBaseAdjustments',
   'customCsvFormatsEnabled',
   'accountProfile',
+  'entryFormMode',
 ] as const satisfies readonly (keyof SettingsMap)[];
 // ocrEngine は SettingsMap から消えた旧キー。復元後に migrateOcrEngineSetting が移し替える。
 export const AI_SETTING_KEYS = [
@@ -106,6 +109,7 @@ export const DEVICE_ONLY_SETTING_KEYS = [
   'disclaimerAcceptedAt',
   'disclaimerAcceptedVersion',
   'skipExternalSendConfirm',
+  'skipSuggestSendConfirm',
   'skipAttachmentConfirm',
   'skipFiledYearWarning',
   'skipDownloadSavedConfirm',
@@ -113,6 +117,7 @@ export const DEVICE_ONLY_SETTING_KEYS = [
   'processingYearResetTo',
   'dismissedInterruptedOpeningYears',
   'dismissedMissingOpeningAssets',
+  'rescueLedgerId',
 ] as const satisfies readonly (keyof SettingsMap)[];
 
 export const RESTORABLE_TABLES: ReadonlySet<string> = new Set([

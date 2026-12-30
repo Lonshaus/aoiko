@@ -50,6 +50,7 @@ const ALL_SETTING_KEYS: Record<keyof SettingsMap, true> = {
   userBusinessName: true,
   userInvoiceNumber: true,
   geminiApiKey: true,
+  rescueLedgerId: true,
   geminiModel: true,
   aiEngine: true,
   receiptMethod: true,
@@ -59,6 +60,7 @@ const ALL_SETTING_KEYS: Record<keyof SettingsMap, true> = {
   openaiClassifyModel: true,
   openaiApiKey: true,
   skipExternalSendConfirm: true,
+  skipSuggestSendConfirm: true,
   backupParts: true,
   disclaimerAcceptedAt: true,
   disclaimerAcceptedVersion: true,
@@ -106,6 +108,7 @@ const ALL_SETTING_KEYS: Record<keyof SettingsMap, true> = {
   dismissedMissingOpeningAssets: true,
   customCsvFormatsEnabled: true,
   accountProfile: true,
+  entryFormMode: true,
 };
 
 const SETTING_PARTS: readonly (readonly string[])[] = [
@@ -125,6 +128,11 @@ const TABLE_PARTS: readonly (readonly string[])[] = [
 function countIn(parts: readonly (readonly string[])[], name: string): number {
   return parts.filter((p) => p.includes(name)).length;
 }
+
+test('秘密らしい名前の設定は、写しに入れない API キーとして登録してある', () => {
+  const suspicious = Object.keys(ALL_SETTING_KEYS).filter((key) => /key|token|secret/i.test(key));
+  expect(suspicious.sort()).toEqual([...API_KEY_SETTING_KEYS].sort());
+});
 
 describe('設定キーの区分', () => {
   test('SettingsMap の全キーがどれかの区分に入っている（コンパイル時）', () => {

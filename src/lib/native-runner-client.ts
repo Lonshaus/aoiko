@@ -110,7 +110,7 @@ function connectionMessage(config: LlmRunnerConfig): string {
   }
   return `${destinationOf(config)} への接続に失敗しました（ローカル LLM サーバ起動・CORS 設定を確認）`;
 }
-// 従来の経路で許可外の URL を指定したときと同じ文言（src-tauri/src/lib.rs の文言を後ろに付ける）。
+// 従来の経路で許可外の URL を指定したときと同じ文言（ネイティブ側の文言を後ろに付ける）。
 function disallowedUrlMessage(config: LlmRunnerConfig): string {
   if (isOffline() || config.engine !== 'openai-compatible') {
     return connectionMessage(config);

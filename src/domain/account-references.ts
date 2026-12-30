@@ -33,6 +33,9 @@ export async function loadReferencedCodes(
     codes.add(row.accountCode);
     codes.add(row.paymentAccountCode);
   }
+  for (const row of await db.pendingItems.toArray()) {
+    codes.add(row.accountCode);
+  }
   const referencedCodes = new Set([...codes].filter((c): c is string => typeof c === 'string'));
   for (const account of accounts) {
     if (

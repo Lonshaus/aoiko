@@ -44,6 +44,7 @@
   import { formatBytesOverLimit } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
   import { describeLlmError } from '../domain/llm';
+  import { describeAiError } from '../lib/ai-error';
   import {
     DISCLAIMER_VERSION,
     deleteSetting,
@@ -56,6 +57,8 @@
   import { ledger } from '../stores/ledger.svelte';
   import { saveFile } from '../lib/save-file';
   import { backup } from '../stores/backup.svelte';
+  import { rescue } from '../stores/rescue.svelte';
+  import { clearAllData } from '../lib/rescue-clear';
   import { isValidDefaultRatio } from '../domain/home-office';
   import { BackupCorruptError, type BackupPayload } from '../backup';
   import {
@@ -68,6 +71,9 @@
   import BackupPartsChecklist from '../components/BackupPartsChecklist.svelte';
   import AccountProfileForm from '../components/AccountProfileForm.svelte';
   import FrequentItems from '../components/FrequentItems.svelte';
+  import AccountFinder from '../components/AccountFinder.svelte';
+  import AccountFinderButton from '../components/AccountFinderButton.svelte';
+  import type { FinderTarget } from '../components/account-finder';
   import { hasProfileContent } from '../domain/account-visibility';
   import UnreadableDateEntries from '../components/UnreadableDateEntries.svelte';
   import { stashRestoreNotice, takeRestoreNotice } from '../lib/restore-notice';
@@ -119,6 +125,9 @@
     type CarryoverPreview,
   } from '../domain/carryover';
   import { applyBadDebtReversal } from '../domain/bad-debt-reversal';
+  import { addFixedAsset } from '../domain/fixed-asset-register';
+  import { PendingItemGoneError } from '../domain/pending-items';
+  import { takeAssetPrefill } from '../lib/asset-prefill';
   import {
     SMALL_ASSET_EXPIRY,
     isLumpSumEligible,
@@ -200,13 +209,18 @@
   let userInvoiceNumber = $state('');
   let skipAttachmentConfirm = $state(false);
   let skipExternalSendConfirm = $state(false);
+  let skipSuggestSendConfirm = $state(false);
   let resetSuppressedConfirmsStatus = $state('');
   let homeOfficeRatios = $state<Record<string, string>>({});
   let hoRatioAccount = $state('');
+  // 科目の検索のダイアログは、この画面の欄で 1 つを使い回す
+  let finding = $state.raw<FinderTarget | null>(null);
   let hoRatioValue = $state('');
   let hoRatioError = $state('');
   let basicSaved = $state(false);
   let confirmingClear = $state(false);
+  let clearing = $state(false);
+  let clearError = $state('');
   let supportOpen = $state(false);
   // 開発用：手引き・条文と画面の出し分けを dev server でどの配布形態向けに見せるか。
   // __DOC_PLATFORM__ は dev server 起動時の AOIKO_PLATFORM で、未検証の生値なので isPlatform で確かめる。
@@ -310,6 +324,7 @@
   let dataCheckSection = $state<HTMLElement | null>(null);
   let basicSection = $state<HTMLFormElement | null>(null);
   let accountsSection = $state<HTMLElement | null>(null);
+  let assetSection = $state<HTMLElement | null>(null);
 
   let accountantExportError = $state('');
   let yayoiExportStatus = $state('');
@@ -378,6 +393,8 @@
   // 少額特例落選時の切替先。true は定率法、未設定（false）は定額法（所令125条2号イ）。
   let newAssetDecliningBalanceElected = $state(false);
   let assetError = $state('');
+  // 記帳した購入から登録している間の、登録待ちの項目
+  let registration = $state<{ id: string; name: string } | null>(null);
   let propertyEditId = $state<string | null>(null);
   let propertyType = $state('');
   let propertyIsResidential = $state(true);
@@ -706,6 +723,22 @@
       ? ledger.frequentItems.length
       : 0,
   );
+  // 未記帳の項目と、台帳への登録を待つ購入は分けて知らせる
+  const restoreDroppedPending = $derived.by(() => {
+    if (!restoreSelectedParts.includes('books')) {
+      return [];
+    }
+    const kept = new Set(
+      (restorePayload?.tables.pendingItems ?? []).map((r) => (r as { id?: unknown }).id),
+    );
+    return ledger.pendingItems.filter((item) => !kept.has(item.id));
+  });
+  const restoreDroppedPendingCount = $derived(
+    restoreDroppedPending.filter((item) => item.type === 'undecided').length,
+  );
+  const restoreDroppedAssetCount = $derived(
+    restoreDroppedPending.filter((item) => item.type === 'assetRegistration').length,
+  );
   const restoreDropsProfile = $derived(
     restoreSelectedParts.includes('business') &&
       hasProfileContent(ledger.accountProfile) &&
@@ -860,6 +893,7 @@
     cashBasisElection = (await getSetting('cashBasisElection')) ?? false;
     skipAttachmentConfirm = (await getSetting('skipAttachmentConfirm')) ?? false;
     skipExternalSendConfirm = (await getSetting('skipExternalSendConfirm')) ?? false;
+    skipSuggestSendConfirm = (await getSetting('skipSuggestSendConfirm')) ?? false;
     homeOfficeRatios = (await getSetting('homeOfficeAccountRatios')) ?? {};
     // 復元の結果もバックアップ欄も設定画面のかなり下にあり、着いた先は先頭。
     // 復元は選んだ区分を置き換える取り消せない操作（処理年度だけは、バックアップに使える値が
@@ -882,6 +916,10 @@
     } else if (target === 'accounts') {
       await tick();
       accountsSection?.scrollIntoView({ block: 'start' });
+    } else if (target === 'assets') {
+      await fillAssetFromPurchase();
+      await tick();
+      assetSection?.scrollIntoView({ block: 'start' });
     }
   });
 
@@ -1243,6 +1281,7 @@
     await resetSuppressedConfirms();
     skipAttachmentConfirm = false;
     skipExternalSendConfirm = false;
+    skipSuggestSendConfirm = false;
     resetSuppressedConfirmsStatus =
       count > 0
         ? m.settings_basic_reset_suppressed_confirms_done({ count })
@@ -1251,9 +1290,14 @@
 
   async function clearAll() {
     confirmingClear = false;
-    await backup.clearStoredBackups();
-    await db.delete();
-    location.reload();
+    clearing = true;
+    clearError = '';
+    const cleared = await clearAllData({
+      clearStoredBackups: () => backup.clearStoredBackups(),
+      onfailure: (failure) => rescue.clearFailed(failure),
+    });
+    clearError = cleared ? '' : m.settings_clear_failed();
+    clearing = false;
   }
   // 前年の明細から金額を取って書く操作は、読めない値や 100 兆円以上の明細が 1 件でもあれば始めない
   async function priorYearAmountBlocker(): Promise<string> {
@@ -1782,9 +1826,38 @@
     }
     return { assetCategory: Number(choice) as AssetCategory };
   }
+  // 登録待ちの項目の内容を欄に入れる。復元した行は値を確かめていないので、読めない値は入れない
+  async function fillAssetFromPurchase() {
+    const id = takeAssetPrefill();
+    const row = id === null ? undefined : await db.pendingItems.get(id);
+    if (row?.type !== 'assetRegistration' || row.entryId === undefined) {
+      return;
+    }
+    newAssetName = typeof row.description === 'string' ? row.description : '';
+    if (typeof row.date === 'string' && isValidIsoDate(row.date)) {
+      newAssetDate = row.date;
+    }
+    newAssetCost = parseAmountInput(row.amount) === undefined ? '' : row.amount;
+    const account = DEPRECIABLE_ASSET_ACCOUNTS.find((a) => a.code === row.accountCode);
+    if (account) {
+      selectNewAssetAccount(account.code);
+    }
+    newAssetIncomeType = row.incomeType === 'realEstate' ? 'realEstate' : 'business';
+    registration = { id: row.id, name: newAssetName };
+  }
+  function cancelRegistration() {
+    registration = null;
+    newAssetName = '';
+    newAssetCost = '';
+  }
 
+  let addingAsset = false;
   async function addAsset(e: Event) {
     e.preventDefault();
+    // 書き終わる前の 2 回目の送信は受けない
+    if (addingAsset) {
+      return;
+    }
     assetError = '';
     if (!newAssetName.trim() || normalizeAmountInput(newAssetCost) === '') {
       assetError = m.settings_asset_error_required();
@@ -1853,7 +1926,21 @@
       assetError = describeFixedAssetIssues(issues);
       return;
     }
-    await db.fixedAssets.add(a);
+    addingAsset = true;
+    try {
+      await addFixedAsset(a, registration?.id);
+    } catch (err) {
+      if (!(err instanceof PendingItemGoneError)) {
+        throw err;
+      }
+      // 購入が訂正されたか登録済み。欄の内容は残し、次の追加は購入と結び付けない
+      registration = null;
+      assetError = err.message;
+      return;
+    } finally {
+      addingAsset = false;
+    }
+    registration = null;
     newAssetName = '';
     newAssetCost = '';
     newAssetLife = 4;
@@ -2334,7 +2421,7 @@
       depreciationStatus = parts.join(' / ');
     } catch (e) {
       depreciationStatus = m.settings_asset_run_error({
-        message: e instanceof Error ? e.message : String(e),
+        message: describeStorageError(e),
       });
     }
   }
@@ -2362,7 +2449,7 @@
         }
       }
     } catch (e) {
-      geminiTestStatus = describeLlmError(e);
+      geminiTestStatus = describeAiError(e);
       geminiTestFailed = true;
     }
   }
@@ -2613,7 +2700,7 @@
         yayoiNotices = notices;
       }
     } catch (err) {
-      accountantExportError = err instanceof Error ? err.message : String(err);
+      accountantExportError = describeStorageError(err);
     }
   }
 
@@ -2648,7 +2735,7 @@
       const bytes = await exportGenericCsv(currentYear);
       await saveFile(bytes, `aoiko-journal-${currentYear}.csv`, 'text/csv');
     } catch (err) {
-      accountantExportError = err instanceof Error ? err.message : String(err);
+      accountantExportError = describeStorageError(err);
     }
   }
 
@@ -2661,7 +2748,7 @@
       const bytes = await exportCorrectionHistoryCsv(currentYear);
       await saveFile(bytes, `aoiko-corrections-${currentYear}.csv`, 'text/csv');
     } catch (err) {
-      accountantExportError = err instanceof Error ? err.message : String(err);
+      accountantExportError = describeStorageError(err);
     }
   }
 
@@ -2850,6 +2937,17 @@
         }}
       />
       {m.settings_basic_skip_external_send_confirm()}
+    </label>
+    <label class="flex items-center gap-2 text-sm cursor-pointer">
+      <input
+        type="checkbox"
+        checked={skipSuggestSendConfirm}
+        onchange={(e) => {
+          skipSuggestSendConfirm = (e.target as HTMLInputElement).checked;
+          setSetting('skipSuggestSendConfirm', skipSuggestSendConfirm);
+        }}
+      />
+      {m.settings_basic_skip_suggest_send_confirm()}
     </label>
     <div>
       <button
@@ -3560,22 +3658,35 @@
       {m.settings_subaccount_intro()}
     </p>
     <form onsubmit={addSubAccount} class="flex flex-wrap gap-3 items-center">
-      <select
-        bind:value={newSubParent}
-        name="subAccountParent"
-        aria-label={m.settings_subaccount_parent_select()}
-        required
-        class="flex-1 min-w-40 px-3 h-11 bg-background border rounded text-foreground"
-      >
-        <option value="">{m.settings_subaccount_parent_select()}</option>
-        {#each accountGroups as group (group.category)}
-          <optgroup label={group.label}>
-            {#each group.items as a (a.code)}
-              <option value={a.code}>{a.code} {a.name}</option>
-            {/each}
-          </optgroup>
-        {/each}
-      </select>
+      <div class="flex min-w-56 flex-1 gap-2">
+        <select
+          bind:value={newSubParent}
+          name="subAccountParent"
+          aria-label={m.settings_subaccount_parent_select()}
+          required
+          class="w-full min-w-0 flex-1 px-3 h-11 bg-background border rounded text-foreground"
+        >
+          <option value="">{m.settings_subaccount_parent_select()}</option>
+          {#each accountGroups as group (group.category)}
+            <optgroup label={group.label}>
+              {#each group.items as a (a.code)}
+                <option value={a.code}>{a.code} {a.name}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+        <AccountFinderButton
+          field={m.settings_subaccount_parent_select()}
+          onopen={(opener) =>
+            (finding = {
+              opener,
+              field: m.settings_subaccount_parent_select(),
+              accounts: () => ledger.selectableFor('business'),
+              onpick: (code) => (newSubParent = code),
+            })}
+          class="h-11"
+        />
+      </div>
       <input
         type="text"
         name="subAccountTitle"
@@ -3666,21 +3777,34 @@
         pattern={INVOICE_NUMBER_PATTERN}
         class="flex-1 min-w-48 px-3 h-11 bg-background border rounded text-foreground font-mono text-sm"
       />
-      <select
-        bind:value={newVendorAccountCode}
-        name="vendorDefaultAccount"
-        aria-label={m.settings_vendor_default_account()}
-        class="flex-1 min-w-40 px-3 h-11 bg-background border rounded text-foreground"
-      >
-        <option value="">{m.settings_vendor_default_account()}</option>
-        {#each accountGroups as group (group.category)}
-          <optgroup label={group.label}>
-            {#each group.items as a (a.code)}
-              <option value={a.code}>{a.code} {a.name}</option>
-            {/each}
-          </optgroup>
-        {/each}
-      </select>
+      <div class="flex min-w-56 flex-1 gap-2">
+        <select
+          bind:value={newVendorAccountCode}
+          name="vendorDefaultAccount"
+          aria-label={m.settings_vendor_default_account()}
+          class="w-full min-w-0 flex-1 px-3 h-11 bg-background border rounded text-foreground"
+        >
+          <option value="">{m.settings_vendor_default_account()}</option>
+          {#each accountGroups as group (group.category)}
+            <optgroup label={group.label}>
+              {#each group.items as a (a.code)}
+                <option value={a.code}>{a.code} {a.name}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+        <AccountFinderButton
+          field={m.settings_vendor_default_account()}
+          onopen={(opener) =>
+            (finding = {
+              opener,
+              field: m.settings_vendor_default_account(),
+              accounts: () => ledger.selectableFor('business'),
+              onpick: (code) => (newVendorAccountCode = code),
+            })}
+          class="h-11"
+        />
+      </div>
       <input
         type="text"
         name="vendorSofusaki"
@@ -3919,11 +4043,27 @@
     {/if}
   </section>
 
-  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <section
+    bind:this={assetSection}
+    class="scroll-mt-20 space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_asset_title()}</h3>
     <p class="text-xs text-muted-foreground">
       {m.settings_asset_intro()}
     </p>
+
+    {#if registration}
+      <div class="flex flex-wrap items-center gap-2 text-sm" role="status">
+        <p>{m.settings_asset_from_purchase({ name: registration.name })}</p>
+        <button
+          type="button"
+          onclick={cancelRegistration}
+          class="rounded border px-3 py-1 hover:bg-accent"
+        >
+          {m.settings_asset_from_purchase_cancel()}
+        </button>
+      </div>
+    {/if}
 
     <form onsubmit={addAsset} class="space-y-2">
       <input
@@ -4814,22 +4954,35 @@
         placeholder={m.settings_rule_pattern_placeholder()}
         class="flex-1 min-w-40 px-3 h-11 bg-background border rounded text-foreground"
       />
-      <select
-        bind:value={newRuleAccountCode}
-        name="ruleAccount"
-        aria-label={m.settings_rule_account_select()}
-        required
-        class="flex-1 min-w-40 px-3 h-11 bg-background border rounded text-foreground"
-      >
-        <option value="">{m.settings_rule_account_select()}</option>
-        {#each accountGroups as group (group.category)}
-          <optgroup label={group.label}>
-            {#each group.items as a (a.code)}
-              <option value={a.code}>{a.code} {a.name}</option>
-            {/each}
-          </optgroup>
-        {/each}
-      </select>
+      <div class="flex min-w-56 flex-1 gap-2">
+        <select
+          bind:value={newRuleAccountCode}
+          name="ruleAccount"
+          aria-label={m.settings_rule_account_select()}
+          required
+          class="w-full min-w-0 flex-1 px-3 h-11 bg-background border rounded text-foreground"
+        >
+          <option value="">{m.settings_rule_account_select()}</option>
+          {#each accountGroups as group (group.category)}
+            <optgroup label={group.label}>
+              {#each group.items as a (a.code)}
+                <option value={a.code}>{a.code} {a.name}</option>
+              {/each}
+            </optgroup>
+          {/each}
+        </select>
+        <AccountFinderButton
+          field={m.settings_rule_account_select()}
+          onopen={(opener) =>
+            (finding = {
+              opener,
+              field: m.settings_rule_account_select(),
+              accounts: () => ledger.selectableFor('business'),
+              onpick: (code) => (newRuleAccountCode = code),
+            })}
+          class="h-11"
+        />
+      </div>
       <input
         type="number"
         name="rulePriority"
@@ -4885,7 +5038,7 @@
     {/if}
   </section>
 
-  <FrequentItems ondelete={askDelete} />
+  <FrequentItems ondelete={askDelete} onfind={(target) => (finding = target)} />
 
   <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
     <h3 class="text-lg font-semibold">{m.settings_csv_formats_title()}</h3>
@@ -5211,7 +5364,7 @@
     <AnalysisNotifyToggle />
   </section>
 
-  <div bind:this={backupSection} class="scroll-mt-20">
+  <div bind:this={backupSection} id="settings-backup" class="scroll-mt-20">
     <BackupPanel />
   </div>
 
@@ -5446,6 +5599,16 @@
             {m.settings_restore_frequent_items_dropped({ count: restoreDroppedItemCount })}
           </p>
         {/if}
+        {#if restoreDroppedPendingCount > 0}
+          <p class="text-xs text-destructive">
+            {m.settings_restore_pending_items_dropped({ count: restoreDroppedPendingCount })}
+          </p>
+        {/if}
+        {#if restoreDroppedAssetCount > 0}
+          <p class="text-xs text-destructive">
+            {m.settings_restore_pending_assets_dropped({ count: restoreDroppedAssetCount })}
+          </p>
+        {/if}
         {#if restoreDropsProfile}
           <p class="text-xs text-destructive">{m.settings_restore_profile_dropped()}</p>
         {/if}
@@ -5523,17 +5686,30 @@
       }}
       class="flex flex-wrap gap-2 items-center"
     >
-      <select
-        bind:value={hoRatioAccount}
-        name="homeOfficeAccount"
-        aria-label={m.journal_form_account_select()}
-        class="min-w-0 max-w-full px-3 h-9 bg-background border rounded text-foreground text-sm"
-      >
-        <option value="">{m.journal_form_account_select()}</option>
-        {#each expenseAccounts as a (a.code)}
-          <option value={a.code}>{a.code} {a.name}</option>
-        {/each}
-      </select>
+      <div class="flex min-w-0 max-w-full gap-2">
+        <select
+          bind:value={hoRatioAccount}
+          name="homeOfficeAccount"
+          aria-label={m.journal_form_account_select()}
+          class="min-w-0 flex-1 px-3 h-9 bg-background border rounded text-foreground text-sm"
+        >
+          <option value="">{m.journal_form_account_select()}</option>
+          {#each expenseAccounts as a (a.code)}
+            <option value={a.code}>{a.code} {a.name}</option>
+          {/each}
+        </select>
+        <AccountFinderButton
+          field={m.settings_home_office_title()}
+          onopen={(opener) =>
+            (finding = {
+              opener,
+              field: m.settings_home_office_title(),
+              accounts: () => expenseAccounts,
+              onpick: (code) => (hoRatioAccount = code),
+            })}
+          class="h-9"
+        />
+      </div>
       <input
         type="number"
         name="homeOfficeRatio"
@@ -5570,11 +5746,15 @@
       <button
         type="button"
         onclick={() => (confirmingClear = true)}
-        class="px-4 py-2 bg-destructive text-destructive-foreground rounded hover:opacity-90"
+        disabled={clearing}
+        class="px-4 py-2 bg-destructive text-destructive-foreground rounded hover:opacity-90 disabled:opacity-50"
       >
         {m.settings_data_clear_button()}
       </button>
     </div>
+    {#if clearError !== ''}
+      <p role="alert" class="text-sm text-destructive">{clearError}</p>
+    {/if}
   </section>
   {#if __DOC_PREVIEW__}
     <section class="space-y-4 border border-dashed rounded-lg p-6 bg-card text-card-foreground">
@@ -5718,3 +5898,5 @@
     </AlertDialog.Footer>
   </AlertDialog.Content>
 </AlertDialog.Root>
+
+<AccountFinder target={finding} onclose={() => (finding = null)} />

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { hasUnloadRisk } from '../router.svelte';
-import { analysis } from './analysis.svelte';
+import { analysis, analysisRouteFor } from './analysis.svelte';
 
 function clean(): void {
   if (analysis.job !== null) {
@@ -137,6 +137,28 @@ describe('完了通知', () => {
     expect(analysis.notices).toHaveLength(0);
     expect(analysis.unseen.receipt).toBe('done');
     expect(analysis.unseen.order).toBe('done');
+  });
+});
+
+describe('科目の候補の問い合わせ', () => {
+  test('同時に 1 件の制限を共有し、終わっても通知も印も出さない', () => {
+    const running = analysis.begin('receipt')!;
+    expect(analysis.begin('suggest')).toBeNull();
+    analysis.finish(running, 'cancelled');
+    for (const outcome of ['done', 'failed', 'cancelled'] as const) {
+      const job = analysis.begin('suggest')!;
+      expect(analysis.begin('classify')).toBeNull();
+      expect(analysis.isRunning('classify')).toBe(false);
+      expect(analysis.menuIndicator).toBeNull();
+      analysis.finish(job, outcome);
+      expect(analysis.busy).toBe(false);
+      expect(analysis.unseen).toEqual({});
+      expect(analysis.notices).toEqual([]);
+    }
+  });
+
+  test('外から届いた種別としては受け付けない', () => {
+    expect(analysisRouteFor('suggest')).toBeNull();
   });
 });
 

@@ -15,6 +15,7 @@ import {
   type CsvFormatRestoreReport,
 } from './restore-validate';
 import { safeAttachmentMimeType } from './restore-schema';
+import { pendingPhotoEntryId } from './pending-items';
 import { sha256Hex } from '../lib/sha256';
 import type { Attachment } from '../db/types';
 import { MAX_BACKUP_BYTES } from '../lib/file-limit';
@@ -191,13 +192,20 @@ export async function restoreFromPayload(
   if (restoredSettings.length > 0) {
     writes.push({ name: 'settings', rows: restoredSettings });
   }
-  // 帳簿を置き換えて証憑は置き換えないとき、残す証憑は復元後の帳簿に仕訳があるものだけ。
+  // 帳簿を置き換えて証憑は置き換えないとき、残す証憑は復元後の帳簿に仕訳か保留中の項目があるものだけ。
   const keptEntryIds = new Set<string>();
   const entries = Object.hasOwn(tables, 'journalEntries') ? tables.journalEntries : undefined;
   for (const r of entries ?? []) {
     const id = (r as { id?: unknown }).id;
     if (typeof id === 'string') {
       keptEntryIds.add(id);
+    }
+  }
+  const pending = Object.hasOwn(tables, 'pendingItems') ? tables.pendingItems : undefined;
+  for (const r of pending ?? []) {
+    const id = (r as { id?: unknown }).id;
+    if (typeof id === 'string') {
+      keptEntryIds.add(pendingPhotoEntryId(id));
     }
   }
   // 消去と書き込みを 1 つのトランザクションに入れる。db.delete() でデータベースごと

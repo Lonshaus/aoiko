@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import { installFiledYearGuard } from './filed-year-guard';
+import { noteDatabaseClosed } from '../lib/rescue-marker';
 import { sha256Hex } from '../lib/sha256';
 import type { Stamp } from '../domain/stamps';
 import type {
@@ -16,6 +17,7 @@ import type {
   JournalEntry,
   JournalLine,
   ParserRule,
+  PendingItem,
   PersonalDeductionInput,
   ReportSnapshot,
   Setting,
@@ -44,6 +46,7 @@ class AoikoDB extends Dexie {
   stamps!: Table<Stamp, string>;
   csvFormats!: Table<CsvFormatRecord, string>;
   frequentItems!: Table<FrequentItem, string>;
+  pendingItems!: Table<PendingItem, string>;
 
   constructor() {
     // Dexie のクエリキャッシュを使うと、科目を書き換えたあとの再実行でライブクエリの追跡が切れ、
@@ -52,6 +55,14 @@ class AoikoDB extends Dexie {
     // 申告済み年度への書き込みを止める門。version() より先に差し込む（middleware は
     // open() までに登録されていればよいが、後から足すと登録漏れに気付きにくい）。
     installFiledYearGuard(this);
+    // Dexie の close はどの閉じ方でも届くので、ブラウザが閉じたことは元の接続の close で見分ける。
+    this.on(
+      'ready',
+      () => {
+        this.backendDB()?.addEventListener('close', noteDatabaseClosed);
+      },
+      true,
+    );
 
     this.version(1).stores({
       journalEntries: 'id, date, year, status, originalEntryId, [year+date], [date+status]',
@@ -167,6 +178,12 @@ class AoikoDB extends Dexie {
     // よく使う項目。表を足すだけなので移行は要らない。
     this.version(14).stores({
       frequentItems: 'id, name',
+    });
+    // 保留中の項目と、摘要が同じ過去の仕訳を引く索引。追加だけなので移行は要らない。
+    this.version(15).stores({
+      journalEntries:
+        'id, date, year, status, originalEntryId, sourceImportId, department, description, [year+date], [date+status]',
+      pendingItems: 'id, createdAt',
     });
   }
 }

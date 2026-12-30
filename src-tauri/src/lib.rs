@@ -152,6 +152,9 @@ struct FetchRequestMeta {
     url: String,
     method: String,
     headers: Vec<(String, String)>,
+    // 本文を読み終えるまでの上限。無ければ上限なし（領収書・注文取込・時間のかかるローカルのモデル）。
+    #[serde(default, rename = "timeoutMs")]
+    timeout_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -277,8 +280,11 @@ async fn fetch_frame(frame: &[u8]) -> Result<Vec<u8>, String> {
     if !body.is_empty() {
         builder = builder.body(body.to_vec());
     }
+    if let Some(ms) = meta.timeout_ms {
+        builder = builder.timeout(std::time::Duration::from_millis(ms));
+    }
     // reqwest のエラー文には URL がそのまま入る。API キーごとログや画面へ流れないよう落とす。
-    let response = builder
+    let mut response = builder
         .send()
         .await
         .map_err(|e| e.without_url().to_string())?;
@@ -295,16 +301,29 @@ async fn fetch_frame(frame: &[u8]) -> Result<Vec<u8>, String> {
             })
             .collect(),
     };
-    let body = response
-        .bytes()
-        .await
-        .map_err(|e| e.without_url().to_string())?;
+    let body = read_capped(&mut response).await.map_err(|e| match e {
+        Some(e) => e.without_url().to_string(),
+        None => "応答が大きすぎます".to_string(),
+    })?;
     let meta = serde_json::to_vec(&meta).map_err(|e| e.to_string())?;
     let mut frame = Vec::with_capacity(4 + meta.len() + body.len());
     frame.extend_from_slice(&(meta.len() as u32).to_le_bytes());
     frame.extend_from_slice(&meta);
     frame.extend_from_slice(&body);
     Ok(frame)
+}
+// 本文を上限まで読む。None は上限を超えたことを表す。
+async fn read_capped(response: &mut reqwest::Response) -> Result<Vec<u8>, Option<reqwest::Error>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(Some)? {
+        if body.len().saturating_add(chunk.len())
+            > tauri_plugin_aoiko_native::MAX_RESPONSE_BODY_BYTES
+        {
+            return Err(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 // iOS の解析（runner）の通信。aoiko_fetch と同じ枠・同じ検査を通すが、宛先はジョブの origin に限り、
 // リダイレクトは追わない（3xx はそのまま応答として runner へ返す）。aoiko_fetch 側の Client とは分ける。
@@ -365,15 +384,7 @@ async fn runner_fetch_frame(frame: &[u8], origin: &str) -> Option<Vec<u8>> {
             })
             .collect(),
     };
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
-        if body.len().saturating_add(chunk.len())
-            > tauri_plugin_aoiko_native::MAX_RESPONSE_BODY_BYTES
-        {
-            return None;
-        }
-        body.extend_from_slice(&chunk);
-    }
+    let body = read_capped(&mut response).await.ok()?;
     let meta = serde_json::to_vec(&meta).ok()?;
     let mut frame = Vec::with_capacity(4 + meta.len() + body.len());
     frame.extend_from_slice(&u32::try_from(meta.len()).ok()?.to_le_bytes());
@@ -1057,6 +1068,56 @@ mod frame_roundtrip {
         let (port, _rx) = serve_raw(response);
         let meta = format!(r#"{{"url":"http://127.0.0.1:{port}/x","method":"GET","headers":[]}}"#);
         assert!(runner_call(&meta, b"", &format!("http://127.0.0.1:{port}")).is_none());
+    }
+
+    #[test]
+    fn bodies_over_64_mib_fail_aoiko_fetch_too() {
+        let limit = tauri_plugin_aoiko_native::MAX_RESPONSE_BODY_BYTES;
+        // 長さを名乗らない応答でも、読んだ量で止まる。
+        let mut response = b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n".to_vec();
+        response.resize(response.len() + limit + 1, b'a');
+        let (port, _rx) = serve_raw(response);
+        let meta = format!(r#"{{"url":"http://127.0.0.1:{port}/x","method":"GET","headers":[]}}"#);
+        assert_eq!(
+            call(&meta, b"").expect_err("上限超え"),
+            "応答が大きすぎます"
+        );
+    }
+    // 本文の途中で黙る相手。ヘッダーだけでは時間切れにならないことを確かめるため、先に返しておく。
+    fn serve_stalled(hold: std::time::Duration) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                line.clear();
+            }
+            let mut stream = reader.into_inner();
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{");
+            let _ = stream.flush();
+            std::thread::sleep(hold);
+            let _ = stream.write_all(b"}");
+        });
+        port
+    }
+
+    #[test]
+    fn the_time_limit_covers_the_body_and_applies_only_when_asked() {
+        let hold = std::time::Duration::from_millis(700);
+        let port = serve_stalled(hold);
+        let meta = format!(
+            r#"{{"url":"http://127.0.0.1:{port}/x?key=secret","method":"GET","headers":[],"timeoutMs":150}}"#
+        );
+        let started = std::time::Instant::now();
+        let err = call(&meta, b"").expect_err("時間切れ");
+        assert!(started.elapsed() < hold);
+        assert!(!err.contains("secret"), "{err}");
+
+        let port = serve_stalled(hold);
+        let meta = format!(r#"{{"url":"http://127.0.0.1:{port}/x","method":"GET","headers":[]}}"#);
+        assert_eq!(response_status(&call(&meta, b"").expect("上限なし")), 200);
     }
 
     #[test]

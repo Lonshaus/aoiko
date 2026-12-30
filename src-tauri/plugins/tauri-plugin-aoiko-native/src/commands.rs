@@ -244,7 +244,7 @@ fn apple_ai_extract_native(bytes: &[u8]) -> std::result::Result<String, u8> {
         Err(4)
     }
 }
-// FoundationModels での分類・注文取込。task は 1 = 分類、2 = 注文で Swift 側と揃える。
+// FoundationModels での分類・注文取込・科目の候補。task は 1 = 分類、2 = 注文、3 = 簡易入力の科目の候補で Swift 側と揃える。
 // エラーの意味は apple_ai_extract と同じ数値（0 は成功なのでここには来ない）。
 // spawn_blocking へ逃がす理由も apple_ai_extract と同じ。
 #[tauri::command(async)]
@@ -709,6 +709,14 @@ mod tests {
             source.contains("private let classifyLoopBudgetSeconds: TimeInterval = 105"),
             "分類ループの budget が 105 秒から変わっている"
         );
+        // 最後の呼び出しが時間切れになっても、猶予まで含めて締め切りの前に返る。
+        let limits = include_str!("../ios/Sources/AoikoNativePlugin/ClassifyLoop.swift");
+        assert!(limits.contains("let classifyLoopCallSeconds: TimeInterval = 30"));
+        assert!(limits.contains("let classifyLoopGraceSeconds: TimeInterval = 3"));
+        assert!(limits.contains("seconds: min(callSeconds, remaining)"));
+        assert!(source.contains(
+            "classifyLoopBudgetSeconds + classifyLoopGraceSeconds < appleAIClassifyDeadlineSeconds"
+        ));
     }
     // ClassifyLoop.swift のテストが test-swift.mjs の実行対象から漏れる退行を検知する。
     #[test]
@@ -733,23 +741,38 @@ mod tests {
             );
         }
     }
-    // 分類の @Generable 型が配列プロパティを持たない単一オブジェクトである退行を検知する
+    // 分類の答えの型が配列を持たない単一オブジェクトである退行を検知する
     // （配列出力はコンテキストウィンドウを埋め切る暴走の原因だった＝実測済み）。
     #[test]
     fn classify_answer_is_a_single_object_with_no_array_property() {
         let source = include_str!("../ios/Sources/AoikoNativePlugin/AppleIntelligence.swift");
-        let body = source
-            .split("struct ClassifyAnswer: Encodable {")
-            .nth(1)
-            .and_then(|rest| rest.split("}").next())
-            .expect("ClassifyAnswer が見つからない");
-        assert!(
-            body.contains("var accountName: String"),
-            "accountName が無い"
-        );
-        assert!(body.contains("var confidence: String"), "confidence が無い");
-        assert!(body.contains("var reason: String"), "reason が無い");
-        assert!(!body.contains("["), "ClassifyAnswer に配列プロパティがある");
+        for (head, fields) in [
+            (
+                "func classifyAnswerSchema(choices: [String]) throws -> GenerationSchema {",
+                [
+                    "name: \"accountName\"",
+                    "name: \"confidence\"",
+                    "name: \"reason\"",
+                ]
+                .as_slice(),
+            ),
+            (
+                "func suggestAnswerSchema(choices: [String]) throws -> GenerationSchema {",
+                ["suggestSlots.map"].as_slice(),
+            ),
+        ] {
+            let body = source
+                .split(head)
+                .nth(1)
+                .and_then(|rest| rest.split("\n}\n").next())
+                .expect(head);
+            for field in fields {
+                assert!(body.contains(field), "{field} が無い");
+            }
+            // 項目名は渡した選択肢からしか書けない。
+            assert!(body.contains("anyOf: choices"), "選択肢で縛っていない");
+            assert!(!body.contains("arrayOf"), "答えの型に配列がある");
+        }
     }
     // request.knownSide が runClassifyLoop へ渡らない退行を検知する（渡らないと質問文言が
     // 既知側を無視し、返金行にも支出の質問が出る誤答へ戻る）。

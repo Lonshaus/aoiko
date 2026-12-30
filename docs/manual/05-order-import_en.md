@@ -50,7 +50,7 @@ Click **"Analyze"** to send to the selected AI engine.
 
 #### When using a cloud engine
 
-Same as [04. § 2-2](04-receipt-ocr_en.md#2-2-analyze) — a pre-send confirmation dialog appears. The "Don't ask again" toggle is shared with receipt OCR.
+Same as [04. § 2-2](04-receipt-ocr_en.md#2-2-analyze) — a pre-send confirmation dialog appears. The "Don't ask again" setting is shared with receipt OCR and CSV import; the confirmation of "Ask AI for suggestions" in simple input is separate.
 
 #### Moving to another screen while analyzing, and stopping
 
@@ -59,7 +59,7 @@ Analysis can take from a few seconds to several tens of seconds. In the meantime
 - While it runs, a round mark appears next to **"Orders"** in the navigation: yellow while it runs, blue when it finishes, and red if it fails. When the screen is narrow and the navigation is folded into a menu button, the button shows the mark too (if there are several, only one is shown, in the order red, blue, yellow). Opening the menu also shows the state in words: **"Analyzing"**, **"Ready to review"**, or **"Failed"**. A notice also appears at the bottom of the screen; select it to return to the Orders screen. The notice disappears after a few seconds, but the mark stays until you open the Orders screen
 - When you return, the pasted text and the extracted result are still there. They are kept until you register the entry or discard them with **"Cancel"**
 - Reloading the page, or closing the tab or app, loses the text and the result (a confirmation appears when you try to close)
-- Only one analysis runs at a time. While any of Receipts, Orders, or the AI classification on the CSV import screen is analyzing, the analyze buttons on the other screens are disabled and show "Another analysis is already running, so this one can't start."
+- Only one analysis runs at a time. While any of Receipts, Orders, the AI classification on the CSV import screen, or "Ask AI for suggestions" in simple input is analyzing, the analyze buttons on the other screens are disabled and show "Another analysis is already running, so this one can't start."
 - While analyzing, the paste box is read-only. This keeps the result and the source text from getting out of step
 - **"Stop analysis"** cancels it, and the result of a cancelled analysis is not used. Most engines stop right away
 <!-- only:apple -->
@@ -91,6 +91,8 @@ Each item is one row:
 | **Tax rate** | Consumption tax rate of this item (10% or 8%, default 10%; a discount line uses the rate of the item it reduces) |
 | **Account** | Expense account for this item (default `5200 消耗品費` (Consumables), dropdown) |
 | ✕ | Delete the row |
+
+"**Find**" beside the account field searches accounts from everyday words ([02. § 1-11](02-journal_en.md#1-11-finding-an-account)). The payment source field has it too.
 
 A **"Add row"** button below the table lets you add items the AI missed.
 

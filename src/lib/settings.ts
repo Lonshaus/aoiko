@@ -71,6 +71,8 @@ export type SettingsMap = {
   openaiApiKey: string;
   // OCR/LLM の外部送信前確認をスキップ（利用者が「次回から確認しない」を選択）
   skipExternalSendConfirm: boolean;
+  // 簡易入力の「AI に候補を聞く」の送信前確認をスキップ。上の設定とは対象が違うため別に持つ。
+  skipSuggestSendConfirm: boolean;
   // 自動バックアップに含める区分（backup/parts.ts）。読むときは normalizeAutoBackupParts を通す。
   backupParts: BackupPartId[];
   // 解析が終わったとき、画面を離れていれば通知する（既定 false）。通知の許可は端末ごとなので、
@@ -155,6 +157,10 @@ export type SettingsMap = {
   customCsvFormatsEnabled: boolean;
   // 科目の表示を決める業種と質問の回答。読むときは readAccountProfile を通す。
   accountProfile: AccountProfile;
+  // ホームの記帳欄の入力方法。未設定なら起動時に帳簿を見て決める。
+  entryFormMode: 'simple' | 'detailed';
+  // この帳簿の印。端末内の写しが、いまの帳簿の写しかを確かめる。
+  rescueLedgerId: string;
 };
 // DISCLAIMER.md の内容が本質的に変わったらインクリメントする。
 // バージョン mismatch で再同意を要求する。

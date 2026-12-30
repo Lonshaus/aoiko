@@ -1,5 +1,5 @@
-import { describeLlmError, isAbortError } from '../domain/llm';
 import type { OrderExtracted, OrderItem } from '../domain/order-extract';
+import { describeAiError, isUserAbort } from '../lib/ai-error';
 import { createOrderExtractor, type OrderExtractor } from '../lib/order-extractor';
 import { registerUnloadCheck } from '../router.svelte';
 import { m } from '../paraglide/messages';
@@ -70,7 +70,7 @@ class OrderDraft {
       const extractor = await createOrderExtractor();
       return { extractor, text, host: extractor.destinationHost };
     } catch (e) {
-      this.error = describeLlmError(e);
+      this.error = describeAiError(e);
       return null;
     }
   }
@@ -101,10 +101,10 @@ class OrderDraft {
         outcome = 'done';
       }
     } catch (e) {
-      if (!analysis.isCancelled(job) && !isAbortError(e)) {
+      if (!analysis.isCancelled(job) && !isUserAbort(e)) {
         outcome = 'failed';
         if (prepared.text === this.pastedText) {
-          this.error = describeLlmError(e);
+          this.error = describeAiError(e);
         }
       }
     } finally {

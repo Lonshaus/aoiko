@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { acceptDisclaimer, setProcessingYear } from './helpers';
+import { acceptDisclaimer, setProcessingYear, useDetailedForm } from './helpers';
 // 仕訳日は、処理年度の既定（2026 年）に含まれる固定日にする。
 const today = '2026-06-30';
 
@@ -18,6 +18,7 @@ test('申告済み年度への記帳は警告後に続行できる', async ({ pa
   await page.goto('/');
   await acceptDisclaimer(page);
   await setProcessingYear(page, 2026);
+  await useDetailedForm(page);
   await addEntry(page, 'ロック前の売上 e2e');
   await expect(page.getByText('ロック前の売上 e2e').first()).toBeVisible({ timeout: 5000 });
 

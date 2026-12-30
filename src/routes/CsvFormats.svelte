@@ -13,6 +13,7 @@
   import { todayISO } from '../lib/date';
   import { formatBytesOverLimit } from '../lib/file-limit';
   import { saveTextFile } from '../lib/save-file';
+  import { describeStorageError } from '../lib/storage-error';
   import { loadSkeleton, type Skeleton } from '../lib/confusables';
   import FilePicker from '../components/FilePicker.svelte';
   import CsvFormatForm from '../components/csv-format/CsvFormatForm.svelte';
@@ -208,7 +209,7 @@
     if (e instanceof CsvFormatInvalidError) {
       return m.csv_formats_invalid_error();
     }
-    return m.csv_formats_action_error({ message: e instanceof Error ? e.message : String(e) });
+    return m.csv_formats_action_error({ message: describeStorageError(e) });
   }
 
   async function run(action: () => Promise<unknown>, done: string): Promise<void> {

@@ -67,6 +67,7 @@ export const PRIMARY_KEY: Readonly<Record<string, string | readonly string[]>> =
   invoices: 'id',
   csvFormats: 'id',
   frequentItems: 'id',
+  pendingItems: 'id',
 };
 // 意図的に復元しないテーブル。PRIMARY_KEY に載せないことで「無視される」を利用している。
 // 載せてしまうと、手で書き換えたバックアップから別端末のスタンプを持ち込めてしまう。

@@ -10,6 +10,8 @@
   import { describeStorageError } from '../lib/storage-error';
   import { m } from '../paraglide/messages';
   import FrequentItemFields from './FrequentItemFields.svelte';
+  import AccountFinder from './AccountFinder.svelte';
+  import type { FinderTarget } from './account-finder';
 
   interface Props {
     source: ItemFromEntry;
@@ -22,6 +24,7 @@
   let input = $state(untrack(() => ({ ...source.input })));
   let problem = $state<FrequentItemProblem | null>(null);
   let error = $state('');
+  let finding = $state.raw<FinderTarget | null>(null);
 
   async function submit(e: Event) {
     e.preventDefault();
@@ -51,7 +54,7 @@
       <AlertDialog.Description>{m.frequent_items_save_description()}</AlertDialog.Description>
     </AlertDialog.Header>
     <form onsubmit={submit} novalidate class="min-w-0 space-y-3">
-      <FrequentItemFields bind:input {problem} />
+      <FrequentItemFields bind:input {problem} onfind={(target) => (finding = target)} />
       {#if source.offeredAmount !== ''}
         <label class="flex items-center gap-2 text-sm cursor-pointer">
           <input
@@ -79,5 +82,6 @@
         </button>
       </AlertDialog.Footer>
     </form>
+    <AccountFinder target={finding} onclose={() => (finding = null)} />
   </AlertDialog.Content>
 </AlertDialog.Root>

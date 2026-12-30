@@ -4,31 +4,26 @@
   import type { FrequentItemInput, FrequentItemProblem } from '../domain/frequent-items';
   import { amountInputError } from '../lib/amount-input';
   import { m } from '../paraglide/messages';
+  import { frequentItemProblemText } from './frequent-item-problem';
   import AccountSelect from './AccountSelect.svelte';
+  import AccountFinderButton from './AccountFinderButton.svelte';
+  import type { FinderTarget } from './account-finder';
 
   interface Props {
     input: FrequentItemInput;
     problem: FrequentItemProblem | null;
+    // 科目の検索を開く。ダイアログは呼び出し側が 1 つ持つ
+    onfind?: ((target: FinderTarget) => void) | undefined;
   }
 
-  let { input = $bindable(), problem }: Props = $props();
+  let { input = $bindable(), problem, onfind }: Props = $props();
 
-  const groups = $derived(
-    groupByCategory(
-      ledger.selectableAccounts.filter(
-        (a) => ledger.realEstateIncomeEnabled || a.incomeType !== 'realEstate',
-      ),
+  const accounts = $derived(
+    ledger.selectableAccounts.filter(
+      (a) => ledger.realEstateIncomeEnabled || a.incomeType !== 'realEstate',
     ),
   );
-  const PROBLEM_TEXT: Record<FrequentItemProblem, () => string> = {
-    nameRequired: () => m.frequent_items_error_name_required(),
-    nameTooLong: () => m.frequent_items_error_name_too_long(),
-    nameUnsafe: () => m.frequent_items_error_name_unsafe(),
-    nameDuplicate: () => m.frequent_items_error_name_duplicate(),
-    accountRequired: () => m.frequent_items_error_account_required(),
-    paymentSame: () => m.frequent_items_error_payment_same(),
-    amountInvalid: () => amountInputError(input.amount),
-  };
+  const groups = $derived(groupByCategory(accounts));
   const fieldClass = 'mt-1 w-full h-11 px-3 bg-background border rounded text-foreground text-sm';
 </script>
 
@@ -43,28 +38,56 @@
       class={fieldClass}
     />
   </label>
-  <label class="block min-w-0">
-    <span class="text-xs text-muted-foreground">{m.frequent_items_account()}</span>
-    <AccountSelect
-      bind:value={input.accountCode}
-      {groups}
-      placeholder={m.journal_form_account_select()}
-      name="frequentItemAccount"
-      ariaLabel={m.frequent_items_account()}
-      class={fieldClass}
-    />
-  </label>
-  <label class="block min-w-0">
-    <span class="text-xs text-muted-foreground">{m.frequent_items_payment()}</span>
-    <AccountSelect
-      bind:value={input.paymentAccountCode}
-      {groups}
-      placeholder={m.frequent_items_payment_none()}
-      name="frequentItemPayment"
-      ariaLabel={m.frequent_items_payment()}
-      class={fieldClass}
-    />
-  </label>
+  <div class="flex min-w-0 items-end gap-2">
+    <label class="block min-w-0 flex-1">
+      <span class="text-xs text-muted-foreground">{m.frequent_items_account()}</span>
+      <AccountSelect
+        bind:value={input.accountCode}
+        {groups}
+        placeholder={m.journal_form_account_select()}
+        name="frequentItemAccount"
+        ariaLabel={m.frequent_items_account()}
+        class={fieldClass}
+      />
+    </label>
+    {#if onfind}
+      <AccountFinderButton
+        field={m.frequent_items_account()}
+        onopen={(opener) =>
+          onfind({
+            opener,
+            field: m.frequent_items_account(),
+            accounts: () => accounts,
+            onpick: (code) => (input.accountCode = code),
+          })}
+      />
+    {/if}
+  </div>
+  <div class="flex min-w-0 items-end gap-2">
+    <label class="block min-w-0 flex-1">
+      <span class="text-xs text-muted-foreground">{m.frequent_items_payment()}</span>
+      <AccountSelect
+        bind:value={input.paymentAccountCode}
+        {groups}
+        placeholder={m.frequent_items_payment_none()}
+        name="frequentItemPayment"
+        ariaLabel={m.frequent_items_payment()}
+        class={fieldClass}
+      />
+    </label>
+    {#if onfind}
+      <AccountFinderButton
+        field={m.frequent_items_payment()}
+        onopen={(opener) =>
+          onfind({
+            opener,
+            field: m.frequent_items_payment(),
+            accounts: () => accounts,
+            onpick: (code) => (input.paymentAccountCode = code),
+          })}
+      />
+    {/if}
+  </div>
   <label class="block min-w-0">
     <span class="text-xs text-muted-foreground">{m.order_th_tax_rate()}</span>
     <select name="frequentItemTaxRate" bind:value={input.taxRate} class={fieldClass}>
@@ -89,7 +112,9 @@
   </label>
 </div>
 {#if problem !== null}
-  <p class="text-sm text-destructive" role="alert">{PROBLEM_TEXT[problem]()}</p>
+  <p class="text-sm text-destructive" role="alert">
+    {frequentItemProblemText(problem, input.amount)}
+  </p>
 {:else if amountInputError(input.amount)}
   <p class="text-sm text-destructive">{amountInputError(input.amount)}</p>
 {/if}

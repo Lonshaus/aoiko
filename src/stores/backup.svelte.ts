@@ -21,7 +21,13 @@ import {
 } from '../backup';
 import { DeadlineExceededError, withDeadline } from '../lib/deadline';
 import { deleteSetting, getSetting, setSetting } from '../lib/settings';
-import { describeStorageError } from '../lib/storage-error';
+import {
+  describeFileError,
+  describeStorageError,
+  isDatabaseError,
+  isQuotaExceededError,
+} from '../lib/storage-error';
+import { m } from '../paraglide/messages';
 import {
   daysSince,
   needsOffsiteBackupWarning,
@@ -52,6 +58,17 @@ async function backupZipStream(
     payload,
     parts.has('attachments') ? iterateAttachmentBlobs() : noAttachments(),
   );
+}
+
+// 整理の失敗は、バックアップ自体は保存できたと分かる文言にする。
+function describeCleanupError(e: unknown): string {
+  return isDatabaseError(e) ? describeStorageError(e) : m.backup_cleanup_failed();
+}
+
+function describeDownloadError(e: unknown): string {
+  return !isDatabaseError(e) && isQuotaExceededError(e)
+    ? m.backup_target_full()
+    : describeFileError(e);
 }
 
 type BackupAdapterKind = 'native' | 'fsa' | 'opfs' | 'none';
@@ -140,7 +157,7 @@ class BackupManager {
   }
 
   private reportWatchError = (e: unknown): void => {
-    this.lastError = e instanceof Error ? e.message : String(e);
+    this.lastError = describeStorageError(e);
     this.status = 'error';
   };
   // 永続化ストレージはアダプタに関係なく要求する。IndexedDB（帳簿本体）が
@@ -274,7 +291,7 @@ class BackupManager {
       if (e instanceof DOMException && e.name === 'AbortError') {
         return;
       }
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeFileError(e);
       this.status = 'error';
     }
   }
@@ -293,7 +310,7 @@ class BackupManager {
         this.status = 'permission-required';
       }
     } catch (e: unknown) {
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeFileError(e);
       this.status = 'error';
     }
   }
@@ -325,7 +342,7 @@ class BackupManager {
       }
       await pruneSnapshots(this.adapter, keepCount);
     } catch (e: unknown) {
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeCleanupError(e);
     }
   }
   // 参照されなくなった証憑の実体を掃除する。既定では何もしない。
@@ -359,7 +376,7 @@ class BackupManager {
           await setSetting('lastBlobSweepAt', now);
         })
         .catch((e: unknown) => {
-          this.lastError = e instanceof Error ? e.message : String(e);
+          this.lastError = describeCleanupError(e);
         })
         .finally(() => {
           this.sweepInFlight = false;
@@ -369,7 +386,7 @@ class BackupManager {
       // タイムアウトは異常ではない。クラウドから中身が降りてくるのを待っているだけで、
       // バックアップ本体は成功している。利用者に出さず次の機会へ持ち越す。
       if (!(e instanceof DeadlineExceededError)) {
-        this.lastError = e instanceof Error ? e.message : String(e);
+        this.lastError = describeCleanupError(e);
       }
     }
   }
@@ -516,7 +533,7 @@ class BackupManager {
       }
       return true;
     } catch (e: unknown) {
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeDownloadError(e);
       return false;
     }
   }

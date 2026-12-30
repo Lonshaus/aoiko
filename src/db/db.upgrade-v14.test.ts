@@ -87,7 +87,7 @@ describe('v14 upgrade：frequentItems 表を足す', () => {
 
     await db.open();
 
-    expect(db.verno).toBe(14);
+    expect(db.verno).toBe(15);
     const byCode = (a: Account, b: Account) => a.code.localeCompare(b.code);
     expect((await db.accounts.toArray()).sort(byCode)).toEqual([...ACCOUNTS].sort(byCode));
     expect(await db.journalEntries.toArray()).toEqual([ENTRY]);

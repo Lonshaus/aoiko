@@ -16,6 +16,7 @@ import { taxRateForCategory } from '../lib/tax-category';
 import { hasDisplayUnsafeChars } from '../lib/unsafe-chars';
 import { isOfferedFor } from './account-groups';
 import { expandHomeOffice, isValidDefaultRatio } from './home-office';
+import type { InvoiceAnswer } from './invoice-answer';
 
 export const FREQUENT_ITEM_NAME_MAX = 60;
 const DRAWING_ACCOUNT_CODE = '1610';
@@ -32,6 +33,7 @@ export type DraftLine = {
   inputUsageCategory: '' | InputUsageCategory; // '' = taxableOnly 扱い
   itemId: string; // 簡易在庫管理。仕入・売上科目でのみ意味を持つ
   quantity: string;
+  invoice: InvoiceAnswer; // '' = 未回答
 };
 
 export function emptyLine(): DraftLine {
@@ -47,6 +49,7 @@ export function emptyLine(): DraftLine {
     inputUsageCategory: '',
     itemId: '',
     quantity: '',
+    invoice: '',
   };
 }
 // 科目を入れ替える・空にする行は、前の科目に付いていた属性を引き継がない。
@@ -58,6 +61,7 @@ function clearLineAttributes(line: DraftLine): void {
   line.inputUsageCategory = '';
   line.itemId = '';
   line.quantity = '';
+  line.invoice = '';
 }
 // 家事按分の既定比率は借方の行にだけ入れる。
 export function defaultRatioFor(
@@ -247,21 +251,22 @@ export function frequentItemProblem(
   }
   return amountInputError(input.amount) === '' ? null : 'amountInvalid';
 }
+type WriteResult = { item: FrequentItem } | { problem: FrequentItemProblem };
 // 名前の重複確認と書き込みを 1 つの transaction にする。問題があれば書かずに返す。
-export async function saveFrequentItem(
+async function writeFrequentItem(
   input: FrequentItemInput,
   editingId?: string,
-): Promise<FrequentItemProblem | null> {
+): Promise<WriteResult> {
   return db.transaction('rw', db.frequentItems, async () => {
     const items = await db.frequentItems.toArray();
     const problem = frequentItemProblem(input, items, editingId);
     if (problem !== null) {
-      return problem;
+      return { problem };
     }
     const previous = items.find((i) => i.id === editingId);
     const amount = parseAmountInput(input.amount);
     const now = Date.now();
-    await db.frequentItems.put({
+    const item: FrequentItem = {
       id: previous?.id ?? newId(),
       name: input.name.trim(),
       accountCode: input.accountCode,
@@ -270,9 +275,22 @@ export async function saveFrequentItem(
       ...(amount ? { amount: toAmountString(amount) } : {}),
       createdAt: previous?.createdAt ?? now,
       updatedAt: now,
-    });
-    return null;
+    };
+    await db.frequentItems.put(item);
+    return { item };
   });
+}
+
+export async function saveFrequentItem(
+  input: FrequentItemInput,
+  editingId?: string,
+): Promise<FrequentItemProblem | null> {
+  const result = await writeFrequentItem(input, editingId);
+  return 'problem' in result ? result.problem : null;
+}
+// 保存した行が要る呼び出し側向け。一覧の購読に行が届くのを待たずに使える
+export function addFrequentItem(input: FrequentItemInput): Promise<WriteResult> {
+  return writeFrequentItem(input);
 }
 
 export interface ItemFromEntry {

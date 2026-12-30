@@ -3,12 +3,14 @@ import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
 import { backup } from './stores/backup.svelte';
+import { rescue } from './stores/rescue.svelte';
 import { db, ensureAccountsForYears, seedAndReconcileAccounts } from './db';
 import { startupAccountYears } from './db/year-accounts';
 import { uniqueIndexKeys } from './db/unique-index-keys';
 import { initialProcessingYear } from './lib/initial-processing-year';
 import { getSetting, setSetting } from './lib/settings';
 import {
+  decideEntryFormMode,
   migrateBackupPartsSetting,
   migrateOcrEngineSetting,
   resetInvalidCurrentYear,
@@ -31,10 +33,12 @@ async function start(): Promise<void> {
   const currentYear = await getSetting('currentYear');
   const entryYears = await uniqueIndexKeys(db.journalEntries.orderBy('year'));
   await ensureAccountsForYears(startupAccountYears(currentYear, entryYears));
+  await decideEntryFormMode();
   backup.watchChanges();
   mount(App, {
     target: document.getElementById('app')!,
   });
+  rescue.start();
 }
 // ハッシュ違いで残った旧い Tesseract アセットのキャッシュを削除する。SW を使うのは web 版だけなので、
 // __NATIVE__ で畳んで native 版のビルド成果物には残さない。http（非セキュアコンテキスト）では caches

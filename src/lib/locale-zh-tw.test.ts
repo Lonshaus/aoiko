@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { ACCOUNTS_2026 } from '../tax-schema/2026/accounts';
+import { ACCOUNT_DESCRIPTIONS, ASSET_DESCRIPTIONS } from '../tax-schema/2026/account-descriptions';
+import { ITEM_WORDS } from '../tax-schema/2026/item-words';
 /**
  * zh-TW の訳文に日本語の新字体が紛れ込んでいないことを見る。
  *
@@ -332,6 +334,36 @@ describe('zh-TW の訳文', () => {
         if (found.length > 0) {
           offenders.push(`${path}: ${found[0]}→${use} (${found.length})`);
         }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});
+
+describe('語の表と科目の説明の中国語（繁体字）', () => {
+  const texts: [string, string][] = [
+    ...ITEM_WORDS.flatMap((item) =>
+      item.words['zh-TW'].map((word): [string, string] => [item.id, word]),
+    ),
+    ...Object.entries({ ...ACCOUNT_DESCRIPTIONS, ...ASSET_DESCRIPTIONS }).flatMap(
+      ([code, byLocale]): [string, string][] => [
+        [code, byLocale['zh-TW'].description],
+        [code, byLocale['zh-TW'].examples],
+      ],
+    ),
+  ];
+
+  test('日本語の新字体と日本語の語がない', () => {
+    const offenders: string[] = [];
+    for (const [id, value] of texts) {
+      const stripped = stripKept(value, kept);
+      const found = [
+        ...[...stripped].filter((c) => c in SHINJITAI),
+        ...Object.keys(UNIFIED_TERMS).filter((jp) => stripped.includes(jp)),
+        ...JAPANESE_VOCAB.flatMap(([pattern]) => pattern.exec(stripped)?.[0] ?? []),
+      ];
+      if (found.length > 0) {
+        offenders.push(`${id}: ${found.join(' ')}`);
       }
     }
     expect(offenders).toEqual([]);

@@ -261,9 +261,10 @@ export function isSmallAmountSpecialPeriod(inputs: SmallAmountSpecialInputs = {}
   return byBase || bySpecified;
 }
 // 平成30年政令第135号附則24条の2第1項（税込1万円未満）
+export const SMALL_AMOUNT_PURCHASE_LIMIT = 10_000;
 export function isSmallAmountPurchase(transactionInclusive: Decimal, date: string): boolean {
   return (
-    transactionInclusive.lessThan(10_000) &&
+    transactionInclusive.lessThan(SMALL_AMOUNT_PURCHASE_LIMIT) &&
     date >= SMALL_AMOUNT_SPECIAL_START &&
     date <= SMALL_AMOUNT_SPECIAL_END
   );
@@ -273,14 +274,20 @@ export function transitionalCapAmount(year: number): Decimal {
   return D(year >= 2027 ? 100_000_000 : 1_000_000_000);
 }
 
-export function taxInclusiveAmount(line: JournalLine): Decimal {
+export function taxInclusiveAmount(
+  line: Pick<JournalLine, 'amount' | 'taxIncluded' | 'taxRate'>,
+): Decimal {
   const amount = D(line.amount);
   return line.taxIncluded ? amount : amount.times(1 + line.taxRate);
 }
 // 仕入：expense は両建てネット（貸方＝返金は仕入対価の返還）、
 // asset は借方側のみ（事業主貸・現金預金・金銭債権を除外。貸方側は通常は決済行や資産譲渡で、仕入控除の対象外）。
 // legacy は除外を入れる前に申告した年分用で、現金預金・金銭債権も含める
-export function countsAsPurchaseInput(line: JournalLine, acc: Account, legacy = false): boolean {
+export function countsAsPurchaseInput(
+  line: Pick<JournalLine, 'side'>,
+  acc: Pick<Account, 'code' | 'category'>,
+  legacy = false,
+): boolean {
   return (
     acc.category === 'expense' ||
     (acc.category === 'asset' &&
@@ -289,7 +296,14 @@ export function countsAsPurchaseInput(line: JournalLine, acc: Account, legacy = 
       (legacy || !NON_PURCHASE_ASSET_CODES.has(acc.code)))
   );
 }
-export function isNonInvoicePurchaseLine(line: JournalLine, acc: Account, legacy = false): boolean {
+export function isNonInvoicePurchaseLine(
+  line: Pick<
+    JournalLine,
+    'side' | 'taxRate' | 'invoiceCompliant' | 'taxCategory' | 'taxableTransferConsideration'
+  >,
+  acc: Pick<Account, 'code' | 'category' | 'taxCategory'>,
+  legacy = false,
+): boolean {
   if (line.taxableTransferConsideration !== undefined) {
     return false;
   }

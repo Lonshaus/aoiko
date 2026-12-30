@@ -34,6 +34,26 @@ describe('AppleAiAdapter', () => {
     expect(appleAiRun).toHaveBeenCalledWith(2, '{"text":"注文内容"}');
   });
 
+  test('runDataTask：suggest は task=3', async () => {
+    const appleAiRun = vi.fn(async () => '{"accounts":[]}');
+    await new AppleAiAdapter({ appleAiRun }).runDataTask('suggest', { description: '茶' });
+    expect(appleAiRun).toHaveBeenCalledWith(3, '{"description":"茶"}');
+  });
+
+  test.each([
+    [1, undefined],
+    [2, undefined],
+    [3, undefined],
+    [4, 'unusable'],
+    [5, 'occupied'],
+    [6, 'occupied'],
+    [7, undefined],
+    ['not allowed', 'unusable'],
+  ])('拒否の理由 %s は、続けて送れるかどうかの区別を持つ', async (code, kind) => {
+    const adapter = new AppleAiAdapter({ appleAiRun: () => Promise.reject(code) });
+    await expect(adapter.runDataTask('classify', {})).rejects.toMatchObject({ kind });
+  });
+
   test('橋渡しが無ければ拒否する', async () => {
     vi.stubGlobal('window', {});
     const adapter = new AppleAiAdapter();

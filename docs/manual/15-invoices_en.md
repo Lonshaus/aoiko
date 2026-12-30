@@ -50,6 +50,10 @@ In the list, a document that has a line whose quantity or unit price cannot be r
 - Creates a receivable record (its description reads "invoice number (vendor name)"), which feeds the expected-inflow forecast ([06. Reports § 10-2](06-reports_en.md#10-2-receivablespayables-and-cash-flow-forecast))
 - Locks the content (can't go back to draft)
 
+**When the payment arrives:**
+
+In simple input on the Home screen, choose a sale under "Income", choose "**Payment for an invoice you issued**" under "Which kind of income is this?", and pick the invoice ([02. § 0-2](02-journal_en.md#0-2-recording-an-expense-or-income)). Enter the amount received, tax withheld and fee and add it: the entry of the payment is created and the receivable balance goes down. "Record payment" in [06. Reports § 10-2](06-reports_en.md#10-2-receivablespayables-and-cash-flow-forecast) only updates the balance and creates no journal entry.
+
 **Issuing a quote:**
 
 - Only assigns the number. No journal entry or receivable is created
@@ -89,7 +93,7 @@ An issued invoice's content can't be edited directly (immutable-confirmed-entry 
 3. The receivable record is also deleted
 4. Create and issue a new invoice with the correct content
 
-> **An invoice with recorded payments can't be voided.** This would break payment-reconciliation consistency — first void the payment record ([06. Reports § 10-2](06-reports_en.md#10-2-receivablespayables-and-cash-flow-forecast)), then void the invoice.
+> **An invoice with recorded payments can't be voided.** This would break payment-reconciliation consistency — first void the payment record ([06. Reports § 10-2](06-reports_en.md#10-2-receivablespayables-and-cash-flow-forecast)), then void the invoice. For a payment recorded with simple input, "Reverse" the payment entry in the journal list and the balance is restored.
 >
 > **An invoice can't be voided if its transaction date falls in a locked year, either.** Voiding generates a reversing entry, which would write to a locked year and is refused.
 >

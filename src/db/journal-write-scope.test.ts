@@ -93,11 +93,12 @@ describe('仕訳を書く取引の範囲', () => {
         'domain/entry-date-fix.ts:88',
         'domain/import.ts:109',
         'domain/invoice.ts:208',
-        'domain/reverse.ts:49',
+        // 記帳画面の仕訳を書く取引
+        'domain/manual-entry.ts:101',
+        'domain/reverse.ts:51',
         'domain/snapshots.ts:6',
-        'routes/JournalEntryForm.svelte:395',
-        'routes/OrderImport.svelte:243',
-        'routes/Receipt.svelte:294',
+        'routes/OrderImport.svelte:251',
+        'routes/Receipt.svelte:302',
       ].sort(),
     );
   });
@@ -126,10 +127,10 @@ describe('画面の確認で得た年度の受け渡し', () => {
     return sites;
   }
 
-  test('確認はすべて const consent で受け、全部で 18 箇所', () => {
+  test('確認はすべて const consent で受け、全部で 19 箇所', () => {
     const sites = confirmSites();
     expect(sites.filter((s) => !s.declared).map((s) => s.at)).toEqual([]);
-    expect(sites).toHaveLength(18);
+    expect(sites).toHaveLength(19);
   });
 
   test('確認の後で consent を書き込みの印か allowedFiledYears へ渡す', () => {

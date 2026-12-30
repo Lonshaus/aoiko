@@ -189,7 +189,7 @@ In the **"Vendors"** section:
 4. Choose a **"Default account (optional)"**: the expense account this vendor usually maps to (e.g. `AWS → 5150 通信費`)
 5. Click **"Add"**
 
-> Vendor-based aggregates and journal-list filtering also reference these vendors. Note that only entries created by issuing an invoice carry a vendor (manual entry and CSV import cannot set one).
+> Vendor-based aggregates and journal-list filtering also reference these vendors. Note that only entries created by issuing an invoice, entries recorded with "Payment for an invoice you issued" in simple input, and their reversing entries carry a vendor (other manual entries and CSV import cannot set one).
 
 ## 6a. Choose which accounts appear (optional)
 
@@ -209,7 +209,7 @@ Choosing retail and online sales, food and drink, beauty and barbering, or manuf
 | Promissory notes | 受取手形, 支払手形 | The same two |
 | Loans | 借入金, 利子割引料 | The same two |
 
-- Accounts in use stay visible whatever you answer. These are accounts used by a journal entry, a subaccount, a vendor's default account, an auto-classification rule, a home-office default ratio, a custom or edited CSV format, a fixed asset, or a frequent item
+- Accounts in use stay visible whatever you answer. These are accounts used by a journal entry, a subaccount, a vendor's default account, an auto-classification rule, a home-office default ratio, a custom or edited CSV format, a fixed asset, a frequent item, or a pending item
 - An account whose "**Active**" box you switched by hand keeps your choice
 - The forms for registering a subaccount, a vendor, an auto-classification rule, a home-office default ratio, a frequent item, or a CSV format also offer accounts that are not shown, except those you switched off by hand. An account you register there is shown from then on
 - Real-estate income accounts are not affected by these answers
@@ -230,9 +230,11 @@ Register transactions you record often in the "**Frequent items**" section of Se
 
 "**Add**" registers the item, and "**Edit**" and "**Delete**" in the list change it. To use an item, see [02. § 1-10](02-journal_en.md#1-10-fill-in-a-frequent-item).
 
+You can also register an item with just a name and an account from "**Add your own item**" in simple input ([02. § 0-4](02-journal_en.md#0-4-finding-the-item)). The payment or deposit account, tax rate and amount are set here in Settings.
+
 ## 7. Prepare OCR / AI (if needed)
 
-Needed for AI classification (CSV auto-classification), order import (paste Amazon / Rakuten etc.), or reading receipts with AI OCR. Skip otherwise (receipt OCR alone can always use the AI-free built-in rule engine).
+Needed for AI classification (CSV auto-classification), order import (paste Amazon / Rakuten etc.), "Ask AI for suggestions" in simple input, or reading receipts with AI OCR. Skip otherwise (receipt OCR alone can always use the AI-free built-in rule engine).
 
 In the **"AI features (optional)"** section of Settings, choose the AI engine:
 
@@ -245,7 +247,7 @@ Free tier available.
 3. Press **"Fetch model list"**; the API key is saved, the model list is fetched, and a usable model is selected in **"Model"** automatically (change it if needed)
 4. **"Test connection"** → confirm `✓ Connection successful`
 
-> **Note**: CSV rows and receipt images are sent to Google. A **pre-send confirmation dialog** is shown before each send. Data is handled per Google's privacy policy; the free tier may be used for training. See [PRIVACY_en.md](../../PRIVACY_en.md).
+> **Note**: depending on the feature you use, the descriptions and amounts of CSV rows with the candidate accounts, receipt images, the text pasted from order pages, or what you type for "Ask AI for suggestions" in simple input with the candidate accounts are sent to Google's servers. A **confirmation dialog** appears before sending. The data is handled per Google's privacy policy, and the free tier may be used for training. See [PRIVACY_en.md](../../PRIVACY_en.md).
 
 ### 7-B. OpenAI-compatible / Ollama etc. (local OK)
 
@@ -270,7 +272,7 @@ If you run Ollama / LM Studio / llama.cpp / vLLM yourself, on your own computer 
 
 No API key or endpoint setup needed. On macOS 26 / iOS 26 or later, when the device is eligible and Apple Intelligence is turned on in system settings, "**Apple Intelligence (on-device, free)**" becomes selectable in the engine picker. It doesn't appear at all on unsupported devices or older OS versions. When it's off, still downloading, or its state can't be determined, the option is shown disabled with the reason.
 
-> For receipt OCR, AI classification (CSV auto-classification) and order import alike, both reading and structuring happen entirely on this device — neither the image nor its content is sent anywhere. ※ Apple Intelligence is a trademark of Apple Inc., registered in the U.S. and other countries.
+> For receipt OCR, AI classification (CSV auto-classification), order import and "Ask AI for suggestions" in simple input alike, all processing happens entirely on this device — neither the image nor its content is sent anywhere. ※ Apple Intelligence is a trademark of Apple Inc., registered in the U.S. and other countries.
 <!-- /only -->
 <!-- only:browser -->
 
@@ -278,7 +280,7 @@ No API key or endpoint setup needed. On macOS 26 / iOS 26 or later, when the dev
 
 No API key or endpoint setup needed. **"The browser's built-in AI"** appears in the engine picker in Settings only when your browser already holds the AI model. If it doesn't appear, this engine is unavailable on this device — there is no way to have aoiko fetch the model for you.
 
-> aoiko itself sends nothing, but whether inference runs on your device or in an external service is decided by the browser's implementation. Just like with the other engines, manual verification and correction of the results is required. See [PRIVACY_en.md](../../PRIVACY_en.md).
+> aoiko itself sends nothing, but whether inference runs on your device or in an external service is decided by the browser's implementation. Just like with the other engines, manual verification and correction of the results is required. With "Ask AI for suggestions" in simple input, what you typed and the candidate accounts are passed to the browser's AI. See [PRIVACY_en.md](../../PRIVACY_en.md).
 <!-- /only -->
 
 ### If you don't want AI: the built-in rule engine
@@ -294,6 +296,15 @@ None of the setup above is needed for receipt OCR alone. The built-in rule engin
 <!-- /only -->
 
 The reading method (AI engine or built-in rule engine) and the rule engine's sub-engine are chosen on the Receipt OCR screen, not in Settings; Settings only chooses which AI engine is used. See [04. Receipt OCR](04-receipt-ocr_en.md) for details.
+
+### Confirmation before sending to an external AI
+
+A confirmation dialog appears before anything is sent to an external AI. There are two settings under "**Basic info**" on the Settings screen that skip it.
+
+- "**Skip the confirmation before receipts, CSV import and order import send data to an external AI**"
+- "**Skip the confirmation before "Ask AI for suggestions" in simple input sends to an external AI**"
+
+They are separate settings. Both apply to this device only and are not included in backups. "Don't ask again" in each dialog turns on the same setting. To bring the dialog back, clear the checkbox or press "**Restore hidden confirmations**".
 
 ## 8. Optional: other Settings sections
 
@@ -316,7 +327,7 @@ The following Settings sections have their own dedicated chapters and are covere
 
 ## 9. Sanity check: create your first journal entry
 
-Once setup is done, go back to **"Home"** in the navigation and try a simple entry.
+Once setup is done, go back to **"Home"** in the navigation and add one entry. While there are no entries yet, the entry area is set to "Simple" ([02. § 0](02-journal_en.md#0-recording-with-simple-input)). For the example below, switch to "**Debit and credit**".
 
 Example: contribute ¥100,000 cash to the business
 

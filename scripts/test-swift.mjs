@@ -42,7 +42,11 @@ const suites = [
   },
   {
     name: 'ClassifyLoop',
-    sources: [join(nativeDir, 'ClassifyLoop.swift'), join(swiftTestDir, 'ClassifyLoopTests.swift')],
+    sources: [
+      join(nativeDir, 'ClassifyLoop.swift'),
+      join(nativeDir, 'Concurrency.swift'),
+      join(swiftTestDir, 'ClassifyLoopTests.swift'),
+    ],
     binary: 'classify_loop_tests',
   },
   {

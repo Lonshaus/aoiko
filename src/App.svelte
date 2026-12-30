@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onMount, type Component } from 'svelte';
+  import { onMount, untrack, type Component } from 'svelte';
   import { router, link } from './router.svelte';
   import logoWordmark from './assets/logo-wordmark.png';
   import Home from './routes/Home.svelte';
+  import RescueNotice from './components/RescueNotice.svelte';
   import UpdatePrompt from './components/UpdatePrompt.svelte';
   import DisclaimerConsent from './components/DisclaimerConsent.svelte';
   import UnsavedChangesDialog from './components/UnsavedChangesDialog.svelte';
@@ -10,6 +11,7 @@
   import { DISCLAIMER_VERSION, getSetting } from './lib/settings';
   import { pathToChapter } from './lib/manual-routes';
   import { isOpaqueError } from './lib/opaque-error';
+  import { describeDatabaseCause } from './lib/storage-error';
   import { ledger } from './stores/ledger.svelte';
   import { analysis, type AnalysisKind } from './stores/analysis.svelte';
   import AnalysisToast from './components/AnalysisToast.svelte';
@@ -61,11 +63,18 @@
   // 未捕捉例外はここで拾い、画面を殺さずに非破壊的なバナーで知らせる。連発しても
   // 単一バナーに畳むため boolean 一つで管理する。
   let showErrorBanner = $state(false);
+  // 原因が分かるときの文言。後から来た原因の分からない失敗で消さない。
+  let errorCause = $state<string | null>(null);
   onMount(() => {
     const onError = (event: Event) => {
       if (isOpaqueError(event)) {
         return;
       }
+      const thrown: unknown =
+        event.type === 'unhandledrejection'
+          ? (event as PromiseRejectionEvent).reason
+          : (event as ErrorEvent).error;
+      errorCause = describeDatabaseCause(thrown) ?? errorCause;
       showErrorBanner = true;
     };
     window.addEventListener('error', onError);
@@ -77,7 +86,8 @@
   });
   // liveQuery 購読の失敗（ledger ストア集約）も同じバナーで知らせる。
   $effect(() => {
-    if (ledger.lastError !== null) {
+    // 失敗した回数だけを追う。文面を追うと、残っていた古いエラーでも閉じた帯が戻る
+    if (ledger.errorCount > 0 && untrack(() => ledger.lastError) !== null) {
       showErrorBanner = true;
     }
   });
@@ -202,11 +212,14 @@
       <div
         class="flex items-center justify-between gap-4 border-b border-destructive/40 bg-destructive/10 px-4 md:px-8 py-2 text-sm text-destructive"
       >
-        <span>{m.error_banner_message()}</span>
+        <span>{errorCause ?? m.error_banner_message()}</span>
         <button
           type="button"
           class="shrink-0 rounded px-2 py-1 hover:underline"
-          onclick={() => (showErrorBanner = false)}
+          onclick={() => {
+            showErrorBanner = false;
+            errorCause = null;
+          }}
         >
           {m.common_close()}
         </button>
@@ -294,6 +307,7 @@
       onclick={() => (mobileNavOpen = false)}
     ></button>
   {/if}
+  <RescueNotice />
   <main class="flex-1 container mx-auto px-4 md:px-8 py-8 {mainMaxWidth}">
     {#if helpChapter}
       <div class="print:hidden mb-4 flex justify-end">

@@ -14,6 +14,8 @@
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import { safeAttachmentMimeType } from '../domain/restore-schema';
+  import { link } from '../router.svelte';
+  import { stashSettingsTarget } from '../lib/settings-target';
   import { m } from '../paraglide/messages';
   import type { Attachment, JournalEntry, JournalLine, Vendor } from '../db/types';
   import FilePicker from '../components/FilePicker.svelte';
@@ -323,6 +325,10 @@
     expandedId = expandedId === id ? null : id;
     savedItemEntryId = null;
   }
+  // 訂正しても台帳の資産は残るので、確認の前に知らせる
+  const reversingHasAsset = $derived(
+    ledger.fixedAssets.some((a) => a.purchaseEntryId === confirmingReverseId),
+  );
 
   async function confirmReverse() {
     if (!confirmingReverseId) {
@@ -870,6 +876,19 @@
         {m.journal_list_reverse_confirm_desc()}
       </AlertDialog.Description>
     </AlertDialog.Header>
+    {#if reversingHasAsset}
+      <p class="text-sm" data-testid="reverse-asset-notice">
+        {m.journal_list_reverse_asset_notice()}
+        <a
+          href="/settings"
+          class="underline"
+          {@attach link}
+          onclick={() => stashSettingsTarget('assets')}
+        >
+          {m.journal_list_reverse_asset_link()}
+        </a>
+      </p>
+    {/if}
     <AlertDialog.Footer>
       <AlertDialog.Cancel>{m.common_cancel()}</AlertDialog.Cancel>
       <AlertDialog.Action

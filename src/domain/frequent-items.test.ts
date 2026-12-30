@@ -4,6 +4,7 @@ import type { FrequentItem, JournalEntry, JournalLine, LineSide } from '../db/ty
 import { toIndexable } from '../lib/decimal';
 import { ACCOUNTS_2026 } from '../tax-schema/2026';
 import {
+  addFrequentItem,
   applyFrequentItem,
   emptyItemInput,
   emptyLine,
@@ -399,5 +400,39 @@ describe('仕訳から項目を作る', () => {
     ['訂正済み', { status: 'reversed' }],
   ])('%sでは作れない', (_label, extra) => {
     expect(from(simple(), RATIOS, { ...entry, ...extra })).toBeNull();
+  });
+});
+
+describe('項目の追加', () => {
+  test('保存した行を返し、指定の無い支払・税率・金額は持たない', async () => {
+    const result = await addFrequentItem(input({ name: ' 推し活グッズ ', accountCode: '5200' }));
+
+    const rows = await db.frequentItems.toArray();
+    expect(rows).toHaveLength(1);
+    expect(result).toEqual({ item: rows[0] });
+    expect(Object.keys(rows[0]!).sort()).toEqual([
+      'accountCode',
+      'createdAt',
+      'id',
+      'name',
+      'updatedAt',
+    ]);
+    expect(rows[0]).toMatchObject({ name: '推し活グッズ', accountCode: '5200' });
+  });
+
+  test.each<[Partial<FrequentItemInput>, string]>([
+    [{ name: '  ' }, 'nameRequired'],
+    [{ name: 'あ'.repeat(61) }, 'nameTooLong'],
+    [{ name: `家${String.fromCharCode(0x202e)}賃` }, 'nameUnsafe'],
+    [{ name: '登録済み' }, 'nameDuplicate'],
+    [{ accountCode: '' }, 'accountRequired'],
+    [{ paymentAccountCode: '5260' }, 'paymentSame'],
+    [{ amount: 'abc' }, 'amountInvalid'],
+  ])('%o は %s を返して何も書かない', async (extra, problem) => {
+    await db.frequentItems.put(item({ id: 'x', name: '登録済み' }));
+    const before = await db.frequentItems.toArray();
+
+    expect(await addFrequentItem(input(extra))).toEqual({ problem });
+    expect(await db.frequentItems.toArray()).toEqual(before);
   });
 });

@@ -1,3 +1,4 @@
+import type { PendingForm } from '../domain/simple-entry';
 import type { ParserDefinition } from '../parsers/_declarative/types';
 
 export type EntrySource =
@@ -79,6 +80,8 @@ export interface JournalEntry {
   // 部門タグ。複数事業体・複数拠点等の軽量な分類用の自由記述タグ。
   // 集計・絞込のみに使う表示用ラベルで、税額計算・.xtx 出力には一切関与しない。
   department?: string;
+  // 請求書の入金の仕訳だけが持つ。訂正したときに、この額を売掛金の消込から戻す
+  settlement?: { arApEntryId: string; amount: string };
 }
 
 export interface JournalLine {
@@ -135,6 +138,24 @@ export interface FrequentItem {
   paymentAccountCode?: string;
   taxRate?: number;
   amount?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+// 記帳していない保留中の項目。undecided は後で決める分、assetRegistration は記帳済みで台帳に未登録の資産。
+// 復元した値は長さや中身を確かめていないので、仕訳へはそのまま写さない
+export interface PendingItem {
+  id: string;
+  type: 'undecided' | 'assetRegistration';
+  kind: 'expense' | 'income';
+  description: string;
+  date: string;
+  amount: string;
+  accountCode?: string;
+  // undecided の行だけが持つ、簡易入力の残りの欄。読むときに値を確かめる
+  form?: PendingForm;
+  // assetRegistration の行が指す購入の仕訳
+  entryId?: string;
+  incomeType?: IncomeType;
   createdAt: number;
   updatedAt: number;
 }
@@ -295,6 +316,8 @@ export interface FixedAsset {
   leaseTermMonths?: number;
   /** 定率法を選定（所令123条2項）またはみなし選定（同3項）している資産区分か。未指定は定額法 */
   decliningBalanceElected?: boolean;
+  /** 台帳への登録を提案した購入の仕訳。提案から登録した資産だけが持つ */
+  purchaseEntryId?: string;
 }
 
 export interface ImportBatch {

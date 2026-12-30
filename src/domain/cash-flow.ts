@@ -55,12 +55,8 @@ export function isPaymentAmountInvalid(raw: string, entry: ArApEntry): boolean {
   }
   return !paid.isInteger() && !paid.equals(remaining);
 }
-
-export async function recordPayment(id: string, amount: string): Promise<void> {
-  const entry = await db.arApEntries.get(id);
-  if (!entry) {
-    throw new Error(m.error_receivable_not_found());
-  }
+// 消込後の消込済みの額を返す。受けられない金額は例外を投げる
+export function paidAfterPayment(entry: ArApEntry, amount: string): string {
   const original = readStoredAmount(entry.originalAmount);
   const alreadyPaid = readStoredAmount(entry.paidAmount);
   if (original === undefined || alreadyPaid === undefined) {
@@ -80,7 +76,15 @@ export async function recordPayment(id: string, amount: string): Promise<void> {
   if (newPaid.greaterThan(original)) {
     throw new OverpaymentError();
   }
-  await db.arApEntries.update(id, { paidAmount: toAmountString(newPaid) });
+  return toAmountString(newPaid);
+}
+
+export async function recordPayment(id: string, amount: string): Promise<void> {
+  const entry = await db.arApEntries.get(id);
+  if (!entry) {
+    throw new Error(m.error_receivable_not_found());
+  }
+  await db.arApEntries.update(id, { paidAmount: paidAfterPayment(entry, amount) });
 }
 
 interface CashFlowMonthBucket {

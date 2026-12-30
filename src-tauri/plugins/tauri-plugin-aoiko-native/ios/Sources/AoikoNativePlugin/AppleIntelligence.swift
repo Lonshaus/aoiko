@@ -143,13 +143,11 @@ private let appleAIOutputBaseTokens = 64
 private let appleAIPlanBaseSeconds: TimeInterval = 10
 @available(macOS 26, iOS 26, *)
 private let appleAIPlanSecondsPerMegabyte: TimeInterval = 60
-// 分類はトランザクション毎に最大 2 回（パス1・パス2）モデルを呼ぶため、レシート抽出・
-// 注文取込より長い締め切りを持つ。この値はここでしか使わず、他の 2 経路の
-// appleAIDeadlineSeconds には触れない。
+// 分類は 1 回の依頼でトランザクションの数だけモデルを呼ぶため、ほかの経路より長い締め切りを持つ。
 @available(macOS 26, iOS 26, *)
 private let appleAIClassifyDeadlineSeconds: TimeInterval = 120
-// ClassifyLoop.swift 側の budget。締め切りより 15 秒手前で止め、最後の 1 回の呼び出しが
-// 長引いても締め切り超過（コード 5）ではなく none で畳めるようにする。
+// ClassifyLoop.swift 側の budget。締め切りより手前で止め、最後の呼び出しが時間切れになっても、
+// 終わった行を締め切り超過（コード 5）で捨てずに返せるようにする。
 @available(macOS 26, iOS 26, *)
 private let classifyLoopBudgetSeconds: TimeInterval = 105
 // respond(to:generating:) は async。@_cdecl は C ABI なので async のまま公開できず、
@@ -362,25 +360,50 @@ func aoiko_ai_extract(
     }
     return strdup(json)
 }
-// MARK: - 分類（CSV 相手科目）・注文取込
+// MARK: - 分類（CSV 相手科目）・注文取込・簡易入力の科目の候補
 // 配列出力（classifications: [Item]）はコンテキストウィンドウを埋めるまで
 // 項目を吐き続ける暴走が実測で確認されたため、単一オブジェクト出力にする
 // （ClassifyLoop.swift がトランザクション 1 件ずつ回す）。ref はモデルに書かせない。
+// 項目名と確度は、選択肢の中からしか書けないようにする。
 @available(macOS 26, iOS 26, *)
-@Generable
-struct ClassifyAnswer: Encodable {
-    @Guide(description: "一覧から選んだ項目名。一覧に無い、または判別できないときは空文字")
-    var accountName: String
-    @Guide(description: "確度。\"high\" / \"low\" / \"none\" のいずれか")
-    var confidence: String
-    @Guide(description: "簡潔な日本語の判断理由。30 字以内")
-    var reason: String
+func classifyAnswerSchema(choices: [String]) throws -> GenerationSchema {
+    let root = DynamicGenerationSchema(
+        name: "ClassifyAnswer",
+        properties: [
+            DynamicGenerationSchema.Property(
+                name: "accountName", description: "一覧から選んだ項目名",
+                schema: DynamicGenerationSchema(name: "AccountName", anyOf: choices)),
+            DynamicGenerationSchema.Property(
+                name: "confidence", description: "確度",
+                schema: DynamicGenerationSchema(name: "Confidence", anyOf: ["high", "low", "none"])),
+            DynamicGenerationSchema.Property(
+                name: "reason", description: "簡潔な日本語の判断理由。30 字以内",
+                schema: DynamicGenerationSchema(type: String.self)),
+        ])
+    return try GenerationSchema(root: root, dependencies: [])
+}
+
+@available(macOS 26, iOS 26, *)
+func suggestAnswerSchema(choices: [String]) throws -> GenerationSchema {
+    let choice = DynamicGenerationSchema(name: "AccountName", anyOf: choices)
+    let root = DynamicGenerationSchema(
+        name: "SuggestAnswer",
+        properties: suggestSlots.map {
+            DynamicGenerationSchema.Property(
+                name: $0, schema: DynamicGenerationSchema(referenceTo: "AccountName"))
+        })
+    return try GenerationSchema(root: root, dependencies: [choice])
 }
 // runClassifyGeneration が internal なので、そのシグネチャに出てくるこれらも private にはできない。
 struct ClassifyCandidate: Decodable {
     var code: String
     var name: String
     var category: String
+    var hint: String?
+
+    var loopCandidate: ClassifyLoopCandidate {
+        ClassifyLoopCandidate(code: code, name: name, category: category, hint: hint)
+    }
 }
 
 struct ClassifyTransaction: Decodable {
@@ -390,25 +413,24 @@ struct ClassifyTransaction: Decodable {
 }
 
 struct ClassifyRequest: Decodable {
-    var knownAccountCode: String
     var knownSide: String
     var candidates: [ClassifyCandidate]
     var transactions: [ClassifyTransaction]
 }
-// knownAccountCode はリクエストに含まれるが分類本体（ClassifyLoop.swift）は使わない。
-// knownSide だけが質問文言の選択に使われる。
+// knownSide は質問文言の選択に使われる。
 // ClassifyLoop.swift 側からは FoundationModels が見えないので、モデルを実際に叩く
 // closure はここに置く。差し替えられるよう private にしない
 // （このファイルの他の宣言は private で揃えているが、ここだけ例外）。
 @available(macOS 26, iOS 26, *)
-let classifyModelCall: ClassifyLoopCall = { instructions, content in
-    let session = LanguageModelSession(instructions: instructions)
+let classifyModelCall: ClassifyLoopCall = { prompt, content in
     do {
-        let response = try await session.respond(to: content, generating: ClassifyAnswer.self)
+        let schema = try classifyAnswerSchema(choices: prompt.choices)
+        let session = LanguageModelSession(instructions: prompt.instructions)
+        let answer = try await session.respond(to: content, schema: schema).content
         return ClassifyLoopAnswer(
-            accountName: response.content.accountName,
-            confidence: response.content.confidence,
-            reason: response.content.reason
+            accountName: try answer.value(String.self, forProperty: "accountName"),
+            confidence: try answer.value(String.self, forProperty: "confidence"),
+            reason: try answer.value(String.self, forProperty: "reason")
         )
     } catch {
         throw ClassifyCallError(code: generationErrorCode(error))
@@ -419,17 +441,15 @@ let classifyModelCall: ClassifyLoopCall = { instructions, content in
 @available(macOS 26, iOS 26, *)
 func runClassifyGeneration(_ request: ClassifyRequest) -> (json: String?, err: Int32) {
     assert(
-        classifyLoopBudgetSeconds < appleAIClassifyDeadlineSeconds,
-        "classifyLoopBudgetSeconds は appleAIClassifyDeadlineSeconds より小さくする"
+        classifyLoopBudgetSeconds + classifyLoopGraceSeconds < appleAIClassifyDeadlineSeconds,
+        "classifyLoopBudgetSeconds と猶予の和は appleAIClassifyDeadlineSeconds より小さくする"
     )
-    let candidates = request.candidates.map {
-        ClassifyLoopCandidate(code: $0.code, name: $0.name, category: $0.category)
-    }
+    let candidates = request.candidates.map(\.loopCandidate)
     let transactions = request.transactions.map {
         ClassifyLoopTransaction(ref: $0.ref, description: $0.description, amount: $0.amount)
     }
     let knownSide: ClassifyLoopKnownSide = request.knownSide == "debit" ? .debit : .credit
-    let outcome = runSingleFlight(deadline: appleAIClassifyDeadlineSeconds) {
+    let outcome = runSingleFlightWithHandoff(deadline: appleAIClassifyDeadlineSeconds) {
         let loopOutcome = await runClassifyLoop(
             transactions: transactions,
             candidates: candidates,
@@ -437,10 +457,36 @@ func runClassifyGeneration(_ request: ClassifyRequest) -> (json: String?, err: I
             knownSide: knownSide,
             call: classifyModelCall
         )
-        guard let json = encodeClassifyLoopEnvelope(loopOutcome.results) else {
-            return AppleAIOutcome(json: nil, err: 3)
+        let json = encodeClassifyLoopEnvelope(loopOutcome.results, limit: loopOutcome.limit)
+        return AppleAIHandoff(
+            outcome: AppleAIOutcome(json: json, err: json == nil ? 3 : loopOutcome.errorCode ?? 0),
+            unfinished: loopOutcome.unfinished)
+    }
+    return (outcome.json, outcome.err)
+}
+// 簡易入力の「AI に候補を聞く」。受け取るのは入力した内容・支出か収入か・科目の一覧だけ。
+private struct SuggestRequest: Decodable {
+    var kind: String
+    var description: String
+    var candidates: [ClassifyCandidate]
+}
+
+@available(macOS 26, iOS 26, *)
+private func runSuggestGeneration(_ request: SuggestRequest) -> (json: String?, err: Int32) {
+    let candidates = request.candidates.map(\.loopCandidate)
+    let prompt = suggestPrompt(candidates: candidates, income: request.kind == "income")
+    let content = suggestContent(request.description)
+    let outcome = runSingleFlight(deadline: appleAIDeadlineSeconds) {
+        do {
+            let schema = try suggestAnswerSchema(choices: prompt.choices)
+            let session = LanguageModelSession(instructions: prompt.instructions)
+            let answer = try await session.respond(to: content, schema: schema).content
+            let names = try suggestSlots.map { try answer.value(String.self, forProperty: $0) }
+            let json = encodeSuggestEnvelope(names: names, candidates: candidates)
+            return AppleAIOutcome(json: json, err: json == nil ? 3 : 0)
+        } catch {
+            return AppleAIOutcome(json: nil, err: generationErrorCode(error))
         }
-        return AppleAIOutcome(json: json, err: loopOutcome.errorCode ?? 0)
     }
     return (outcome.json, outcome.err)
 }
@@ -487,7 +533,7 @@ private let orderInstructions = """
 private struct OrderRequest: Decodable {
     var text: String
 }
-// task の意味は呼び出し元（Rust／TS）と揃える：1 = 分類、2 = 注文取込。
+// task の意味は呼び出し元（Rust／TS）と揃える：1 = 分類、2 = 注文取込、3 = 簡易入力の科目の候補。
 // 未知の task は成功のふりをせずエラーにする。JSON を解けない入力も同様。
 @available(macOS 26, iOS 26, *)
 private func runTask(_ task: Int32, data: Data) -> (json: String?, err: Int32) {
@@ -504,6 +550,11 @@ private func runTask(_ task: Int32, data: Data) -> (json: String?, err: Int32) {
         return runChunkedTextGeneration(
             instructions: orderInstructions, text: request.text, generating: OrderOutput.self, merge: mergeOrders
         )
+    case 3:
+        guard let request = try? JSONDecoder().decode(SuggestRequest.self, from: data) else {
+            return (nil, 2)
+        }
+        return runSuggestGeneration(request)
     default:
         return (nil, 2)
     }

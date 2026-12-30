@@ -5,6 +5,12 @@ export async function acceptDisclaimer(page: Page): Promise<void> {
   await page.getByTestId('disclaimer-accept').click();
   await page.getByTestId('disclaimer-accept').waitFor({ state: 'detached' });
 }
+// 新しい帳簿は簡易入力で始まるため、借方・貸方の入力を使うテストはここで切り替える。
+export async function useDetailedForm(page: Page): Promise<void> {
+  await page.locator('input[name="entryFormMode"][value="detailed"]').focus();
+  await page.keyboard.press('Space');
+  await page.locator('[name="entryDate"]').waitFor();
+}
 // 初回起動の処理年度は起動時点の西暦年になるため、年度を固定したいテストは設定を書き換えて読み込み直す。
 export async function setProcessingYear(page: Page, year: number): Promise<void> {
   await page.evaluate(async (y) => {

@@ -13,12 +13,14 @@
   import { replaceDisplayUnsafeChars } from '../lib/unsafe-chars';
   import { m } from '../paraglide/messages';
   import FrequentItemFields from './FrequentItemFields.svelte';
+  import type { FinderTarget } from './account-finder';
 
   interface Props {
     ondelete: (name: string, run: () => Promise<void>) => void;
+    onfind?: (target: FinderTarget) => void;
   }
 
-  let { ondelete }: Props = $props();
+  let { ondelete, onfind }: Props = $props();
 
   let input = $state(emptyItemInput());
   let editingId = $state<string | undefined>(undefined);
@@ -87,7 +89,7 @@
   <h3 class="text-lg font-semibold">{m.frequent_items_title()}</h3>
   <p class="text-xs text-muted-foreground">{m.frequent_items_intro()}</p>
   <form onsubmit={submit} novalidate class="space-y-3" data-testid="frequent-item-form">
-    <FrequentItemFields bind:input {problem} />
+    <FrequentItemFields bind:input {problem} {onfind} />
     {#if error}
       <p class="text-sm text-destructive">{error}</p>
     {/if}

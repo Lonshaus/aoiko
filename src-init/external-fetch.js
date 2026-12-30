@@ -5,10 +5,12 @@ function abortError() {
   return new DOMException('The operation was aborted.', 'AbortError');
 }
 
-async function rawIpcFetch(invoke, req, body) {
+async function rawIpcFetch(invoke, req, body, timeoutMs) {
   let reply;
   try {
-    reply = new Uint8Array(await invoke('aoiko_fetch', frameRequest(requestMeta(req), body)));
+    reply = new Uint8Array(
+      await invoke('aoiko_fetch', frameRequest(requestMeta(req, timeoutMs), body)),
+    );
   } catch (e) {
     // 素の fetch は通信の失敗を TypeError で投げる。公開 repo の判定（describeLlmError）が
     // それ前提で書かれているので、invoke の拒否をここで同じ形に揃える。
@@ -42,6 +44,7 @@ export function createExternalFetch(invoke) {
     if (req.signal.aborted) {
       throw abortError();
     }
-    return raceAbort(req.signal, rawIpcFetch(invoke, req, body));
+    // 中止しても通信は続くので、呼び出し側が決めた上限を Rust 側にも効かせる。
+    return raceAbort(req.signal, rawIpcFetch(invoke, req, body, init?.nativeTimeoutMs));
   };
 }
