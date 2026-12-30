@@ -272,6 +272,25 @@ describe('簡易入力', () => {
     });
     expect(await db.pendingItems.count()).toBe(0);
   });
+
+  test('買った自転車は耐用年数 2 年で欄に入り、取り消すと 4 年に戻る', async () => {
+    const c = show(Home);
+    await waitFor(() => simple(c));
+    const form = simple(c)!;
+    await fillExpense(form, '自転車', '自転車', '1130', '120000');
+    choose(form, 'simpleBusinessOnly', 'yes');
+    choose(form, 'simpleIsAsset', 'yes');
+    submit(form);
+    await waitFor(() => button(form, m.simple_register_asset()));
+    press(form, m.simple_register_asset());
+
+    const settings = show(Settings);
+    await waitFor(() => valueOf(settings, 'assetTitle') === '自転車');
+    expect(valueOf(settings, 'assetAccount')).toBe('1514');
+    expect(valueOf(settings, 'assetUsefulLife')).toBe('2');
+    press(settings, m.settings_asset_from_purchase_cancel());
+    expect(valueOf(settings, 'assetUsefulLife')).toBe('4');
+  });
 });
 
 describe('入力の切り替え', () => {
@@ -945,6 +964,64 @@ describe('簡易入力から自分の項目を追加', () => {
     expect(selected(form)).not.toBeNull();
     expect(valueOf(form, 'simpleDescription')).toBe(m.simple_description_refund({ name: NAME }));
   });
+
+  test('別の科目や登録した項目を選んだ後は、登録の案内を出さない', async () => {
+    await db.frequentItems.add(item('own', '家賃', '5260'));
+    await waitFor(() => ledger.frequentItems.length === 1);
+    const form = await openHome();
+    type(form, 'simpleSearch', NAME);
+    await addItem(form, '5200');
+    expect(notices(form)).toBe(1);
+    press(form, m.simple_change());
+    type(form, 'simpleSearch', '文房具');
+    option(form, '文房具').click();
+    flushSync();
+    expect(selected(form)).not.toBeNull();
+    expect(notices(form)).toBe(0);
+    press(form, m.simple_change());
+    type(form, 'simpleSearch', '品');
+    await addItem(form, '5200');
+    expect(notices(form)).toBe(1);
+    press(form, '家賃');
+    expect(notices(form)).toBe(0);
+  });
+
+  test('記帳の直後に項目を追加すると、案内は登録のものだけを出す', async () => {
+    const form = await openHome();
+    await fillExpense(form, '文房具', '文房具', '1110', '100');
+    submit(form);
+    await waitFor(() => form.textContent!.includes(m.simple_saved()));
+    type(form, 'simpleSearch', NAME);
+    await addItem(form, '5200');
+    expect(notices(form)).toBe(1);
+    expect(form.textContent).not.toContain(m.simple_saved());
+  });
+
+  test.each(['一覧', '検索', 'ボタン'])(
+    '支払方法の無い項目を%sから選んでも、支払方法と書いた摘要は残る',
+    async (how) => {
+      await db.frequentItems.add(item('own', NAME, '5200'));
+      await waitFor(() => ledger.frequentItems.length === 1);
+      const form = await openHome();
+      await fillExpense(form, '文房具', '文房具', '1130', '1500');
+      type(form, 'simpleDescription', '自分で書いた摘要');
+      if (how === 'ボタン') {
+        press(form, NAME);
+      } else {
+        press(form, m.simple_change());
+        type(form, 'simpleSearch', how === '検索' ? NAME : '');
+        if (how === '一覧') {
+          press(form, m.simple_search_list_open());
+        }
+        option(form, NAME).click();
+        flushSync();
+      }
+      await settle();
+      expect(checked(form, 'simplePayment')).toBe('1130');
+      expect(valueOf(form, 'simpleDescription')).toBe('自分で書いた摘要');
+      expect(form.textContent).toContain(m.simple_account_label({ account: '消耗品費' }));
+    },
+  );
 
   test('登録の案内は、選び直し・区分の切り替え・クリア・記帳で消える', async () => {
     const form = await openHome();

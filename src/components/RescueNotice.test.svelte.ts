@@ -19,11 +19,20 @@ beforeEach(() => {
 afterEach(() => {
   unmount(component);
   target.remove();
-  Object.assign(rescue, { copying: 'none', activeClosed: false, restored: null, other: null });
+  Object.assign(rescue, {
+    copying: 'none',
+    activeClosed: false,
+    restored: null,
+    other: null,
+    lost: false,
+    unreadPhotos: 0,
+  });
   vi.restoreAllMocks();
 });
 
-function show(state: Partial<Pick<typeof rescue, 'copying' | 'restored' | 'other'>>): void {
+function show(
+  state: Partial<Pick<typeof rescue, 'copying' | 'restored' | 'other' | 'lost' | 'unreadPhotos'>>,
+): void {
   Object.assign(rescue, state);
   flushSync();
 }
@@ -61,6 +70,14 @@ describe('写しを取っているとき', () => {
     expect(text()).toContain(m.rescue_active());
     click(m.common_close());
     expect(kinds()).toEqual([]);
+  });
+
+  test('読めない写真があるときだけ、その枚数を知らせる', () => {
+    const note = m.rescue_active_photos({ count: 2 });
+    show({ copying: 'active' });
+    expect(text()).not.toContain(m.rescue_active_photos({ count: 0 }));
+    show({ unreadPhotos: 2 });
+    expect(text()).toContain(note);
   });
 
   test('写せなくなったら、閉じた後でも出し、閉じるボタンは無い', () => {
@@ -162,4 +179,17 @@ describe('別の帳簿の写しがあるとき', () => {
     click(m.rescue_other_put_back(), dialog()!);
     await vi.waitFor(() => expect(text()).toContain(m.common_storage_closed()));
   });
+});
+
+test('帳簿が見つからないことを知らせ、閉じられる。出している間は写しの知らせを出さない', () => {
+  const close = vi.spyOn(rescue, 'closeLost').mockImplementation(() => {
+    rescue.lost = false;
+  });
+  show({ lost: true, copying: 'active' });
+  expect(kinds()).toEqual(['lost']);
+  expect(text()).toContain(m.rescue_lost());
+  expect(text()).toContain(m.backup_notice_action_operate());
+  click(m.common_close());
+  expect(close).toHaveBeenCalledOnce();
+  expect(kinds()).toEqual(['active']);
 });

@@ -80,14 +80,21 @@ export async function buildPayload(options: BuildPayloadOptions = {}): Promise<B
 }
 // 証憑写真の実体バイナリを id → bytes で1件ずつ生成する。zip 同梱用。
 // 主キーを先に取得してから1件ずつ get() することで、常に写真1枚分だけがメモリに乗る。
-export async function* iterateAttachmentBlobs(): AsyncGenerator<readonly [string, Uint8Array]> {
+export async function* iterateAttachmentBlobs(
+  unreadable: string[] = [],
+): AsyncGenerator<readonly [string, Uint8Array]> {
   const ids = await db.attachments.toCollection().primaryKeys();
   for (const id of ids) {
     const row = await db.attachments.get(id);
     if (!row) {
       continue;
     }
-    yield [id, new Uint8Array(await row.blob.arrayBuffer())];
+    const data = await row.blob.arrayBuffer().catch(() => null);
+    if (data === null) {
+      unreadable.push(id);
+      continue;
+    }
+    yield [id, new Uint8Array(data)];
   }
 }
 // コンテンツアドレス方式バックアップ用。id・SHA-256・大きさ・実体を 1 件ずつ生成する。
@@ -100,7 +107,7 @@ export async function* iterateAttachmentSources(): AsyncGenerator<{
   id: string;
   sha256: string;
   bytes: number;
-  data: Uint8Array;
+  data: Uint8Array | null;
 }> {
   const ids = await db.attachments.toCollection().primaryKeys();
   for (const id of ids) {
@@ -108,12 +115,12 @@ export async function* iterateAttachmentSources(): AsyncGenerator<{
     if (!row) {
       continue;
     }
-    const data = new Uint8Array(await row.blob.arrayBuffer());
+    const data = await row.blob.arrayBuffer().catch(() => null);
     yield {
       id,
-      sha256: row.sha256 ?? (await sha256Hex(row.blob)),
-      bytes: data.byteLength,
-      data,
+      sha256: row.sha256 ?? (data === null ? '' : await sha256Hex(new Uint8Array(data))),
+      bytes: row.blob.size,
+      data: data === null ? null : new Uint8Array(data),
     };
   }
 }

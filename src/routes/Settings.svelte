@@ -77,6 +77,7 @@
   import { hasProfileContent } from '../domain/account-visibility';
   import UnreadableDateEntries from '../components/UnreadableDateEntries.svelte';
   import { stashRestoreNotice, takeRestoreNotice } from '../lib/restore-notice';
+  import { removeLedgerMark } from '../lib/ledger-mark';
   import { takeSettingsTarget } from '../lib/settings-target';
   import { describeFoundAmounts, findOversizedAmounts } from '../domain/oversized-amounts';
   import {
@@ -127,7 +128,7 @@
   import { applyBadDebtReversal } from '../domain/bad-debt-reversal';
   import { addFixedAsset } from '../domain/fixed-asset-register';
   import { PendingItemGoneError } from '../domain/pending-items';
-  import { takeAssetPrefill } from '../lib/asset-prefill';
+  import { initialUsefulLife, takeAssetPrefill } from '../lib/asset-prefill';
   import {
     SMALL_ASSET_EXPIRY,
     isLumpSumEligible,
@@ -930,6 +931,12 @@
     const a = ledger.allAccounts.find((x) => x.code === code);
     return a ? `${a.code} ${a.name}` : code;
   }
+  async function saveHomeOfficeRatios() {
+    const ratios = $state.snapshot(homeOfficeRatios);
+    await setSetting('homeOfficeAccountRatios', ratios);
+    // 購読の読み直しを待たずに、記帳欄が使う比率へ反映する
+    ledger.homeOfficeRatios = ratios;
+  }
   async function addHomeOfficeRatio() {
     hoRatioError = '';
     if (!hoRatioAccount || !isValidDefaultRatio(hoRatioValue)) {
@@ -937,7 +944,7 @@
       return;
     }
     homeOfficeRatios = { ...homeOfficeRatios, [hoRatioAccount]: hoRatioValue };
-    await setSetting('homeOfficeAccountRatios', $state.snapshot(homeOfficeRatios));
+    await saveHomeOfficeRatios();
     hoRatioAccount = '';
     hoRatioValue = '';
   }
@@ -945,7 +952,7 @@
     const next = { ...homeOfficeRatios };
     delete next[code];
     homeOfficeRatios = next;
-    await setSetting('homeOfficeAccountRatios', $state.snapshot(homeOfficeRatios));
+    await saveHomeOfficeRatios();
   }
 
   type CtTextKey =
@@ -1842,6 +1849,7 @@
     if (account) {
       selectNewAssetAccount(account.code);
     }
+    newAssetLife = initialUsefulLife(newAssetName, newAssetAccount);
     newAssetIncomeType = row.incomeType === 'realEstate' ? 'realEstate' : 'business';
     registration = { id: row.id, name: newAssetName };
   }
@@ -1849,6 +1857,7 @@
     registration = null;
     newAssetName = '';
     newAssetCost = '';
+    newAssetLife = 4;
   }
 
   let addingAsset = false;
@@ -2660,6 +2669,10 @@
         csvFormatsSkipped: result.csvFormatsSkipped,
         csvFormatsConverted: result.csvFormatsConverted,
       });
+      // 仕訳の無いバックアップを復元した後に、帳簿が消えたと知らせないため。
+      if (restoreSelectedParts.includes('books')) {
+        removeLedgerMark();
+      }
       location.reload();
     } catch (err) {
       restoreError = describeStorageError(err);
@@ -2975,7 +2988,9 @@
     </div>
   </form>
 
-  <div class="border rounded-lg p-6 bg-card text-card-foreground flex items-center justify-between">
+  <div
+    class="border rounded-lg p-6 bg-card text-card-foreground flex flex-wrap items-center justify-between gap-3"
+  >
     <div>
       <h3 class="text-lg font-semibold">{m.opening_entry_title()}</h3>
       <p class="text-xs text-muted-foreground">{m.opening_entry_intro()}</p>
@@ -3681,7 +3696,7 @@
             (finding = {
               opener,
               field: m.settings_subaccount_parent_select(),
-              accounts: () => ledger.selectableFor('business'),
+              accounts: () => ledger.registrableAccounts(),
               onpick: (code) => (newSubParent = code),
             })}
           class="h-11"
@@ -3799,7 +3814,7 @@
             (finding = {
               opener,
               field: m.settings_vendor_default_account(),
-              accounts: () => ledger.selectableFor('business'),
+              accounts: () => ledger.registrableAccounts(),
               onpick: (code) => (newVendorAccountCode = code),
             })}
           class="h-11"
@@ -4977,7 +4992,7 @@
             (finding = {
               opener,
               field: m.settings_rule_account_select(),
-              accounts: () => ledger.selectableFor('business'),
+              accounts: () => ledger.registrableAccounts(),
               onpick: (code) => (newRuleAccountCode = code),
             })}
           class="h-11"

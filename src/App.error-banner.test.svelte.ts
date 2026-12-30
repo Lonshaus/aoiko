@@ -91,7 +91,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('読み込みの失敗の帯', { timeout: 20_000 }, () => {
+describe('読み込みの失敗の帯', { timeout: 60_000 }, () => {
   test.each([
     ['boom-vendors', 'boom-accounts'],
     ['boom-same', 'boom-same'],

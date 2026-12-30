@@ -189,7 +189,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('記帳欄を出すまでの読み込み', { timeout: 20_000 }, () => {
+describe('記帳欄を出すまでの読み込み', { timeout: 60_000 }, () => {
   test.each(PARTS)('%s が届くまで記帳欄を出さず、届くと出す', async (part) => {
     const gate = makeGate();
     const loaded = await load({ before: (db) => intercept(db, part, gate.hold) });

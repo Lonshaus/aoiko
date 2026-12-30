@@ -386,6 +386,7 @@
   // 保存した直後の行は一覧の購読にまだ無いことがあるので、返ってきた行を使う
   function addedItem(item: FrequentItem) {
     addingItem = false;
+    saved = null;
     select({ type: 'account', code: item.accountCode });
     addedSelection = form.selection;
     query = item.name;
@@ -402,8 +403,8 @@
       return;
     }
     saved = null;
-    form = applyItem(form, item, ledger.allAccounts);
-    autoDescription = item.name;
+    form = keepOwnSubAccounts(applyItem(form, item, ledger.allAccounts), ledger.subAccounts);
+    setDescription(item.name);
     query = item.name;
   }
   async function chooseFrequent(id: string) {
@@ -678,12 +679,12 @@
     {#if frequent.length > 0}
       <div role="group" aria-label={m.simple_frequent_title()} class="space-y-1">
         <p class="text-xs text-muted-foreground">{m.simple_frequent_title()}</p>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex max-h-64 flex-wrap gap-2 overflow-y-auto">
           {#each frequent as item (item.id)}
             <button
               type="button"
               onclick={() => chooseFrequent(item.id)}
-              class="max-w-full rounded-full border px-3 py-1 text-sm [overflow-wrap:anywhere] hover:bg-accent"
+              class="max-w-full rounded-full border px-3 py-1 text-sm [overflow-wrap:anywhere] hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             >
               {item.name}
             </button>

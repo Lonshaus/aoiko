@@ -357,7 +357,7 @@
                 (finding = {
                   opener,
                   field: m.csv_format_field_account(),
-                  accounts: () => ledger.selectableFor('business'),
+                  accounts: () => ledger.registrableAccounts(),
                   onpick: (code) => (model.accountCode = code),
                 })}
             />

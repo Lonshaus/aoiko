@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { m } from '../src/paraglide/messages.js';
+import { buildFormAuditBackup, readDisclaimerVersion } from './fixtures/form-audit-seed';
 import { acceptDisclaimer, setProcessingYear } from './helpers';
 // 帳簿の写し。満杯の端末の代わりに、目印を書き、ページを閉じている間にデータベースを消す。
 const MARKER_KEY = 'aoiko:rescue-marker';
@@ -276,6 +277,74 @@ test.describe('写しを取り、戻す', () => {
     expect(await manifest(page)).toBeNull();
   });
 });
+test.describe('帳簿が消えたことの通知', () => {
+  const MARK_KEY = 'aoiko:ledger-exists';
+  const mark = (page: Page) => page.evaluate((key) => localStorage.getItem(key), MARK_KEY);
+
+  async function lose(page: Page): Promise<void> {
+    await record(await start(page), '1200');
+    await expect.poll(() => mark(page)).toBe('1');
+    await deleteLedger(page);
+    await page.goto('/');
+    await expect(notice(page, 'lost')).toContainText(m.rescue_lost({}, { locale: 'ja' }));
+    // 同意の記録も帳簿と一緒に消えている。
+    await acceptDisclaimer(page);
+  }
+
+  test('データベースが消えると知らせ、閉じると出ない', async ({ page }) => {
+    await lose(page);
+    await page.reload();
+    await notice(page, 'lost')
+      .getByRole('button', { name: m.common_close({}, { locale: 'ja' }) })
+      .click();
+    await expect(notice(page, 'lost')).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId('simple-entry-form')).toBeVisible();
+    await expect(notice(page, 'lost')).toHaveCount(0);
+  });
+
+  test('バックアップを復元すると出ない', async ({ page }) => {
+    await lose(page);
+    await page.goto('/settings');
+    await page.locator('input[type=file][accept*=".json"]').setInputFiles({
+      name: 'aoiko-backup.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(buildFormAuditBackup(readDisclaimerVersion())),
+    });
+    await page
+      .getByRole('button', { name: m.settings_restore_apply({}, { locale: 'ja' }) })
+      .click();
+    await page
+      .getByRole('button', {
+        name: m.settings_restore_confirm_action({}, { locale: 'ja' }),
+        exact: true,
+      })
+      .click();
+    await expect.poll(() => mark(page)).toBe('1');
+    await expect(notice(page, 'lost')).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByRole('navigation').first()).toBeVisible();
+    await expect(notice(page, 'lost')).toHaveCount(0);
+  });
+
+  test('全データを削除した後は出ない', async ({ page }) => {
+    // 保存領域を持たない実行環境でも削除を最後まで通すため、代わりを差し込む。
+    await useFakeOpfs(page);
+    await record(await start(page), '1200');
+    await expect.poll(() => mark(page)).toBe('1');
+    await page.goto('/settings');
+    await page
+      .getByRole('button', { name: m.settings_data_clear_button({}, { locale: 'ja' }) })
+      .click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: m.settings_clear_confirm_action({}, { locale: 'ja' }) })
+      .click();
+    await expect(page.getByTestId('disclaimer-accept')).toBeVisible();
+    expect(await mark(page)).toBeNull();
+    await expect(notice(page, 'lost')).toHaveCount(0);
+  });
+});
 // 通知の見た目は、写しを取れないブラウザでも確かめられるよう、保存領域の代わりを差し込んで出す。
 async function useFakeOpfs(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -411,5 +480,18 @@ for (const locale of ['ja', 'en', 'zh-TW'] as const) {
       m.rescue_other({ time: await copyTime(), count: 0 }, { locale }),
     );
     await expectFits(page, other);
+
+    await deleteLedger(page);
+    // 写しが残っていると、帳簿が戻されて知らせが出ない
+    await page.evaluate(async (key) => {
+      const root = await navigator.storage.getDirectory();
+      await root.removeEntry('rescue', { recursive: true });
+      localStorage.removeItem(key);
+      localStorage.setItem('aoiko:ledger-exists', '1');
+    }, MARKER_KEY);
+    await page.goto('/');
+    const lost = notice(page, 'lost');
+    await expect(lost).toContainText(m.rescue_lost({}, { locale }));
+    await expectFits(page, lost);
   });
 }

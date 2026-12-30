@@ -129,7 +129,11 @@ function step(): boolean {
 beforeEach(() => {
   browser = installBrowser();
   shortenWaits();
-  browser.opfs.gate = async () => {
+  browser.opfs.gate = async (_operation, path) => {
+    // 記録を進めるためのファイルは中身を持たないので、止まる箇所として数えない。
+    if (path.startsWith('rescue-pad-')) {
+      return;
+    }
     if (!step()) {
       return never();
     }

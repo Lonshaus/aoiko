@@ -1686,10 +1686,10 @@
   "error_gemini_key_unconfigured": "尚未設定 Gemini API 金鑰。",
   "error_gemini_connection_failed": "連線到 Gemini API 失敗。",
   "error_gemini_response_shape": "Gemini 回應的結構不如預期。",
-  "error_gemini_response_not_json": "無法將 Gemini 回應解析為 JSON：{text}",
+  "error_gemini_response_not_json": "無法讀取 Gemini 的回應，請再試一次。",
   "error_model_not_selected": "尚未選擇模型。",
   "error_llm_response_shape": "AI 回應的結構不如預期。",
-  "error_llm_response_not_json": "無法將 AI 回應解析為 JSON：{text}",
+  "error_llm_response_not_json": "無法讀取 AI 的回應，請再試一次。",
   "error_llm_timeout": "AI 沒有在 {seconds} 秒內回應。已經送給外部 AI 的資料無法收回。",
   "error_llm_unfinished": "前一項處理還沒結束，剩下的列無法分類。請稍等一會兒再試一次。",
   "error_model_list_failed": "取得模型清單失敗（{status}）",
@@ -2143,7 +2143,7 @@
   "simple_summary_free_limit": "可能是不需要請求書的付款：{reason}（未滿 {limit} 時）",
   "simple_summary_no_tax_effect": "（不影響消費稅的計算）",
   "simple_summary_fee_judged": "（依手續費金額判斷）",
-  "simple_summary_split_refund": "退款的事業使用比例不會由「公私分攤」欄位計算。請把貸方分成購買時的科目和「事業主貸」兩列，分別輸入金額。",
+  "simple_summary_split_refund": "退款的事業使用比例不會由「公私分攤」欄位計算。請把貸方分成購買時的科目和「事業主貸」兩列，分別輸入金額。計算後金額為 0 日圓的那一列不需要輸入。",
   "simple_summary_entered": "你輸入的內容：{items}",
   "simple_original_line": "簡單輸入的內容：{line}",
   "simple_original_restore": "把這一列改回簡單輸入的內容",
@@ -2187,7 +2187,10 @@
   "rescue_other_put_back_confirm": "目前的帳簿會被刪除，並換成副本的內容。若仍需要，請先匯出備份。",
   "rescue_other_delete": "刪除副本",
   "rescue_other_delete_confirm": "副本刪除後無法復原。",
+  "rescue_lost": "找不到先前的帳簿。裝置的儲存空間不足等情況下，瀏覽器可能會刪除 aoiko 的資料。如果有備份，請在設定畫面還原。",
   "settings_clear_failed": "資料未能完全刪除。請關閉其他開啟 aoiko 的分頁後再試一次。",
   "backup_cleanup_failed": "備份已儲存，但無法整理舊的備份。",
-  "backup_target_full": "儲存位置的空間不足。請騰出空間，或存到其他位置。"
+  "backup_target_full": "儲存位置的空間不足。請騰出空間，或存到其他位置。",
+  "rescue_active_photos": "有 {count} 張憑證照片無法讀取，因此不在副本中。匯出備份後，設定畫面會顯示是哪些照片。",
+  "backup_photos_unreadable": "備份已儲存，但有 {count} 張憑證照片無法讀取，因此未包含在內：{photos}"
 }

@@ -77,7 +77,7 @@ describe('仕訳を書く取引の範囲', () => {
     expect(missing.map((c) => c.at)).toEqual([]);
   });
   // 取引の数え漏れ（書き方を変えて判定から外れた取引）が無いことを、場所の一覧で押さえる。
-  test('仕訳を書く取引はこの 18 箇所', () => {
+  test('仕訳を書く取引はこの 19 箇所', () => {
     expect(journalWrites.map((c) => c.at).sort()).toEqual(
       [
         'domain/asset-disposal.ts:335',
@@ -93,6 +93,7 @@ describe('仕訳を書く取引の範囲', () => {
         'domain/entry-date-fix.ts:88',
         'domain/import.ts:109',
         'domain/invoice.ts:208',
+        'domain/invoice.ts:287',
         // 記帳画面の仕訳を書く取引
         'domain/manual-entry.ts:101',
         'domain/reverse.ts:51',

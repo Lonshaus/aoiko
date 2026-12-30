@@ -1338,16 +1338,16 @@ export function applyItem(
       ...(item.taxRate !== undefined ? { rate: item.taxRate } : {}),
     },
   );
+  // 支払方法を登録していない項目では、同じ種類の取引で選んだ支払方法と内訳を残す
+  const kept = item.paymentAccountCode === undefined && next.kind === state.kind;
   return {
     ...next,
     // 税率を登録した項目では、項目の税率を使う
     ...(item.taxRate !== undefined ? { rate: null } : {}),
-    payment: item.paymentAccountCode ?? '',
+    payment: item.paymentAccountCode ?? (kept ? state.payment : ''),
     amount: item.amount ?? state.amount,
-    description: item.name,
-    // 支払方法が変わるので、前の内訳は残さない
-    debitSub: '',
-    creditSub: '',
+    // 支払方法が変わるときは、前の内訳を残さない
+    ...(kept ? {} : { debitSub: '', creditSub: '' }),
   };
 }
 // 保留中の項目の行に欄があるものは、form に重ねて持たない

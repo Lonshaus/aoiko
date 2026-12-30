@@ -71,7 +71,7 @@ export class AppleAiAdapter implements LlmAdapter {
     try {
       return JSON.parse(raw);
     } catch (e) {
-      throw new LlmError(m.error_llm_response_not_json({ text: raw.slice(0, 200) }), e);
+      throw new LlmError(m.error_llm_response_not_json(), e);
     }
   }
 }

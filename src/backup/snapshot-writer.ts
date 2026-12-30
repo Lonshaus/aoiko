@@ -14,13 +14,16 @@ export interface AttachmentSource {
   id: string;
   sha256: string;
   bytes: number;
-  data: Uint8Array;
+  // 写真を読めなかったときは null。
+  data: Uint8Array | null;
 }
 
 export interface LooseBackupResult {
   snapshotPath: string;
   blobsWritten: number;
   blobsSkipped: number;
+  // 読めず、保存先にも無いため参照を外した写真の id。
+  unreadable: string[];
 }
 
 function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
@@ -50,10 +53,18 @@ export async function writeLooseBackup(
   const refs: SnapshotAttachmentRef[] = [];
   let blobsWritten = 0;
   let blobsSkipped = 0;
+  // 中身が無い写真は、同じ実体が後から書かれることもあるので、最後に判定する。
+  const withoutData: AttachmentSource[] = [];
+  const addRef = ({ id, sha256, bytes }: AttachmentSource) => refs.push({ id, sha256, bytes });
 
   for await (const attachment of attachments) {
+    // 空の実体を本来の写真のハッシュで置くと、その写真を二度と書けなくなる。
+    if (attachment.data === null || attachment.data.byteLength === 0) {
+      withoutData.push(attachment);
+      continue;
+    }
     // 参照は毎回積む。同じ写真を複数の仕訳へ貼っていれば ref は複数、実体は 1 つ。
-    refs.push({ id: attachment.id, sha256: attachment.sha256, bytes: attachment.bytes });
+    addRef(attachment);
     if (present.has(attachment.sha256)) {
       blobsSkipped++;
       continue;
@@ -63,11 +74,21 @@ export async function writeLooseBackup(
     present.add(attachment.sha256);
     blobsWritten++;
   }
+  const unreadable: string[] = [];
+  for (const attachment of withoutData) {
+    // 実体の無い参照があると、このスナップショットごと復元の対象から外れる。
+    if (present.has(attachment.sha256)) {
+      addRef(attachment);
+      blobsSkipped++;
+    } else if (attachment.data === null) {
+      unreadable.push(attachment.id);
+    }
+  }
 
   const snapshot = buildSnapshot(payload, refs);
   const snapshotPath = `${SNAPSHOT_DIR}/${snapshotFileName(payload.exportedAt)}`;
   await adapter.backup(streamOf(new TextEncoder().encode(JSON.stringify(snapshot))), snapshotPath);
-  return { snapshotPath, blobsWritten, blobsSkipped };
+  return { snapshotPath, blobsWritten, blobsSkipped, unreadable };
 }
 /**
  * 古いスナップショットを消す。blob には触らない。

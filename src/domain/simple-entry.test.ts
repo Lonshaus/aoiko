@@ -931,7 +931,6 @@ describe('よく使う項目', () => {
       kind: 'expense',
       payment: '2160',
       amount: '80000',
-      description: '家賃',
     });
     const plan = planEntry(next, context());
     expect(plan.payments).toEqual(['1110', '1130', '2120', '3120', '2160']);

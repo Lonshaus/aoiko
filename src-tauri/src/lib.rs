@@ -224,17 +224,8 @@ fn http_client() -> Result<&'static reqwest::Client, String> {
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
-                // リダイレクト先も allowlist に通す。入口だけ見ても 302 で範囲外へ飛べてしまう。
-                // 打ち切り回数は reqwest の既定と同じ 10 回。
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if !is_allowed_url(attempt.url()) {
-                        attempt.stop()
-                    } else if attempt.previous().len() >= 10 {
-                        attempt.error("リダイレクトが多すぎます")
-                    } else {
-                        attempt.follow()
-                    }
-                }))
+                // リダイレクトは追わない。送信前の確認に出した宛先以外へ、内容や API キーを渡さないため
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| e.to_string())
         })
@@ -1033,6 +1024,27 @@ mod frame_roundtrip {
             );
             let out = runner_call(&meta, b"{}", &format!("http://127.0.0.1:{port}"))
                 .expect("3xx は応答として返る");
+            rx.recv().expect("応答した");
+            let code: u16 = status[..3].parse().unwrap();
+            assert_eq!(response_status(&out), code);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn aoiko_fetch_returns_302_and_307_without_following_them() {
+        use std::sync::atomic::Ordering;
+        let (second, count) = count_connections();
+        for status in ["302 Found", "307 Temporary Redirect"] {
+            let response = format!(
+                "HTTP/1.1 {status}\r\nlocation: http://127.0.0.1:{second}/stolen\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+            );
+            let (port, rx) = serve_raw(response.into_bytes());
+            let meta = format!(
+                r#"{{"url":"http://127.0.0.1:{port}/v1/chat/completions","method":"POST","headers":[["content-type","application/json"]]}}"#
+            );
+            let out = call(&meta, b"{}").expect("3xx は応答として返る");
             rx.recv().expect("応答した");
             let code: u16 = status[..3].parse().unwrap();
             assert_eq!(response_status(&out), code);

@@ -451,7 +451,13 @@ class LedgerStore {
   }
   // 登録用の欄は、まだ使っていない非表示の科目も選べるようにする。
   selectableGroupedAccounts(): AccountGroup[] {
-    return groupByCategory(this.selectableFor('business'));
+    return groupByCategory(this.registrableAccounts());
+  }
+  // 所得の区分を選ばない登録用の欄は、不動産所得を使う設定なら不動産の科目も出す
+  registrableAccounts(): Account[] {
+    return this.selectableAccounts.filter(
+      (a) => this.realEstateIncomeEnabled || a.incomeType !== 'realEstate',
+    );
   }
   // 科目の検索は、まだ使っていない非表示の科目も出す
   selectableFor(incomeType: IncomeType): Account[] {

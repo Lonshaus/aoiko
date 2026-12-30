@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
 import { getSetting, setSetting } from '../lib/settings';
+import { m } from '../paraglide/messages';
 import { setLocale } from '../paraglide/runtime';
 import { backup } from '../stores/backup.svelte';
 
@@ -173,5 +174,21 @@ describe('書き出しのボタンの色', () => {
       backup.status = status;
       backup.lastDownloadAt = lastDownloadAt;
     }
+  });
+});
+
+describe('BackupPanel の読めない写真の知らせ', () => {
+  afterEach(() => {
+    backup.unreadablePhotos = '';
+  });
+
+  test('エラーとは別の欄に出す', async () => {
+    instance = mount(BackupPanel, { target: container!, props: {} });
+    // 画面を開くときの設定の読み込みを、片付けの前に終わらせる
+    await new Promise((r) => setTimeout(r, 50));
+    backup.unreadablePhotos = '読み取れない写真の知らせ';
+    flushSync();
+    expect(container!.textContent).toContain('読み取れない写真の知らせ');
+    expect(container!.textContent).not.toContain(m.backup_panel_label_last_error());
   });
 });

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { AppleAiAdapter } from './apple-ai-adapter';
+import { m } from '../paraglide/messages';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -95,6 +96,8 @@ describe('AppleAiAdapter', () => {
       __aoikoNative: { appleAiRun: async () => 'not json' },
     });
     const adapter = new AppleAiAdapter();
-    await expect(adapter.runDataTask('classify', {})).rejects.toThrow();
+    await expect(adapter.runDataTask('classify', {})).rejects.toMatchObject({
+      message: m.error_llm_response_not_json(),
+    });
   });
 });

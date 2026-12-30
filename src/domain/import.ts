@@ -200,6 +200,7 @@ const NOT_ON_STATEMENTS: ReadonlySet<EntrySource> = new Set([
 export async function findOverlappingRows(
   transactions: Pick<ParsedTransaction, 'date' | 'amount' | 'side'>[],
   knownAccountCode: string,
+  knownSubAccountId = '',
 ): Promise<Map<number, OverlapKind>> {
   const flagged = new Map<number, OverlapKind>();
   if (transactions.length === 0) {
@@ -222,6 +223,10 @@ export async function findOverlappingRows(
   for (const l of lines) {
     const e = entryById.get(l.entryId);
     if (!e) {
+      continue;
+    }
+    // 別の補助科目と分かっている明細だけを外す。どちらかが未指定なら同じ口座かもしれない
+    if (knownSubAccountId && l.subAccountId && l.subAccountId !== knownSubAccountId) {
       continue;
     }
     const kind = e.source === 'csv' ? 'csv' : 'entry';

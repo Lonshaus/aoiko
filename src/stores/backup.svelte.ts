@@ -52,17 +52,32 @@ async function autoBackupParts(): Promise<ReadonlySet<BackupPartId>> {
 
 async function backupZipStream(
   parts: ReadonlySet<BackupPartId>,
+  unreadable: string[],
 ): Promise<ReadableStream<Uint8Array>> {
   const payload = await buildPayload({ parts });
   return buildBackupZipStream(
     payload,
-    parts.has('attachments') ? iterateAttachmentBlobs() : noAttachments(),
+    parts.has('attachments') ? iterateAttachmentBlobs(unreadable) : noAttachments(),
   );
 }
 
 // 整理の失敗は、バックアップ自体は保存できたと分かる文言にする。
 function describeCleanupError(e: unknown): string {
   return isDatabaseError(e) ? describeStorageError(e) : m.backup_cleanup_failed();
+}
+
+// どの写真かは、付いている仕訳の日付と摘要で伝える。仕訳が無ければファイル名にする。
+async function describeUnreadable(ids: readonly string[]): Promise<string> {
+  if (ids.length === 0) {
+    return '';
+  }
+  const photos: string[] = [];
+  for (const id of ids) {
+    const row = await db.attachments.get(id);
+    const entry = row && (await db.journalEntries.get(row.entryId));
+    photos.push(entry ? `${entry.date} ${entry.description}` : (row?.fileName ?? id));
+  }
+  return m.backup_photos_unreadable({ count: ids.length, photos: photos.join(' / ') });
 }
 
 function describeDownloadError(e: unknown): string {
@@ -96,6 +111,8 @@ class BackupManager {
   lastBackupAt = $state<number | null>(null);
   lastDownloadAt = $state<number | null>(null);
   lastError = $state<string>('');
+  // 直近に成功したバックアップへ入らなかった証憑写真の知らせ。失敗ではないので lastError と分ける。
+  unreadablePhotos = $state<string>('');
   // navigator.storage.persist() の結果。false ならブラウザは storage 逼迫時に
   // IndexedDB を勝手に破棄できる＝帳簿本体が消え得る。判定できない環境では null。
   storagePersisted = $state<boolean | null>(null);
@@ -455,13 +472,14 @@ class BackupManager {
         // zip を作り直さず、変わった分だけ書く。証憑写真は中身が同じなら 1 つしか置かない
         // ので、写真が増えても毎回の同期量は帳簿本体＋新しい写真だけで済む（#397）。
         const payload = await buildPayload({ parts });
-        await writeLooseBackup(
+        const { unreadable } = await writeLooseBackup(
           this.adapter,
           payload,
           parts.has('attachments') ? iterateAttachmentSources() : noAttachments(),
         );
         this.lastBackupAt = Date.now();
         await setSetting('lastBackupAt', this.lastBackupAt);
+        this.unreadablePhotos = await describeUnreadable(unreadable);
         this.lastError = '';
         // 古い世代の整理が終わるまで status は 'writing' のままにする。先に 'idle' へ戻すと
         // デバウンス経由の次のバックアップが再入ガードをすり抜けて並走する。
@@ -506,11 +524,12 @@ class BackupManager {
       this.status,
       daysSinceDownload,
     );
+    const unreadable: string[] = [];
     try {
       // zip の組み立ては saveFile が保存先を確定させた後に走らせる。先にやると
       // showSaveFilePicker の利用者操作の有効時間が切れる（issue#386）。
       const result = await saveFile(
-        async () => backupZipStream(parts ?? (await autoBackupParts())),
+        async () => backupZipStream(parts ?? (await autoBackupParts()), unreadable),
         `aoiko-ledger-${todayISO()}.zip`,
         'application/zip',
         { confirmCompletion: true },
@@ -520,6 +539,7 @@ class BackupManager {
       if (result === 'cancelled' || !countsAsOffsite) {
         return false;
       }
+      this.unreadablePhotos = await describeUnreadable(unreadable);
       if (result === 'saved') {
         await this.stampDownloadedNow();
         return false;

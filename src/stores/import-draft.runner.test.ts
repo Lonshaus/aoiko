@@ -229,6 +229,25 @@ describe('同じ応答なら両経路で同じ行・件数になる', () => {
     expect(runner).toEqual(today);
   });
 
+  test('2 つ目のグループで打ち切られても、どちらの経路でも終わった件数を出す', async () => {
+    const { today, runner } = await bothPaths(async (request) =>
+      sideOf(request.body) === 'credit'
+        ? openaiReply(ANSWERS.credit)
+        : { status: 401, body: 'bad key' },
+    );
+    expect(today.llmStatus).toBe(m.import_llm_status({ count: 2, high: 1, low: 1 }));
+    expect(today.error).toContain('401');
+    expect(today.unseen).toBe('failed');
+    expect(runner).toEqual(today);
+  });
+
+  test('どのグループも終わらないうちに打ち切られたら、件数を出さない', async () => {
+    const { today, runner } = await bothPaths(async () => ({ status: 401, body: 'bad key' }));
+    expect(today.llmStatus).toBe('');
+    expect(today.error).toContain('401');
+    expect(runner).toEqual(today);
+  });
+
   test('オフラインで通信できなければ、どちらの経路でもオフラインと知らせる', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     const { today, runner } = await bothPaths(async () => 'fail');

@@ -210,3 +210,42 @@ describe('復元する区分の選択', () => {
     expect((await db.settings.get('userBusinessName'))?.value).toBe('バックアップの屋号');
   });
 });
+
+describe('復元と、帳簿があったことの印', () => {
+  const MARK_KEY = 'aoiko:ledger-exists';
+
+  async function restore(parts: string[], tables: Record<string, unknown[]>): Promise<void> {
+    const reload = vi.fn();
+    vi.stubGlobal('location', { ...window.location, reload });
+    await choose(
+      JSON.stringify({ version: 2, exportedAt: '2026-11-01T00:00:00.000Z', parts, tables }),
+    );
+    await waitFor(() => applyButton() !== undefined);
+    applyButton()!.click();
+    const confirm = () =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find(
+        (b) => b.textContent?.trim() === m.settings_restore_confirm_action(),
+      );
+    await waitFor(() => confirm() !== undefined);
+    confirm()!.click();
+    await waitFor(() => reload.mock.calls.length > 0);
+  }
+
+  beforeEach(() => localStorage.setItem(MARK_KEY, '1'));
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.removeItem(MARK_KEY);
+    sessionStorage.clear();
+  });
+
+  test('帳簿を復元したら、印を消す', async () => {
+    await restore(['books'], bookTables());
+    expect(localStorage.getItem(MARK_KEY)).toBeNull();
+  });
+
+  test('帳簿を含まない復元では、印を残す', async () => {
+    await restore(['business'], { settings: [] });
+    expect(localStorage.getItem(MARK_KEY)).toBe('1');
+  });
+});

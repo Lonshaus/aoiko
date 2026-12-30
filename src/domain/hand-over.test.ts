@@ -8,6 +8,7 @@ import type { FrequentItem, JournalEntry, JournalLine, LineSide } from '../db/ty
 import { amountInputError, parseAmountInput } from '../lib/amount-input';
 import { isValidIsoDate } from '../lib/date';
 import { D } from '../lib/decimal';
+import { m } from '../paraglide/messages';
 import { ACCOUNTS_2026 } from '../tax-schema/2026/accounts';
 import { ITEM_WORDS, type ItemWord } from '../tax-schema/2026/item-words';
 import {
@@ -812,7 +813,6 @@ describe('仕上がっていない内容の一覧', () => {
         break;
       }
     }
-    console.log(JSON.stringify({ listed, ...tally }));
     expect(found.slice(0, 8)).toEqual([]);
     expect(listed).toBeGreaterThan(5000);
     expect(tally.finished).toBeGreaterThan(5000);
@@ -866,6 +866,7 @@ describe('仕上がっていない内容の一覧', () => {
     expect(summary.open).toEqual(['amount', 'invoice']);
     expect(account(summary, '1130')).toMatchObject({ side: 'debit', amount: null });
     expect(account(summary, '1610')).toMatchObject({ side: 'credit', amount: null });
+    expect(m.simple_summary_split_refund()).toContain('金額が 0 円になる行は不要です');
   });
 
   test('少額特例の対象者の電車代は、金額が無ければ理由を上限と一緒に出す', () => {
@@ -983,6 +984,25 @@ describe('仕上がっていない内容の一覧', () => {
     expect(summary.lines).toHaveLength(1);
     expect(summary.entered).toEqual(expect.arrayContaining(['sharePercent', 'invoice']));
   });
+
+  test.each([
+    ['price', '2000000', { cost: '300' }],
+    ['price', '800000', { cost: '300' }],
+    ['cost', '2000000', { price: '300' }],
+    ['price', '1000', { cost: '300' }],
+  ] as const)(
+    '%s が未入力で家事消費の金額が %s 円でも、金額は未定と出す',
+    (field, ownUseAmount, typed) => {
+      const s = state({
+        kind: 'income',
+        selection: { type: 'word', id: 'ownUse', answers: ['other'] },
+        ownUseAmount,
+        ...typed,
+      });
+      expect(summaryOf(s).open).toEqual([field, 'amount']);
+      expect(planEntry({ ...s, [field]: '9000000' }, CONTEXT).missing).toEqual(['ownUseMinimum']);
+    },
+  );
 
   test('家事消費は仕上がっていても、仕入れた値段と売値を出す', () => {
     const s = state({

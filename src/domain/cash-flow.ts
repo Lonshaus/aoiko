@@ -80,11 +80,13 @@ export function paidAfterPayment(entry: ArApEntry, amount: string): string {
 }
 
 export async function recordPayment(id: string, amount: string): Promise<void> {
-  const entry = await db.arApEntries.get(id);
-  if (!entry) {
-    throw new Error(m.error_receivable_not_found());
-  }
-  await db.arApEntries.update(id, { paidAmount: paidAfterPayment(entry, amount) });
+  await db.transaction('rw', db.arApEntries, async () => {
+    const entry = await db.arApEntries.get(id);
+    if (!entry) {
+      throw new Error(m.error_receivable_not_found());
+    }
+    await db.arApEntries.update(id, { paidAmount: paidAfterPayment(entry, amount) });
+  });
 }
 
 interface CashFlowMonthBucket {

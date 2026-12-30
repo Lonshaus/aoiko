@@ -51,10 +51,11 @@ In Chrome and other Chromium browsers, when the device runs out of storage, the 
 When aoiko notices that the connection was closed, it keeps a **copy of the ledger** in a separate area inside the browser (OPFS) and renews it after every change. If the ledger cannot be found at a later start, aoiko puts the copy back before the screen opens and says so at the top of the screen.
 
 - **Free up space on your device first, then reload the page.** Do not clear the site's data
-- The copy holds everything in the ledger: journal entries, receipt photos, settings and so on. Filer info (user identification number, name, address, etc.) is included even if you did not select it for backups. The URL of an OpenAI-compatible server is copied exactly as you entered it
+- The copy holds everything in the ledger: journal entries, receipt photos, settings and so on, except receipt photos that cannot be read. Filer info (user identification number, name, address, etc.) is included even if you did not select it for backups. The URL of an OpenAI-compatible server is copied exactly as you entered it
 - API keys and the backup folder are not included. Set them again after the ledger has been put back
 - aoiko deletes the copy by itself once it judges that it is no longer needed. When that happens depends on how you use aoiko: if you never close it for a minute or longer, or record and change nothing, the copy stays longer. "Delete all data" ([§ 6](#6-delete-all-data-careful)) deletes it too
 - The copy is on the same device, so it does not help if the device breaks or the site data is cleared. You still need a backup outside the device
+- The browser may delete the copy together with the ledger. In that case aoiko says at the top of the screen that the ledger cannot be found. Restore a backup
 <!-- /only -->
 <!-- only:windows -->
 
@@ -65,10 +66,11 @@ When the device runs out of storage, the browser component the app is built on m
 When aoiko notices that the connection was closed, it keeps a **copy of the ledger** in a separate place inside the app's storage (OPFS) and renews it after every change. If the ledger cannot be found at a later start, aoiko puts the copy back before the screen opens and says so at the top of the screen.
 
 - **Free up space on your device first, then open the app again.**
-- The copy holds everything in the ledger: journal entries, receipt photos, settings and so on. Filer info (user identification number, name, address, etc.) is included even if you did not select it for backups. The URL of an OpenAI-compatible server is copied exactly as you entered it
+- The copy holds everything in the ledger: journal entries, receipt photos, settings and so on, except receipt photos that cannot be read. Filer info (user identification number, name, address, etc.) is included even if you did not select it for backups. The URL of an OpenAI-compatible server is copied exactly as you entered it
 - API keys and the backup folder are not included. Set them again after the ledger has been put back
 - aoiko deletes the copy by itself once it judges that it is no longer needed. When that happens depends on how you use aoiko: if you never close it for a minute or longer, or record and change nothing, the copy stays longer. "Delete all data" ([§ 6](#6-delete-all-data-careful)) deletes it too
 - The copy is on the same device, so it does not help if the device breaks. You still need a backup outside the device
+- The browser may delete the copy together with the ledger. In that case aoiko says at the top of the screen that the ledger cannot be found. Restore a backup
 <!-- /only -->
 <!-- only:browser -->
 

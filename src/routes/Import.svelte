@@ -378,8 +378,9 @@
         <label class="block">
           <span class="text-xs text-muted-foreground">{m.import_known_subaccount()}</span>
           <select
-            bind:value={draft.knownSubAccountId}
+            bind:value={() => draft.knownSubAccountId, (id) => void draft.selectKnownSubAccount(id)}
             name="importKnownSubAccount"
+            disabled={draft.regexRunning || draft.importing}
             class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
           >
             <option value="">{m.import_known_subaccount_none()}</option>

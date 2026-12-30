@@ -1,4 +1,5 @@
 import { db } from '../db/db';
+import { removeLedgerMark } from './ledger-mark';
 import { deleteRescueFolder } from './rescue-files';
 import { tryRescueLock } from './rescue-lock';
 import { isCleared, newMarker, readMarker, removeMarker, writeMarker } from './rescue-marker';
@@ -38,6 +39,7 @@ function restoreMarker(marked: boolean): void {
 
 // 消し終えたら null。失敗したところで止め、残りは消さない。
 async function clearInOrder(clearStoredBackups: () => Promise<void>): Promise<ClearFailure | null> {
+  removeLedgerMark();
   const failure: ClearFailure = { marked: markCleared(), copyDeleted: false, opened: true };
   try {
     if ((await deleteRescueFolder()) !== 'failed') {

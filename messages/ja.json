@@ -1685,10 +1685,10 @@
   "error_gemini_key_unconfigured": "Gemini API キーが設定されていません",
   "error_gemini_connection_failed": "Gemini API への接続に失敗しました",
   "error_gemini_response_shape": "Gemini レスポンスに想定外の構造",
-  "error_gemini_response_not_json": "Gemini レスポンスを JSON として解析できません：{text}",
+  "error_gemini_response_not_json": "Gemini の返答を読み取れませんでした。もう一度お試しください。",
   "error_model_not_selected": "モデルが選択されていません",
   "error_llm_response_shape": "AI レスポンスに想定外の構造",
-  "error_llm_response_not_json": "AI レスポンスを JSON として解析できません：{text}",
+  "error_llm_response_not_json": "AI の返答を読み取れませんでした。もう一度お試しください。",
   "error_llm_timeout": "AI が {seconds} 秒以内に応答しませんでした。外部の AI に送ったデータは取り消せません。",
   "error_llm_unfinished": "前の処理が終わらないため、残りの行を分類できませんでした。しばらく待って、もう一度お試しください。",
   "error_model_list_failed": "モデル一覧取得エラー {status}",
@@ -2142,7 +2142,7 @@
   "simple_summary_free_limit": "請求書がいらない支払いになる場合があります：{reason}（{limit}未満のとき）",
   "simple_summary_no_tax_effect": "（消費税の計算には影響しません）",
   "simple_summary_fee_judged": "（手数料の金額で判断します）",
-  "simple_summary_split_refund": "返金の事業割合は「家事按分」の欄では計算されません。貸方を、購入したときの科目と「事業主貸」の 2 行に分けて、それぞれの金額を入れてください。",
+  "simple_summary_split_refund": "返金の事業割合は「家事按分」の欄では計算されません。貸方を、購入したときの科目と「事業主貸」の 2 行に分けて、それぞれの金額を入れてください。計算した金額が 0 円になる行は不要です。",
   "simple_summary_entered": "入力した内容：{items}",
   "simple_original_line": "簡単入力での内容：{line}",
   "simple_original_restore": "この行を簡単入力の内容に戻す",
@@ -2186,7 +2186,10 @@
   "rescue_other_put_back_confirm": "いまの帳簿は消え、写しの内容に入れ替わります。必要なら、先にバックアップを書き出してください。",
   "rescue_other_delete": "写しを削除する",
   "rescue_other_delete_confirm": "写しを削除すると、元に戻せません。",
+  "rescue_lost": "これまでの帳簿が見つかりません。端末の空き容量が足りないときなどに、ブラウザが aoiko のデータを削除することがあります。バックアップがあれば、設定画面から復元してください。",
   "settings_clear_failed": "データを削除しきれませんでした。aoiko を開いているほかのタブを閉じて、もう一度お試しください。",
   "backup_cleanup_failed": "バックアップは保存しましたが、古いバックアップを整理できませんでした。",
-  "backup_target_full": "保存先の空き容量が足りません。空きを増やすか、別の場所に保存してください。"
+  "backup_target_full": "保存先の空き容量が足りません。空きを増やすか、別の場所に保存してください。",
+  "rescue_active_photos": "証憑写真 {count} 件は読み取れないため、写しに入っていません。バックアップを書き出すと、どの写真かが設定画面に表示されます。",
+  "backup_photos_unreadable": "バックアップは保存しましたが、読み取れない証憑写真 {count} 件は入っていません：{photos}"
 }

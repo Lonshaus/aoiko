@@ -125,6 +125,64 @@ describe('重複の可能性の表示', () => {
     expect(importDraft.rows[1]!.skip).toBe(false);
   });
 
+  // テスト環境は select の選択を読み戻せないので、選んだ option を返すように差し替える
+  function choose(select: HTMLSelectElement, value: string): void {
+    const option = Array.from(select.options).find((o) => o.value === value)!;
+    option.selected = true;
+    const query = select.querySelector.bind(select);
+    select.querySelector = ((s: string) =>
+      s === ':checked' ? option : query(s)) as typeof select.querySelector;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    select.querySelector = query;
+  }
+
+  test('読み込んだ後に補助科目を選ぶと判定し直し、判定中と取込中は選べない', async () => {
+    await db.subAccounts.bulkAdd([
+      { id: 'A', accountCode: '1130', name: 'A銀行' },
+      { id: 'B', accountCode: '1130', name: 'B銀行' },
+    ]);
+    await commitImport(
+      {
+        parserName: 'x',
+        fileName: 'a.csv',
+        fileHash: 'a',
+        knownAccountCode: '1130',
+        knownSubAccountId: 'A',
+      },
+      [
+        {
+          transaction: {
+            date: '2026-05-01',
+            description: '取込済み',
+            amount: '1000',
+            side: 'credit',
+            rawRow: {},
+          },
+          counterpartAccountCode: '5200',
+        },
+      ],
+    );
+    await load();
+    const select = () =>
+      container.querySelector<HTMLSelectElement>('[name="importKnownSubAccount"]')!;
+    await waitFor(() => select() !== null && select().options.length === 3);
+    expect(importDraft.rows[0]!.skip).toBe(true);
+
+    choose(select(), 'B');
+    await waitFor(() => importDraft.rows[0]!.skip === false);
+    expect(container.textContent).not.toContain(m.import_badge_overlap_csv());
+
+    for (const key of ['regexRunning', 'importing'] as const) {
+      importDraft[key] = true;
+      flushSync();
+      expect(select().disabled).toBe(true);
+      importDraft[key] = false;
+      flushSync();
+      expect(select().disabled).toBe(false);
+    }
+  });
+
   test('重なる仕訳が無ければ、印も知らせも出さない', async () => {
     await load();
 

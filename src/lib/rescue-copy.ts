@@ -20,6 +20,7 @@ import {
   deleteUnused,
   hasPhoto,
   nextDataNumber,
+  padDirectoryLog,
   openRescueFolder,
   readData,
   readManifest,
@@ -62,7 +63,7 @@ export function newCopySession(): CopySession {
 }
 
 export type CopyOutcome =
-  | { state: 'copied'; manifest: Manifest }
+  | { state: 'copied'; manifest: Manifest; unreadPhotos: number }
   | { state: 'other'; manifest: Manifest }
   | { state: 'stopped' }
   | { state: 'blocked'; code: RescueErrorCode | 'database' | 'write' };
@@ -80,6 +81,8 @@ interface PendingPhoto {
   key: IDBValidKey;
   // 同じ行の何枚目か。
   position: number;
+  // 行に書いてあるハッシュ。写真を読めないときだけ使う。
+  sha256: unknown;
 }
 
 interface Snapshot {
@@ -136,7 +139,8 @@ async function readSnapshot(db: IDBDatabase): Promise<Snapshot> {
         batch.rows.push(
           encode(row, {
             blob: (blob, node) => {
-              photos.push({ blob, node, store: name, key, position: position++ });
+              const { sha256 } = row as { sha256?: unknown };
+              photos.push({ blob, node, store: name, key, position: position++, sha256 });
             },
           }),
         );
@@ -168,22 +172,50 @@ async function isStored(
   return (await readPhoto(folder, hash)).state === 'found';
 }
 
+// 前の写しに同じ写真があれば使い続ける。あるのに読めないときは、消してしまわないよう写しを取らない。
+async function storedEarlier(
+  folder: FileSystemDirectoryHandle,
+  sha256: unknown,
+  size: number,
+): Promise<string | null> {
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) {
+    return null;
+  }
+  const photo = await readPhoto(folder, sha256);
+  if (photo.state === 'unreadable') {
+    throw new RescueError('unreadable');
+  }
+  return photo.state === 'found' && photo.value.length === size ? sha256 : null;
+}
+
 async function storePhotos(
   session: CopySession,
   folder: FileSystemDirectoryHandle,
   photos: PendingPhoto[],
-): Promise<string[]> {
+): Promise<{ used: string[]; unread: number; failed: boolean }> {
   const used = new Set<string>();
-  for (const { blob, node, store, key, position } of photos) {
+  let unread = 0;
+  let failed = false;
+  for (const { blob, node, store, key, position, sha256 } of photos) {
     const slot = JSON.stringify([store, encode(key, { blob: () => {} }), position]);
     const known = session.photoHashes.get(slot);
     let hash = known !== undefined && known.size === blob.size ? known.hash : null;
     if (hash === null || !(used.has(hash) || (await isStored(session, folder, hash, blob.size)))) {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      // 行の sha256 は中身と食い違うことがあるので使わない。
-      hash = await sha256Hex(bytes);
-      if (!used.has(hash) && !(await isStored(session, folder, hash, bytes.length))) {
-        await writePhoto(folder, hash, bytes);
+      const bytes = await blob.arrayBuffer().catch(() => null);
+      if (bytes === null) {
+        failed = true;
+        hash = await storedEarlier(folder, sha256, blob.size);
+        if (hash === null) {
+          // ハッシュを空のままにすると、戻すときに写しに無い写真として数えられる。
+          unread++;
+          continue;
+        }
+      } else {
+        // 行の sha256 は中身と食い違うことがあるので使わない。
+        hash = await sha256Hex(new Uint8Array(bytes));
+        if (!used.has(hash) && !(await isStored(session, folder, hash, bytes.byteLength))) {
+          await writePhoto(folder, hash, new Uint8Array(bytes));
+        }
       }
     }
     session.photoHashes.set(slot, { store, key, size: blob.size, hash });
@@ -191,7 +223,7 @@ async function storePhotos(
     used.add(hash);
     node.hash = hash;
   }
-  return [...used].sort();
+  return { used: [...used].sort(), unread, failed };
 }
 
 function joinParts(parts: Snapshot['parts']): Uint8Array<ArrayBuffer> {
@@ -237,8 +269,9 @@ export async function writeCopy(
   }
   let snapshot: Snapshot;
   let ledger: string | null;
+  let db: IDBDatabase;
   try {
-    const db = await connect();
+    db = await connect();
     ledger = await ledgerIdOf(db);
     if (current.state === 'found') {
       if (ledger !== current.value.ledger) {
@@ -257,9 +290,14 @@ export async function writeCopy(
     return blocked('changed');
   }
   try {
+    await padDirectoryLog();
     const folder = opened.state === 'found' ? opened.value : await createRescueFolder();
     const n = await nextDataNumber(folder, current.state === 'found' ? current.value.n : 0);
-    const photos = await storePhotos(session, folder, snapshot.photos);
+    const { used: photos, unread, failed } = await storePhotos(session, folder, snapshot.photos);
+    // 接続が切れて読めないだけの写真を無いものとして写すと、前の写しの写真まで消してしまう。
+    if (failed && (await ledgerIdOf(db)) !== ledger) {
+      return blocked('changed');
+    }
     const dataHash = await writeData(folder, n, joinParts(snapshot.parts));
     const manifest: Manifest = {
       n,
@@ -275,7 +313,7 @@ export async function writeCopy(
     await deleteUnused(folder, manifest);
     session.finished = true;
     session.storedPhotos = new Set(photos);
-    return { state: 'copied', manifest };
+    return { state: 'copied', manifest, unreadPhotos: unread };
   } catch (e) {
     return blocked(e instanceof RescueError ? e.code : 'write');
   }

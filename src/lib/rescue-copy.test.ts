@@ -535,3 +535,129 @@ test('写しの間は、同じ行の写真を読み直さない', async () => {
   expect(marker()).toEqual(SET_MARKER);
   (await connectRaw()).close();
 });
+
+describe('写しの前のディレクトリの記録', () => {
+  test('毎回、最初の書き込みより先に進める', async () => {
+    const session = newCopySession();
+    for (let i = 0; i < 2; i++) {
+      const calls: [FileOperation, string][] = [];
+      opfs.gate = (operation, path) => {
+        calls.push([operation, path]);
+      };
+      expect(await takeCopy(session)).toMatchObject({ state: 'copied' });
+      const padded = calls.flatMap(([, path], at) => (path.startsWith('rescue-pad-') ? [at] : []));
+      const firstWrite = calls.findIndex(([operation]) => operation === 'write');
+      expect(padded).toHaveLength(80);
+      expect(padded.at(-1)!).toBeLessThan(firstWrite);
+    }
+  });
+
+  test('進められなければ写さず、前の写しは有効なまま', async () => {
+    await prepareTwoVersions();
+    const files = opfs.files();
+    opfs.gate = (_operation, path) => {
+      if (path.startsWith('rescue-pad-')) {
+        throw new DOMException('full', 'QuotaExceededError');
+      }
+    };
+    expect(await takeCopy()).toEqual({ state: 'blocked', code: 'write' });
+    opfs.gate = () => {};
+    expect(opfs.files()).toEqual(files);
+    expect(await copiedEntries()).toEqual(['old']);
+  });
+});
+
+describe('読めない写真', () => {
+  const failing = (size: number) => {
+    const read = Blob.prototype.arrayBuffer;
+    vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(function (this: Blob) {
+      return this.size === size
+        ? Promise.reject(new DOMException('x', 'NotReadableError'))
+        : read.call(this);
+    });
+  };
+
+  test('ほかはすべて写し、戻すと空の写真として数える', async () => {
+    await putRaw({
+      attachments: [
+        { id: 'a1', entryId: 'e', blob: photo(1, 2, 3) },
+        { id: 'a2', entryId: 'e', blob: photo(4) },
+      ],
+    });
+    failing(3);
+    expect(await takeCopy()).toMatchObject({ state: 'copied', unreadPhotos: 1 });
+    expect(opfs.manifest()!.photos).toEqual([sha256(new Uint8Array([4]))]);
+    vi.restoreAllMocks();
+    expect(await putBack()).toBe(1);
+  });
+
+  test('前の写しに同じ写真があれば、消さずに使い続ける', async () => {
+    const hash = sha256(new Uint8Array([1, 2, 3]));
+    await putRaw({
+      attachments: [{ id: 'a1', entryId: 'e', blob: photo(1, 2, 3), sha256: hash }],
+    });
+    await takeCopy();
+    failing(3);
+    expect(await takeCopy()).toMatchObject({ state: 'copied', unreadPhotos: 0 });
+    vi.restoreAllMocks();
+    expect(await putBack()).toBe(0);
+  });
+
+  test('前の写しの写真も読めないときは写しを取らず、何も消さない', async () => {
+    const hash = sha256(new Uint8Array([1, 2, 3]));
+    await putRaw({
+      attachments: [{ id: 'a1', entryId: 'e', blob: photo(1, 2, 3), sha256: hash }],
+    });
+    await takeCopy();
+    const before = opfs.files();
+    failing(3);
+    opfs.gate = (operation, path) => {
+      if (operation === 'read' && path === `rescue/photos/${hash}`) {
+        throw notReadable();
+      }
+    };
+    expect(await takeCopy()).toEqual({ state: 'blocked', code: 'unreadable' });
+    opfs.gate = () => {};
+    expect(opfs.files()).toEqual(before);
+  });
+
+  test.each([
+    ['ハッシュの形でない', 'photos/x'],
+    ['大きさの違う写真を指す', sha256(new Uint8Array([4]))],
+  ])('行の sha256 が%sときは、前の写しに無いものとして数える', async (_case, recorded) => {
+    await putRaw({
+      attachments: [
+        { id: 'a1', entryId: 'e', blob: photo(1, 2, 3), sha256: recorded },
+        { id: 'a2', entryId: 'e', blob: photo(4) },
+      ],
+    });
+    await takeCopy();
+    failing(3);
+    // ブラウザは区切りを含む名前を開かせない。
+    opfs.gate = (operation, path) => {
+      if (operation === 'open' && path === 'rescue/photos/photos/x') {
+        throw new TypeError('Name is not allowed');
+      }
+    };
+    expect(await takeCopy()).toMatchObject({ state: 'copied', unreadPhotos: 1 });
+    opfs.gate = () => {};
+    vi.restoreAllMocks();
+    expect(await putBack()).toBe(1);
+  });
+
+  test('接続が切れて読めないときは、前の写しを残す', async () => {
+    await putRaw({ attachments: [{ id: 'a1', entryId: 'e', blob: photo(1, 2, 3) }] });
+    await takeCopy();
+    const before = opfs.files();
+    let used: IDBDatabase | null = null;
+    vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(() => {
+      used!.close();
+      return Promise.reject(new DOMException('x', 'NotReadableError'));
+    });
+    const outcome = await writeCopy(newCopySession(), async () => (used = await connectRaw()));
+    expect(outcome.state).toBe('blocked');
+    vi.restoreAllMocks();
+    expect(opfs.files()['manifest.json']).toBe(before['manifest.json']);
+    expect(await putBack()).toBe(0);
+  });
+});

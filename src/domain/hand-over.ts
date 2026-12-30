@@ -243,9 +243,13 @@ function fillings({ state, plan }: Way, field: OpenField): Partial<SimpleState>[
       return values('sharePercent', ['30', '100']);
     case 'interest':
     case 'advance':
-    case 'cost':
-    case 'price':
       return values(field, ['0', '1', '1000000']);
+    case 'cost':
+    case 'price': {
+      // 入れてある家事消費の金額が下限に届かなくなる値も試す
+      const typed = parseAmountInput(state.ownUseAmount ?? '') ?? D(0);
+      return values(field, ['0', '1', '1000000', toAmountString(typed.times(2).plus(1))]);
+    }
     case 'untaxed':
     case 'withheld':
       return values(field, ['', '1']);

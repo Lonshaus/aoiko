@@ -384,6 +384,7 @@ export function classifyNonInvoicePurchases(
   const smallAmountLineIds = new Set<string>();
   if (isSmallAmountSpecialPeriod(smallAmountSpecial)) {
     // 1回の取引の税込額で判定する（商品ごとではない）ため仕訳単位で合計する
+    // 家事使用分は課税仕入れではないので、按分後の事業分だけを足す（消費税法基本通達 11-1-4・21-1-6）
     const perEntry = new Map<string, Decimal>();
     for (const line of candidates) {
       perEntry.set(

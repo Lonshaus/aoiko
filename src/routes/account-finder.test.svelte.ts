@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount, type Component } from 'svelte';
 import { db } from '../db/db';
+import { setSetting } from '../lib/settings';
 import { createCustomFormat } from '../domain/csv-formats';
 import type { ParserDefinition } from '../parsers/_declarative/types';
 import type { CsvParser } from '../parsers/types';
@@ -353,6 +354,24 @@ describe.each(REGISTRATIONS)('$label の欄', ({ name, field, code, open, regist
   });
 });
 
+const INCOME_TYPE_FREE = REGISTRATIONS.filter((r) =>
+  ['subAccountParent', 'vendorDefaultAccount', 'ruleAccount', 'csvFormatAccountCode'].includes(
+    r.name,
+  ),
+);
+
+describe.each(INCOME_TYPE_FREE)('$label の欄と不動産所得', ({ name, field, open }) => {
+  test.each([false, true])('不動産所得を使う設定が %s なら、不動産の科目も同じ扱い', async (on) => {
+    await setSetting('realEstateIncomeEnabled', on);
+    await waitFor(() => ledger.realEstateIncomeEnabled === on, '不動産所得の設定');
+    const root = await open();
+
+    expect(offered(root, name).includes('4210')).toBe(on);
+    const names = await listed(await openFinder(finderButton(root, field())));
+    expect(names.includes(nameOf('4210'))).toBe(on);
+  });
+});
+
 test('設定の画面では、欄がいくつあっても検索のダイアログは 1 つ', async () => {
   const root = await settings();
   await openFinder(finderButton(root, m.settings_rule_account_select()));
@@ -652,3 +671,33 @@ test('科目の検索には、自分の項目も追加のボタンも出さな�
   expect(dialog.textContent).not.toContain(m.frequent_items_title());
   expect(buttonWith(dialog, m.simple_item_add())).toBeUndefined();
 });
+
+test.each(['足す', '消す'])(
+  '既定比率を%sと、設定の読み直しを待たずに記帳欄の比率も変わる',
+  async (how) => {
+    const root = await settings();
+    const get = db.settings.get.bind(db.settings);
+    const spy = vi
+      .spyOn(db.settings, 'get')
+      .mockImplementation(((key: 'currentYear') =>
+        (key as string) === 'homeOfficeAccountRatios'
+          ? new Promise(() => {})
+          : get(key)) as unknown as typeof db.settings.get);
+    try {
+      if (how === '足す') {
+        choose(root, 'homeOfficeAccount', '5250');
+        type(root, 'homeOfficeRatio', '0.25');
+        submit(root, 'homeOfficeRatio');
+        await waitFor(() => ledger.homeOfficeRatios['5250'] === '0.25', '比率');
+      } else {
+        const row = Array.from(root.querySelectorAll('li')).find(
+          (l) => l.textContent!.includes(RATIOED) && l.textContent!.includes('0.40'),
+        )!;
+        row.querySelector('button')!.click();
+        await waitFor(() => ledger.homeOfficeRatios[RATIOED] === undefined, '比率');
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);

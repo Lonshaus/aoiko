@@ -7,6 +7,8 @@ import { db } from '../db/db';
 import { backup as backupManager } from './backup.svelte';
 import { getSetting, setSetting } from '../lib/settings';
 import * as saveFileModule from '../lib/save-file';
+import { sha256Hex } from '../lib/sha256';
+import { m } from '../paraglide/messages';
 import type { BackupAdapter } from '../backup/types';
 import type { SaveFileResult } from '../lib/save-file';
 import { Blob as NodeBlob } from 'node:buffer';
@@ -484,6 +486,91 @@ describe('backupManager（区分の選択）', () => {
     const [name] = [...recording.files.keys()].filter((p) => p.startsWith('snapshots/'));
     return parseSnapshot(new TextDecoder().decode(recording.files.get(name!)));
   }
+
+  // 大きさが 3 の写真だけを読めなくする
+  function breakPhoto() {
+    const read = NodeBlob.prototype.arrayBuffer;
+    return vi.spyOn(NodeBlob.prototype, 'arrayBuffer').mockImplementation(function (
+      this: InstanceType<typeof NodeBlob>,
+    ) {
+      return this.size === 3
+        ? Promise.reject(new DOMException('x', 'NotReadableError'))
+        : read.call(this);
+    });
+  }
+  const notice = (photos: string) => m.backup_photos_unreadable({ count: 1, photos });
+
+  test('読めない写真があっても残りを保存し、エラーとは別にどの写真かを知らせる', async () => {
+    await db.journalEntries.add({
+      id: 'e1',
+      date: '2026-05-01',
+      year: 2026,
+      description: '文房具',
+      status: 'confirmed',
+      source: 'manual',
+      createdAt: 1,
+      confirmedAt: 1,
+    });
+    const broken = breakPhoto();
+    await backupManager.backup();
+    broken.mockRestore();
+    expect(backupManager.status).toBe('idle');
+    expect(backupManager.lastError).toBe('');
+    expect(backupManager.unreadablePhotos).toBe(notice('2026-05-01 文房具'));
+    expect(writtenSnapshot()?.attachments).toEqual([]);
+
+    await backupManager.backup();
+    expect(backupManager.unreadablePhotos).toBe('');
+  });
+
+  test('書き出しでも、仕訳の無い写真はファイル名で知らせる', async () => {
+    const saved = captureSavedZip('saved');
+    const broken = breakPhoto();
+    await backupManager.downloadBackup();
+    broken.mockRestore();
+    expect(backupManager.lastError).toBe('');
+    expect(backupManager.unreadablePhotos).toBe(notice('a.png'));
+    expect(backupManager.lastDownloadAt).not.toBeNull();
+    expect((await parseBackupZip(new Blob([saved()!.slice()]))).attachmentBlobs.size).toBe(0);
+  });
+
+  test('空の写真は、保存先に同じハッシュがあるときだけ参照し、知らせには出さない', async () => {
+    const real = new Uint8Array([9, 9]);
+    const kept = 'a'.repeat(64);
+    const lost = await sha256Hex(real);
+    const empty = (id: string, sha256: string) => ({
+      id,
+      entryId: 'e1',
+      blob: new NodeBlob([]) as unknown as Blob,
+      mimeType: 'image/png',
+      fileName: `${id}.png`,
+      createdAt: 1,
+      sha256,
+    });
+    await db.attachments.clear();
+    await db.attachments.bulkAdd([empty('k', kept), empty('l', lost)]);
+    const existing = new Uint8Array([7]);
+    recording.files.set(`attachments/${kept}`, existing);
+    vi.spyOn(recording, 'list').mockImplementation(async (subdir) =>
+      [...recording.files.keys()]
+        .filter((p) => p.startsWith(`${subdir}/`))
+        .map((p) => p.slice(subdir!.length + 1)),
+    );
+
+    await backupManager.backup();
+
+    expect(backupManager.unreadablePhotos).toBe('');
+    expect(writtenSnapshot()?.attachments.map((ref) => ref.id)).toEqual(['k']);
+    expect(recording.files.get(`attachments/${kept}`)).toBe(existing);
+    expect(recording.files.has(`attachments/${lost}`)).toBe(false);
+
+    await db.attachments.add({
+      ...empty('n', lost),
+      blob: new NodeBlob([real]) as unknown as Blob,
+    });
+    await backupManager.backup();
+    expect(recording.files.get(`attachments/${lost}`)).toEqual(real);
+  });
 
   test('backupParts に証憑写真が無ければ、自動バックアップは証憑を参照も保存もしない', async () => {
     await setSetting('backupParts', ['books', 'business', 'ai']);

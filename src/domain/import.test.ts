@@ -296,6 +296,33 @@ describe('findOverlappingRows', () => {
   });
 });
 
+describe('findOverlappingRows の補助科目', () => {
+  test('両方の補助科目が分かっていて違う明細だけを外す', async () => {
+    await commitImport({ ...KNOWN_INFO, fileHash: 'sub', knownSubAccountId: 'subA' }, [
+      {
+        transaction: tx({ date: '2026-05-01', amount: '500', side: 'credit' }),
+        counterpartAccountCode: '5200',
+      },
+    ]);
+    await commitImport({ ...KNOWN_INFO, fileHash: 'none' }, [
+      {
+        transaction: tx({ date: '2026-05-02', amount: '600', side: 'credit' }),
+        counterpartAccountCode: '5200',
+      },
+    ]);
+    const next = [
+      tx({ date: '2026-05-01', amount: '500', side: 'credit' }),
+      tx({ date: '2026-05-02', amount: '600', side: 'credit' }),
+    ];
+    const flagged = async (sub?: string) => [
+      ...(await findOverlappingRows(next, KNOWN_INFO.knownAccountCode, sub)).keys(),
+    ];
+    expect(await flagged('subB')).toEqual([1]);
+    expect(await flagged('subA')).toEqual([0, 1]);
+    expect(await flagged()).toEqual([0, 1]);
+  });
+});
+
 describe('findOverlappingRows の金額の書き方（R8）', () => {
   test('既存の明細が 1234.00 で保存されていても、取り込む 1234 と重複とみなす', async () => {
     await commitImport({ ...KNOWN_INFO, fileHash: 'legacy' }, [

@@ -15,6 +15,7 @@ import {
   withTimeLimit,
   type AnswerSchema,
 } from './llm';
+import { m } from '../paraglide/messages';
 import { elapsedMs, randomStrings, TIME_LIMIT_MS } from './regex-differential.test-helper';
 
 afterEach(() => {
@@ -477,6 +478,15 @@ describe('答えの形と時間の上限', () => {
     expect(inits.every((i) => !String(i.body).includes('responseSchema'))).toBe(true);
   });
 
+  test('内容を送る通信は、どちらもリダイレクトを追わない', async () => {
+    const inits = capture();
+    for (const adapter of Object.values(adapters)) {
+      await adapter.generateJson('p');
+      await adapter.generateJson('p', undefined, { timeoutMs: 120_000 });
+    }
+    expect(inits.map((i) => i.redirect)).toEqual(['error', 'error', 'error', 'error']);
+  });
+
   test('本文を読み終えないときも時間切れになる', async () => {
     vi.stubGlobal('fetch', async () => ({ ok: true, json: () => new Promise(() => {}) }));
     await expect(
@@ -513,5 +523,70 @@ describe('答えの形と時間の上限', () => {
     ).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(LlmTimeoutError);
     expect(isAbortError(error)).toBe(false);
+  });
+});
+
+describe('モデル一覧の取得', () => {
+  test('どちらもリダイレクトを追わない', async () => {
+    const inits: (RequestInit | undefined)[] = [];
+    mockFetch((_url, init) => {
+      inits.push(init);
+      return {};
+    });
+    await listGeminiModels('k');
+    await listOpenAiModels('https://api.openai.com/v1', 'k');
+    expect(inits.map((i) => i?.redirect)).toEqual(['error', 'error']);
+  });
+});
+
+describe('答えが JSON でないとき', () => {
+  const calls = [
+    [
+      'Gemini の呼び出し',
+      () => new GeminiAdapter('k', 'gemini-2.5-flash').generateJson('p'),
+      m.error_gemini_response_not_json,
+    ],
+    [
+      'OpenAI 互換の呼び出し',
+      () => new OpenAICompatibleAdapter('https://api.openai.com/v1', 'm').generateJson('p'),
+      m.error_llm_response_not_json,
+    ],
+    ['Gemini の一覧', () => listGeminiModels('k'), m.error_gemini_response_not_json],
+    [
+      'OpenAI 互換の一覧',
+      () => listOpenAiModels('https://api.openai.com/v1'),
+      m.error_llm_response_not_json,
+    ],
+  ] as const;
+  const reply = (error: unknown) =>
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: () => Promise.reject(error) }));
+
+  test.each(calls)('%s は、読み取れなかったと伝える', async (_name, call, message) => {
+    for (const error of [
+      new SyntaxError('Unexpected token <'),
+      new DOMException('The string did not match the expected pattern.', 'SyntaxError'),
+    ]) {
+      reply(error);
+      await expect(call()).rejects.toMatchObject({ name: 'LlmError', message: message() });
+    }
+  });
+
+  test.each(calls)('%s の取消しは、そのまま取消しになる', async (_name, call) => {
+    const error = new DOMException('The operation was aborted.', 'AbortError');
+    reply(error);
+    await expect(call()).rejects.toBe(error);
+  });
+
+  test('本文の中身が JSON でないときも、返ってきた文章を出さない', async () => {
+    mockFetch(() => ({
+      candidates: [{ content: { parts: [{ text: 'SECRET words' }] } }],
+      choices: [{ message: { content: 'SECRET words' } }],
+    }));
+    await expect(calls[0][1]()).rejects.toMatchObject({
+      message: m.error_gemini_response_not_json(),
+    });
+    await expect(calls[1][1]()).rejects.toMatchObject({
+      message: m.error_llm_response_not_json(),
+    });
   });
 });

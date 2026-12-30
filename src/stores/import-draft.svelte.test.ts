@@ -3,6 +3,7 @@ import { db } from '../db/db';
 import type { Account } from '../db/types';
 import type { LlmCallOptions } from '../domain/llm';
 import { m } from '../paraglide/messages';
+import { commitImport } from '../domain/import';
 import type { CsvParser } from '../parsers/types';
 import { hasUnloadRisk } from '../router.svelte';
 
@@ -186,6 +187,25 @@ describe('分類', () => {
     await running;
   });
 
+  test.each(['クラウドの経路', '端末内の経路'])(
+    '待っている間に利用者が選んだ科目は上書きせず、件数にも数えない（%s）',
+    async (path) => {
+      await load();
+      const answer = async () => {
+        importDraft.rows[0]!.counterpartAccountCode = '5170';
+        return SUGGEST_ALL;
+      };
+      if (path === '端末内の経路') {
+        adapterRef.runDataTask = answer;
+      } else {
+        adapterRef.generateJson = answer;
+      }
+      await importDraft.runClassify(await prepare());
+      expect(importDraft.rows.map((r) => r.counterpartAccountCode)).toEqual(['5170', '5200']);
+      expect(importDraft.llmStatus).toBe(m.import_llm_status({ count: 1, high: 0, low: 1 }));
+    },
+  );
+
   test('失敗はエラーとして持つ', async () => {
     await load();
     adapterRef.generateJson = async () => {
@@ -277,6 +297,97 @@ describe('問い合わせを分けた分類', () => {
     );
     expect(importDraft.error).toBe('');
     expect(analysis.unseen.classify).toBe('done');
+  });
+});
+
+describe('補助科目と重複の判定', () => {
+  async function importEarlier() {
+    await db.accounts.bulkAdd([
+      ...ACCOUNTS,
+      { code: '1130', year: 2026, name: '普通預金', category: 'asset', displayOrder: 2 },
+    ]);
+    await commitImport(
+      {
+        parserName: 'parser-a',
+        fileName: 'earlier.csv',
+        fileHash: 'earlier',
+        knownAccountCode: '1130',
+        knownSubAccountId: 'subA',
+      },
+      [
+        {
+          transaction: {
+            date: '2026-01-01',
+            description: 'alpha',
+            amount: '1000',
+            side: 'credit',
+            rawRow: {},
+          },
+          counterpartAccountCode: '5200',
+        },
+      ],
+    );
+  }
+
+  test('読み込みは選んである補助科目で判定する', async () => {
+    await importEarlier();
+    await importDraft.selectKnownSubAccount('subB');
+    await load();
+    expect(importDraft.rows.map((r) => r.skip)).toEqual([false, false]);
+    expect(importDraft.duplicateNotice).toBe('');
+  });
+
+  test('後から選ぶと判定し直し、判定の変わらない行の除外は残す', async () => {
+    await importEarlier();
+    await load();
+    expect(importDraft.rows.map((r) => r.overlap)).toEqual(['csv', undefined]);
+    importDraft.rows[1]!.skip = true;
+    await importDraft.selectKnownSubAccount('subB');
+    expect(importDraft.rows.map((r) => r.skip)).toEqual([false, true]);
+    expect(importDraft.duplicateNotice).toBe('');
+    await importDraft.selectKnownSubAccount('subA');
+    expect(importDraft.rows.map((r) => r.skip)).toEqual([true, true]);
+    expect(importDraft.duplicateNotice).toBe(m.import_overlap_notice({ count: 1 }));
+  });
+
+  test('遅れて届いた判定は使わない', async () => {
+    await importEarlier();
+    await load();
+    // 先に始めた判定を、後の判定より遅く終わらせる
+    const gate = deferred<void>();
+    const list = db.invoices.toArray.bind(db.invoices);
+    const spy = vi
+      .spyOn(db.invoices, 'toArray')
+      .mockImplementationOnce((() => gate.promise.then(() => list())) as typeof list);
+    const stale = importDraft.selectKnownSubAccount('subB');
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    await importDraft.selectKnownSubAccount('subA');
+    gate.resolve();
+    await stale;
+    expect(importDraft.rows.map((r) => r.skip)).toEqual([true, false]);
+  });
+
+  test('読み込みの途中で選び直しても、最後に選んだ補助科目で判定する', async () => {
+    await importEarlier();
+    await importDraft.selectKnownSubAccount('subB');
+    const gate = deferred<void>();
+    const list = db.vendors.toArray.bind(db.vendors);
+    const spy = vi
+      .spyOn(db.vendors, 'toArray')
+      .mockImplementationOnce((() => gate.promise.then(() => list())) as typeof list);
+    const loading = load();
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    await importDraft.selectKnownSubAccount('subA');
+    gate.resolve();
+    await loading;
+    expect(importDraft.rows.map((r) => r.skip)).toEqual([true, false]);
+    expect(importDraft.duplicateNotice).toBe(m.import_overlap_notice({ count: 1 }));
+  });
+
+  test('取り込み元を替えると、選んだ補助科目は残らない', async () => {
+    await importDraft.selectKnownSubAccount('subA');
+    importDraft.selectedParserName = 'parser-b';
+    expect(importDraft.knownSubAccountId).toBe('');
   });
 });
 

@@ -112,6 +112,8 @@ const NATIVE_TIMEOUT_MARGIN_MS = 5000;
 
 function transportOptions(options: LlmCallOptions | undefined): RequestInit {
   return {
+    // 送信前の確認に出した宛先以外へ、内容や API キーを渡さないため
+    redirect: 'error',
     ...(options?.signal ? { signal: options.signal } : {}),
     ...(options?.timeoutMs === undefined
       ? {}
@@ -174,6 +176,15 @@ function geminiSchema(schema: AnswerSchema): GeminiSchema {
     ...(items ? { items: geminiSchema(items) } : {}),
   };
 }
+// 本文が JSON でないときの SyntaxError は英語の原文なので、画面の文言に替える。
+// 実行環境によっては SyntaxError という名前の DOMException が投げられるため、名前で見分ける。
+async function readJson(response: Response, message: string): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (e) {
+    throw (e as { name?: unknown } | null)?.name === 'SyntaxError' ? new LlmError(message, e) : e;
+  }
+}
 // Google Gemini API アダプター（無料枠あり、レイテンシ・コストともに低い）。
 // モデルは設定に保存した物を使う。既定を焼き込むと、そのモデルが新規利用者へ配られなく
 // なった時点で鍵が正しくても 404 になり、画面に直す場所が無い（実測）。
@@ -235,7 +246,7 @@ export class GeminiAdapter implements LlmAdapter {
       );
     }
 
-    const payload = (await response.json()) as {
+    const payload = (await readJson(response, m.error_gemini_response_not_json())) as {
       candidates?: Array<{
         content?: { parts?: Array<{ text?: string }> };
       }>;
@@ -247,7 +258,7 @@ export class GeminiAdapter implements LlmAdapter {
     try {
       return JSON.parse(text);
     } catch (e) {
-      throw new LlmError(m.error_gemini_response_not_json({ text: text.slice(0, 200) }), e);
+      throw new LlmError(m.error_gemini_response_not_json(), e);
     }
   }
 }
@@ -364,7 +375,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
         response.status,
       );
     }
-    const payload = (await response.json()) as {
+    const payload = (await readJson(response, m.error_llm_response_not_json())) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const text = payload.choices?.[0]?.message?.content;
@@ -374,7 +385,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
     try {
       return parseLooseJson(text);
     } catch (e) {
-      throw new LlmError(m.error_llm_response_not_json({ text: text.slice(0, 200) }), e);
+      throw new LlmError(m.error_llm_response_not_json(), e);
     }
   }
 }
@@ -384,6 +395,7 @@ export async function listGeminiModels(apiKey: string): Promise<string[]> {
   try {
     response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      { redirect: 'error' },
     );
   } catch (e) {
     throw new LlmError(
@@ -398,7 +410,7 @@ export async function listGeminiModels(apiKey: string): Promise<string[]> {
       response.status,
     );
   }
-  const payload = (await response.json()) as {
+  const payload = (await readJson(response, m.error_gemini_response_not_json())) as {
     models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
   };
   return (payload.models ?? [])
@@ -426,7 +438,7 @@ export async function listOpenAiModels(baseUrl: string, apiKey: string = ''): Pr
   }
   let response: Response;
   try {
-    response = await fetch(`${base}/models`, { headers });
+    response = await fetch(`${base}/models`, { headers, redirect: 'error' });
   } catch (e) {
     throw new LlmError(
       connectionErrorMessage(
@@ -443,7 +455,7 @@ export async function listOpenAiModels(baseUrl: string, apiKey: string = ''): Pr
       response.status,
     );
   }
-  const payload = (await response.json()) as {
+  const payload = (await readJson(response, m.error_llm_response_not_json())) as {
     data?: Array<{ id?: string }>;
   };
   return (payload.data ?? [])

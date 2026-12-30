@@ -54,6 +54,9 @@
     noResult,
   }: Props = $props();
   let listOpen = $state(false);
+  // 登録した項目は何百件にもなるので、候補の中でもそこだけ高さを抑える
+  const ownExtras = $derived(extras.filter((e) => e.source === 'frequent'));
+  const otherExtras = $derived(extras.filter((e) => e.source !== 'frequent'));
 
   const locale: DescriptionLocale = descriptionLocale();
   const words = new Map(ITEM_WORDS.map((item) => [item.id, item]));
@@ -133,6 +136,16 @@
   </li>
 {/snippet}
 
+{#snippet extraOption(extra: ExtraResult)}
+  {@render option(
+    { type: 'extra', key: extra.key },
+    extra.label,
+    accountDescription(extra.code)?.description ?? '',
+    [extra.code],
+    extra.source === 'frequent' ? m.simple_source_frequent() : m.simple_source_history(),
+  )}
+{/snippet}
+
 <div class="space-y-2">
   <label class="block">
     <span class="text-xs text-muted-foreground">{m.simple_search_label()}</span>
@@ -158,14 +171,17 @@
 
   {#if extras.length > 0 || results.length > 0}
     <ul aria-label={m.simple_search_results()} class="divide-y overflow-hidden rounded-lg border">
-      {#each extras as extra (extra.key)}
-        {@render option(
-          { type: 'extra', key: extra.key },
-          extra.label,
-          accountDescription(extra.code)?.description ?? '',
-          [extra.code],
-          extra.source === 'frequent' ? m.simple_source_frequent() : m.simple_source_history(),
-        )}
+      {#if ownExtras.length > 0}
+        <li>
+          <ul class="max-h-64 divide-y overflow-y-auto">
+            {#each ownExtras as extra (extra.key)}
+              {@render extraOption(extra)}
+            {/each}
+          </ul>
+        </li>
+      {/if}
+      {#each otherExtras as extra (extra.key)}
+        {@render extraOption(extra)}
       {/each}
       {#each results as result (result.type === 'word' ? result.item.id : result.code)}
         {#if result.type === 'word'}
@@ -211,7 +227,7 @@
       {#if own.length > 0}
         <section class="space-y-1">
           <h4 class="text-xs font-medium text-muted-foreground">{m.frequent_items_title()}</h4>
-          <ul class="divide-y overflow-hidden rounded-lg border">
+          <ul class="max-h-64 divide-y overflow-y-auto rounded-lg border">
             {#each own as item (item.key)}
               {@render option(
                 { type: 'extra', key: item.key },

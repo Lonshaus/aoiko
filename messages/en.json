@@ -1686,10 +1686,10 @@
   "error_gemini_key_unconfigured": "The Gemini API key is not configured.",
   "error_gemini_connection_failed": "Failed to connect to the Gemini API.",
   "error_gemini_response_shape": "Unexpected structure in the Gemini response.",
-  "error_gemini_response_not_json": "Could not parse the Gemini response as JSON: {text}",
+  "error_gemini_response_not_json": "Could not read the Gemini response. Please try again.",
   "error_model_not_selected": "No model is selected.",
   "error_llm_response_shape": "Unexpected structure in the AI response.",
-  "error_llm_response_not_json": "Could not parse the AI response as JSON: {text}",
+  "error_llm_response_not_json": "Could not read the AI response. Please try again.",
   "error_llm_timeout": "The AI did not answer within {seconds} seconds. Data already sent to an external AI cannot be recalled.",
   "error_llm_unfinished": "The previous request has not finished, so the remaining rows could not be classified. Wait a while and try again.",
   "error_model_list_failed": "Failed to fetch the model list ({status})",
@@ -2143,7 +2143,7 @@
   "simple_summary_free_limit": "It may be a payment that needs no invoice: {reason} (when under {limit})",
   "simple_summary_no_tax_effect": " (does not affect consumption tax)",
   "simple_summary_fee_judged": " (judged by the fee amount)",
-  "simple_summary_split_refund": "The \"Home-office ratio\" field does not work out the business share of a refund. Split the credit side into two lines, the account used for the purchase and \"事業主貸\" (Owner's draws), and enter each amount.",
+  "simple_summary_split_refund": "The \"Home-office ratio\" field does not work out the business share of a refund. Split the credit side into two lines, the account used for the purchase and \"事業主貸\" (Owner's draws), and enter each amount. Leave out any line whose amount comes to 0 yen.",
   "simple_summary_entered": "What you entered: {items}",
   "simple_original_line": "In simple input: {line}",
   "simple_original_restore": "Put this line back as in simple input",
@@ -2187,7 +2187,10 @@
   "rescue_other_put_back_confirm": "The current ledger is deleted and replaced with the copy. If you need it, export a backup first.",
   "rescue_other_delete": "Delete the copy",
   "rescue_other_delete_confirm": "Once deleted, the copy cannot be brought back.",
+  "rescue_lost": "The ledger you had here can no longer be found. The browser may delete aoiko's data, for example when the device runs out of storage. If you have a backup, restore it in Settings.",
   "settings_clear_failed": "The data could not be deleted completely. Close other tabs with aoiko open and try again.",
   "backup_cleanup_failed": "The backup was saved, but old backups could not be cleaned up.",
-  "backup_target_full": "There is not enough space where you are saving. Free up space there or save to another place."
+  "backup_target_full": "There is not enough space where you are saving. Free up space there or save to another place.",
+  "rescue_active_photos": "{count} receipt photos cannot be read and are not in the copy. Export a backup to see in Settings which ones they are.",
+  "backup_photos_unreadable": "The backup was saved, but receipt photos that cannot be read were left out ({count}): {photos}"
 }

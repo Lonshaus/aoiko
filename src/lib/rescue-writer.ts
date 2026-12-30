@@ -3,11 +3,13 @@ import { db } from '../db/db';
 import { newCopySession, writeCopy, type CopyOutcome, type CopySession } from './rescue-copy';
 import { openExisting } from './rescue-database';
 import { hasWebLocks, withRescueLock } from './rescue-lock';
-import { noteDatabaseClosed } from './rescue-marker';
+import { isSet, noteDatabaseClosed, readMarker } from './rescue-marker';
 // 変更が続いている間は待ち、続き続けても古くなりすぎないうちに写す。
-const QUIET_MS = 1000;
+const QUIET_MS = 100;
 const LONGEST_WAIT_MS = 5000;
 const REOPEN_MS = 5000;
+// ブラウザは接続を閉じた直後に保存領域を消すことがあり、その間に触ると次の起動が何秒も止まる。
+const AFTER_CLOSE_MS = 2000;
 
 export class RescueWriter {
   private session: CopySession = newCopySession();
@@ -129,6 +131,12 @@ export class RescueWriter {
     }
     if (this.running) {
       this.rerun = 'now';
+      return;
+    }
+    const marker = readMarker();
+    const sinceClosed = isSet(marker) ? Date.now() - marker.since : AFTER_CLOSE_MS;
+    if (sinceClosed >= 0 && sinceClosed < AFTER_CLOSE_MS) {
+      this.wait(AFTER_CLOSE_MS - sinceClosed);
       return;
     }
     this.cancelTimer();

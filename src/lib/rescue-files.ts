@@ -7,6 +7,8 @@ const PHOTO_FOLDER = 'photos';
 const MANIFEST = 'manifest.json';
 const DATA_FILE = /^data-(\d+)\.json$/;
 const PHOTO_FILE = /^[0-9a-f]{64}$/;
+const PAD_NAME = 'rescue-pad-'.padEnd(200, '0');
+const PAD_COUNT = 40;
 
 export type Read<T> = { state: 'found'; value: T } | { state: 'absent' } | { state: 'unreadable' };
 
@@ -56,6 +58,16 @@ export async function openRescueFolder(): Promise<FolderRead> {
 export async function createRescueFolder(): Promise<FileSystemDirectoryHandle> {
   const root = await navigator.storage.getDirectory();
   return root.getDirectoryHandle(FOLDER, { create: true });
+}
+
+// 強制終了で壊れたディレクトリの記録の近くに書いたファイルは、次の起動で消えることがある。
+// 写しを別の区画に書くため、先に記録を進める。
+export async function padDirectoryLog(): Promise<void> {
+  const root = await navigator.storage.getDirectory();
+  for (let i = 0; i < PAD_COUNT; i++) {
+    await root.getFileHandle(PAD_NAME, { create: true });
+    await root.removeEntry(PAD_NAME);
+  }
 }
 
 export type FolderDeletion = 'done' | 'refused' | 'failed';

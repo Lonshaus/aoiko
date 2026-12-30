@@ -1,4 +1,6 @@
+import { liveQuery, type Subscription } from 'dexie';
 import { db } from '../db/db';
+import { hasLedgerMark, removeLedgerMark, setLedgerMark } from '../lib/ledger-mark';
 import { takeStartNotice, type StartNotice } from '../lib/rescue-boot';
 import type { ClearFailure } from '../lib/rescue-clear';
 import type { CopyOutcome } from '../lib/rescue-copy';
@@ -17,20 +19,52 @@ type OtherNotice = Extract<StartNotice, { kind: 'other' }>;
 class RescueStore {
   copying = $state<'none' | 'active' | 'blocked'>('none');
   activeClosed = $state(false);
+  unreadPhotos = $state(0);
   restored = $state<RestoredNotice | null>(null);
   other = $state<OtherNotice | null>(null);
+  lost = $state(false);
 
   private writer: RescueWriter | null = null;
-  // 画面を表示した後に呼ぶ。目印が無ければ、現れるのを待つだけで何もしない。
+  private ledgerWatch: Subscription | null = null;
+  // 画面を表示した後に呼ぶ。目印が無ければ、写しは取らずに現れるのを待つ。
   start(): void {
     const notice = takeStartNotice();
     if (notice?.kind === 'restored') {
       this.restored = notice;
+      // 戻したことを知らせれば足りる。戻した帳簿に仕訳があれば、また付く。
+      removeLedgerMark();
     } else if (notice !== null) {
       this.other = notice;
     }
     onMarker(() => this.beginCopies());
     this.beginCopies();
+    this.watchLedger();
+  }
+
+  closeLost(): void {
+    this.lost = false;
+    removeLedgerMark();
+    this.watchLedger();
+  }
+  // 消えたかどうかは最初の件数だけで決める。後から 0 件になるのは、利用者の操作による。
+  private watchLedger(): void {
+    this.ledgerWatch?.unsubscribe();
+    let first = true;
+    const watch = liveQuery(() => db.journalEntries.count()).subscribe({
+      next: (count) => {
+        if (count > 0) {
+          if (!hasLedgerMark()) {
+            setLedgerMark();
+          }
+          watch.unsubscribe();
+        } else if (first && hasLedgerMark() && this.other === null) {
+          this.lost = true;
+        }
+        first = false;
+      },
+      error: () => watch.unsubscribe(),
+    });
+    this.ledgerWatch = watch;
   }
 
   beginCopies(): void {
@@ -76,6 +110,12 @@ class RescueStore {
       return;
     }
     this.other = null;
+    if (outcome.state === 'copied') {
+      if (outcome.unreadPhotos > this.unreadPhotos) {
+        this.activeClosed = false;
+      }
+      this.unreadPhotos = outcome.unreadPhotos;
+    }
     this.copying = outcome.state === 'copied' ? 'active' : 'none';
     if (outcome.state === 'stopped') {
       this.writer = null;

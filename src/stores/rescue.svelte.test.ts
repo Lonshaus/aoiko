@@ -15,6 +15,7 @@ import {
   openPage,
   putRaw,
   setMarker,
+  setting,
   takeCopy,
   uninstallBrowser,
   until,
@@ -41,6 +42,7 @@ afterEach(async () => {
   pages = [];
   vi.restoreAllMocks();
   uninstallBrowser();
+  localStorage.removeItem(MARK_KEY);
   await deleteLedger();
 });
 
@@ -65,6 +67,10 @@ async function open(beforeCopies = () => {}) {
 
 const n = () => (browser.opfs.manifest()?.n as number | undefined) ?? 0;
 const copied = () => browser.opfs.manifest()?.counts as Record<string, number> | undefined;
+const MARK_KEY = 'aoiko:ledger-exists';
+const mark = () => localStorage.getItem(MARK_KEY);
+// 最初の件数が届くまで待つ。
+const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
 const markerEvent = () =>
   window.dispatchEvent(new StorageEvent('storage', { key: MARKER_KEY, newValue: 'x' }));
 
@@ -86,8 +92,23 @@ describe('開いているページが写しを取り始める', () => {
     expect(browser.locks.isHeld('aoiko-open')).toBe(true);
   });
 
+  test('ブラウザが接続を閉じてから 2 秒は、ページが隠れても保存領域に触れない', async () => {
+    const { db, rescue } = await open();
+    const touched = vi.spyOn(navigator.storage, 'getDirectory');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    forceCloseDatabase(db.backendDB() as never);
+    await vi.advanceTimersByTimeAsync(1000);
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(990);
+    expect(touched).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    await until(() => rescue.copying === 'active');
+  });
+
   test('満杯の間に開けなくても、空きができればアプリは再読み込みなしで記帳でき、写しも取る', async () => {
     const { db, rescue } = await open();
+    await settled();
     const spy = vi.spyOn(indexedDB, 'open').mockImplementation(() => {
       throw new DOMException('full', 'UnknownError');
     });
@@ -182,10 +203,10 @@ describe('写しを取る間隔', () => {
     return { ...opened, base };
   }
 
-  test('変更が 1 秒途切れてから写す', async () => {
+  test('変更が 0.1 秒途切れてから写す', async () => {
     const { db, base } = await openCopying();
     await db.journalEntries.put(entry('e2') as never);
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(99);
     expect(n()).toBe(base);
     await vi.advanceTimersByTimeAsync(1);
     await until(() => n() === base + 1);
@@ -194,13 +215,13 @@ describe('写しを取る間隔', () => {
 
   test('変更が続いても、5 秒のうちに写す', async () => {
     const { db, base } = await openCopying();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 55; i++) {
       await db.journalEntries.put(entry(`n${i}`) as never);
-      await vi.advanceTimersByTimeAsync(900);
+      await vi.advanceTimersByTimeAsync(90);
       expect(n()).toBe(base);
     }
-    await db.journalEntries.put(entry('n5') as never);
-    await vi.advanceTimersByTimeAsync(500);
+    await db.journalEntries.put(entry('n55') as never);
+    await vi.advanceTimersByTimeAsync(50);
     await until(() => n() === base + 1);
   });
 
@@ -259,6 +280,35 @@ test('同じ id で差し替えた写真も、中身を読み直して写す', a
   const stored = () =>
     Object.keys(browser.opfs.files()).filter((name) => name.startsWith('photos'));
   await until(() => stored().length === 1);
+});
+
+test('読めない写真が増えたら枚数を持ち、閉じた知らせをもう一度出す', async () => {
+  setMarker(SET_MARKER);
+  const { db, rescue } = await open();
+  await until(() => rescue.copying === 'active');
+  await settled();
+  expect(rescue.unreadPhotos).toBe(0);
+  rescue.activeClosed = true;
+  const read = Blob.prototype.arrayBuffer;
+  vi.spyOn(Blob.prototype, 'arrayBuffer').mockImplementation(function (this: Blob) {
+    return this.size === 3
+      ? Promise.reject(new DOMException('x', 'NotReadableError'))
+      : read.call(this);
+  });
+  await db.attachments.put({
+    id: 'a',
+    entryId: 'e1',
+    blob: new Blob([new Uint8Array(3)]),
+  } as never);
+  await until(() => rescue.unreadPhotos === 1);
+  expect(rescue.activeClosed).toBe(false);
+
+  rescue.activeClosed = true;
+  const taken = n();
+  await db.journalEntries.put(entry('e2') as never);
+  await until(() => n() > taken);
+  await settled();
+  expect(rescue.activeClosed).toBe(true);
 });
 
 describe('別の帳簿の写しが残っているとき', () => {
@@ -357,8 +407,10 @@ describe('2 つのページ', () => {
   test('写しの途中で別のページが全データを消して始め直しても、写しも帳簿も残らない', async () => {
     setMarker(SET_MARKER);
     let total = 0;
-    browser.opfs.gate = () => {
-      total++;
+    // 記録を進めるためのファイルは中身を持たないので、止める箇所として数えない。
+    const counts = (path: string) => !path.startsWith('rescue-pad-');
+    browser.opfs.gate = (_operation, path) => {
+      total += counts(path) ? 1 : 0;
     };
     await takeCopy();
     expect(total).toBeGreaterThan(5);
@@ -375,8 +427,8 @@ describe('2 つのページ', () => {
         pause = resolve;
       });
       const writer = await open(() => {
-        browser.opfs.gate = () => {
-          if (step++ === at) {
+        browser.opfs.gate = (_operation, path) => {
+          if (counts(path) && step++ === at) {
             pause();
             return new Promise((go) => (release = go));
           }
@@ -450,5 +502,141 @@ describe('2 つのページ', () => {
     ]);
     await until(() => Object.keys(browser.opfs.files()).length === 2);
     expect(Object.keys(browser.opfs.files()).sort()).toEqual(['data-2.json', 'manifest.json']);
+  });
+});
+
+describe('帳簿が消えたことの通知', () => {
+  test('仕訳があれば印を付ける（このバージョンに更新した利用者も同じ）', async () => {
+    const { rescue } = await open();
+    await until(() => mark() === '1');
+    expect(rescue.lost).toBe(false);
+  });
+
+  test('新しい利用者には何も知らせず、最初の仕訳で印が付く', async () => {
+    await createLedger();
+    const { db, rescue } = await open();
+    await settled();
+    expect(rescue.lost).toBe(false);
+    expect(mark()).toBeNull();
+    await db.journalEntries.put(entry('e2') as never);
+    await until(() => mark() === '1');
+    expect(rescue.lost).toBe(false);
+  });
+
+  test('印があるのに仕訳が無ければ知らせ、閉じるまで次の起動でも知らせる', async () => {
+    localStorage.setItem(MARK_KEY, '1');
+    await createLedger();
+    const first = await open();
+    await until(() => first.rescue.lost);
+    const second = await open();
+    await until(() => second.rescue.lost);
+    second.rescue.closeLost();
+    expect(second.rescue.lost).toBe(false);
+    expect(mark()).toBeNull();
+    await settled();
+    expect(second.rescue.lost).toBe(false);
+    const third = await open();
+    await settled();
+    expect(third.rescue.lost).toBe(false);
+  });
+
+  test('閉じる前に記帳していたら、閉じたときに印を付け直す', async () => {
+    localStorage.setItem(MARK_KEY, '1');
+    await createLedger();
+    const { db, rescue } = await open();
+    await until(() => rescue.lost);
+    await db.journalEntries.put(entry('e2') as never);
+    await settled();
+    expect(rescue.lost).toBe(true);
+    rescue.closeLost();
+    await until(() => mark() === '1');
+    expect(rescue.lost).toBe(false);
+  });
+
+  test('写しから戻した起動では知らせない', async () => {
+    setMarker(SET_MARKER);
+    await takeCopy();
+    await deleteLedger();
+    localStorage.setItem(MARK_KEY, '1');
+    const { rescue } = await open();
+    await settled();
+    expect(rescue.restored).toMatchObject({ entries: 1 });
+    expect(rescue.lost).toBe(false);
+  });
+
+  test('仕訳の無い写しから戻したときも、重ねて知らせず、次の起動でも知らせない', async () => {
+    await createLedger();
+    setMarker(SET_MARKER);
+    await takeCopy();
+    await deleteLedger();
+    localStorage.setItem(MARK_KEY, '1');
+    const first = await open();
+    await settled();
+    expect(first.rescue.restored).toMatchObject({ entries: 0 });
+    expect(first.rescue.lost).toBe(false);
+    first.db.close();
+    browser.locks.releaseAll();
+    const next = await open();
+    await settled();
+    expect(next.rescue.lost).toBe(false);
+  });
+
+  test('別の帳簿の写しを知らせるときは、重ねて知らせない', async () => {
+    setMarker(SET_MARKER);
+    await takeCopy();
+    await createLedger({
+      settings: [setting('rescueLedgerId', 'another')],
+      vendors: [{ id: 'v', name: 'x' }],
+    });
+    localStorage.setItem(MARK_KEY, '1');
+    const { rescue } = await open();
+    await settled();
+    expect(rescue.other).not.toBeNull();
+    expect(rescue.lost).toBe(false);
+  });
+
+  test('全データを削除すると印も消え、知らせない', async () => {
+    vi.stubGlobal('location', { ...window.location, reload: () => {} });
+    const first = await open();
+    await until(() => mark() === '1');
+    const { clearAllData } = await import('../lib/rescue-clear');
+    expect(await clearAllData({ clearStoredBackups: async () => {}, onfailure: () => {} })).toBe(
+      true,
+    );
+    expect(mark()).toBeNull();
+    first.db.close();
+    browser.locks.releaseAll();
+    await createLedger();
+    const next = await open();
+    await settled();
+    expect(next.rescue.lost).toBe(false);
+  });
+
+  test('localStorage を使えなければ、知らせず、起動は続く', async () => {
+    await createLedger();
+    const real = localStorage;
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => {
+        if (key === MARK_KEY) {
+          throw new DOMException('refused', 'SecurityError');
+        }
+        return real.getItem(key);
+      },
+      setItem: () => {
+        throw new DOMException('refused', 'SecurityError');
+      },
+      removeItem: () => {
+        throw new DOMException('refused', 'SecurityError');
+      },
+    });
+    const { db, rescue } = await open();
+    await db.journalEntries.put(entry('e2') as never);
+    await settled();
+    expect(rescue.lost).toBe(false);
+    rescue.closeLost();
+    await settled();
+    expect(rescue.lost).toBe(false);
+    // 後始末が localStorage を使うので、先に戻す。
+    vi.unstubAllGlobals();
   });
 });

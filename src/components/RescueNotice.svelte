@@ -12,10 +12,14 @@
   let failure = $state('');
 
   const active = $derived(
-    rescue.copying === 'active' && !rescue.activeClosed && rescue.restored === null,
+    rescue.copying === 'active' && !rescue.activeClosed && rescue.restored === null && !rescue.lost,
   );
   const visible = $derived(
-    active || rescue.copying === 'blocked' || rescue.restored !== null || rescue.other !== null,
+    active ||
+      rescue.copying === 'blocked' ||
+      rescue.restored !== null ||
+      rescue.other !== null ||
+      rescue.lost,
   );
 
   function formatTime(time: number): string {
@@ -76,6 +80,24 @@
     data-testid="rescue-notice"
     class="print:hidden container mx-auto max-w-5xl px-4 md:px-8 pt-4 space-y-2 text-xs"
   >
+    {#if rescue.lost}
+      <div
+        data-rescue="lost"
+        class="flex flex-wrap items-center justify-between gap-3 border border-destructive/50 rounded-lg px-3 py-2 bg-card text-card-foreground"
+      >
+        <p class="text-destructive">{m.rescue_lost()}</p>
+        <div class="flex flex-wrap items-center gap-4">
+          {@render backupLink()}
+          <button
+            type="button"
+            class="text-primary hover:underline py-2 -my-2"
+            onclick={() => rescue.closeLost()}
+          >
+            {m.common_close()}
+          </button>
+        </div>
+      </div>
+    {/if}
     {#if rescue.restored !== null}
       <div
         data-rescue="restored"
@@ -159,7 +181,14 @@
         data-rescue="active"
         class="flex flex-wrap items-center justify-between gap-3 border rounded-lg px-3 py-2 bg-card text-card-foreground"
       >
-        <p class="text-muted-foreground">{m.rescue_active()}</p>
+        <div class="space-y-1">
+          <p class="text-muted-foreground">{m.rescue_active()}</p>
+          {#if rescue.unreadPhotos > 0}
+            <p class="text-destructive">
+              {m.rescue_active_photos({ count: rescue.unreadPhotos })}
+            </p>
+          {/if}
+        </div>
         <div class="flex flex-wrap items-center gap-4">
           {@render backupLink()}
           <button

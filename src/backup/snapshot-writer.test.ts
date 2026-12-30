@@ -195,3 +195,32 @@ describe('pruneSnapshots', () => {
     expect(removed.every((p) => p.startsWith(SNAPSHOT_DIR))).toBe(true);
   });
 });
+
+describe('writeLooseBackup の読めない写真', () => {
+  const unread = (id: string, sha256: string): AttachmentSource => ({
+    id,
+    sha256,
+    bytes: 1,
+    data: null,
+  });
+  const refIds = (files: Map<string, Uint8Array>, path: string) =>
+    (readJson(files, path).attachments as { id: string }[]).map((ref) => ref.id);
+
+  test('保存先にあれば参照を残し、無ければ参照せずに id を返す', async () => {
+    const { adapter, files } = fakeAdapter({ [ATTACHMENT_DIR]: [A] });
+    const r = await writeLooseBackup(adapter, payload, sources(unread('x', A), unread('y', B)));
+    expect(r.unreadable).toEqual(['y']);
+    expect(refIds(files, r.snapshotPath)).toEqual(['x']);
+  });
+
+  test('同じ写真が後から書かれれば、参照を残す', async () => {
+    const { adapter, files } = fakeAdapter();
+    const r = await writeLooseBackup(
+      adapter,
+      payload,
+      sources(unread('x', A), att('readable', A, 1)),
+    );
+    expect(r.unreadable).toEqual([]);
+    expect(refIds(files, r.snapshotPath)).toEqual(['readable', 'x']);
+  });
+});
