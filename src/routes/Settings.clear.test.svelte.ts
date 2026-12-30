@@ -2,12 +2,15 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { db } from '../db/db';
+import { setSetting } from '../lib/settings';
 import { m } from '../paraglide/messages';
 import { ACCOUNTS_2026 } from '../tax-schema/2026';
 import Settings from './Settings.svelte';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 const SLOW = { timeout: 20_000 };
+// onMount の読み込みが終わるまで待つための目印。最後に読む設定に入れる。
+const MOUNT_SENTINEL = 'ZZZ9';
 let container: HTMLElement;
 let instance: Record<string, unknown>;
 const reload = vi.fn();
@@ -16,11 +19,13 @@ beforeEach(async () => {
   await db.delete();
   await db.open();
   await db.accounts.bulkAdd(ACCOUNTS_2026);
+  await setSetting('homeOfficeAccountRatios', { [MOUNT_SENTINEL]: '0.30' });
   reload.mockReset();
   vi.stubGlobal('location', { ...window.location, reload });
   container = document.createElement('div');
   document.body.appendChild(container);
   instance = mount(Settings, { target: container, props: {} });
+  await vi.waitFor(() => expect(container.textContent).toContain(MOUNT_SENTINEL), SLOW);
 });
 
 afterEach(async () => {
