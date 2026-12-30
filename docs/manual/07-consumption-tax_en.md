@@ -62,7 +62,7 @@ Under the invoice system (started 2023/10), the **input tax credit ratio** for *
 
 > Purchases **with** a qualified invoice are always 100% creditable (assuming conditions met). The transitional measure applies only to "no qualified invoice" cases.
 >
-> Each journal line in aoiko is marked as qualified-invoice compliant or not (on [04. Receipt OCR](04-receipt-ocr_en.md) it is set when the registration-number field holds a T + 13-digit number; on CSV import you set it per row with the "Qualified" checkbox, off by default; manual entries and order imports are always not compliant and the screen offers no way to change it). Under general taxation, this mark together with the transaction date determines the applied credit ratio.
+> Each journal line in aoiko is marked as qualified-invoice compliant or not (on [04. Receipt OCR](04-receipt-ocr_en.md) it is set when the registration-number field holds a T + 13-digit number; on CSV import you set it per row with the "Qualified" checkbox, off by default; in manual entry, a debit line that affects the consumption tax of a taxable business using the standard method asks, and it is set when you choose "Received" or the reason for a payment that needs no invoice (the reason is kept in the memo of that line; when you record a refund in simple input, it asks about the invoice of the purchase); order imports are always not compliant and the screen offers no way to change it). Under general taxation, this mark together with the transaction date determines the applied credit ratio.
 
 ## 4. Operation in aoiko
 

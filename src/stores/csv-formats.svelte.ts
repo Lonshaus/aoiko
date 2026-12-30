@@ -1,5 +1,6 @@
 import { liveQuery, type Subscription } from 'dexie';
 import { db } from '../db/db';
+import { describeStorageError } from '../lib/storage-error';
 import { BUILTIN_DEFINITIONS } from '../parsers';
 import {
   resolveFormats,
@@ -39,7 +40,7 @@ class CsvFormatsStore {
     this.subscription = liveQuery(() => this.read()).subscribe({
       next: (snapshot) => this.apply(snapshot),
       error: (e: unknown) => {
-        this.error = e instanceof Error ? e.message : String(e);
+        this.error = describeStorageError(e);
         this.markReady();
         this.notify();
       },

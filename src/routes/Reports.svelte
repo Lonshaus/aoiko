@@ -1182,6 +1182,16 @@
   }
 
   const lockMethodOptions = $derived(taxRegistration === 'tax-free' ? [] : (consumptionTax ?? []));
+  // 保留中の項目は集計に入らないので、申告済みにする前に件数を知らせる
+  const pendingRowsInYear = $derived(
+    ledger.pendingItems.filter((item) => item.date.startsWith(`${year}-`)),
+  );
+  const pendingInYear = $derived(
+    pendingRowsInYear.filter((item) => item.type === 'undecided').length,
+  );
+  const unregisteredInYear = $derived(
+    pendingRowsInYear.filter((item) => item.type === 'assetRegistration').length,
+  );
   function askLock() {
     lockMethod = consumptionTax ? (bestMethod(consumptionTax) ?? '') : '';
     confirmingLock = true;
@@ -3460,6 +3470,16 @@
         {m.reports_lock_confirm_desc({ year })}
       </AlertDialog.Description>
     </AlertDialog.Header>
+    {#if pendingInYear > 0}
+      <p class="text-sm text-warning" data-testid="lock-pending-items">
+        {m.reports_lock_pending_items({ year, count: pendingInYear })}
+      </p>
+    {/if}
+    {#if unregisteredInYear > 0}
+      <p class="text-sm text-warning" data-testid="lock-pending-assets">
+        {m.reports_lock_pending_assets({ year, count: unregisteredInYear })}
+      </p>
+    {/if}
     {#if lockMethodOptions.length > 0}
       <label class="block text-sm">
         <span class="text-xs text-muted-foreground">{m.reports_lock_filed_method_label()}</span>

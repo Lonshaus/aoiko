@@ -5,7 +5,7 @@ import { readStoredAmount } from '../lib/amount-input';
 import { newId } from '../lib/id';
 import { countsTowardTotals } from './journal';
 import { assertYearsWritable, markConfirmedWrite } from './year-lock';
-import type { JournalLine } from '../db/types';
+import type { EntrySource, JournalLine } from '../db/types';
 import type { ParsedTransaction } from '../parsers/types';
 import { isFingerprintCurrent, type FormatFingerprint } from '../parsers/_declarative/resolve';
 import { m } from '../paraglide/messages';
@@ -184,16 +184,25 @@ export async function commitImport(
 function amountKey(amount: string): string {
   return readStoredAmount(amount)?.toFixed() ?? amount;
 }
-// 期間が重複する明細ファイル（例：「1〜3月」と「2〜4月」を別々にダウンロード）を
-// 二重計上しないよう、既存の CSV 由来仕訳と (日付・既知側科目・側・金額) でゆるく突き合わせる。
+// 重複の相手。csv は過去のインポート、entry はそれ以外で記帳した仕訳
+export type OverlapKind = 'csv' | 'entry';
+// 期首・繰越・貸倒の繰戻しは、明細に出る取引ではない
+const NOT_ON_STATEMENTS: ReadonlySet<EntrySource> = new Set([
+  'opening',
+  'carryover',
+  'badDebtReversal',
+]);
+// 期間が重複する明細ファイル（例：「1〜3月」と「2〜4月」を別々にダウンロード）や、手で記帳した
+// 取引の二重計上を防ぐため、既存の仕訳と (日付・既知側科目・側・金額) でゆるく突き合わせる。
 // 全ファイル SHA-256 では中身が 1 行違うだけで別ファイル扱いになり重複を防げないため補完する。
 // 多重集合として数えるので、同日同額の真の取引 2 件のうち既存が 1 件なら 1 件だけを候補にする。
-// ハードブロックはしない（同額取引の誤検知回避）。戻り値は重複候補の行インデックス集合。
+// ハードブロックはしない（同額取引の誤検知回避）。戻り値は重複候補の行インデックスと相手の種類。
 export async function findOverlappingRows(
   transactions: Pick<ParsedTransaction, 'date' | 'amount' | 'side'>[],
   knownAccountCode: string,
-): Promise<Set<number>> {
-  const flagged = new Set<number>();
+  knownSubAccountId = '',
+): Promise<Map<number, OverlapKind>> {
+  const flagged = new Map<number, OverlapKind>();
   if (transactions.length === 0) {
     return flagged;
   }
@@ -203,24 +212,36 @@ export async function findOverlappingRows(
   }
   const entryIds = [...new Set(lines.map((l) => l.entryId))];
   const entries = await db.journalEntries.where('id').anyOf(entryIds).toArray();
-  const csvEntryById = new Map(
-    entries.filter((e) => e.source === 'csv' && countsTowardTotals(e)).map((e) => [e.id, e]),
+  // 請求書の発行は売上を立てた仕訳で、入金は別の仕訳になる
+  const issued = new Set((await db.invoices.toArray()).map((invoice) => invoice.journalEntryId));
+  const entryById = new Map(
+    entries
+      .filter((e) => countsTowardTotals(e) && !NOT_ON_STATEMENTS.has(e.source) && !issued.has(e.id))
+      .map((e) => [e.id, e]),
   );
-  const counts = new Map<string, number>();
+  const counts: Record<OverlapKind, Map<string, number>> = { csv: new Map(), entry: new Map() };
   for (const l of lines) {
-    const e = csvEntryById.get(l.entryId);
+    const e = entryById.get(l.entryId);
     if (!e) {
       continue;
     }
+    // 別の補助科目と分かっている明細だけを外す。どちらかが未指定なら同じ口座かもしれない
+    if (knownSubAccountId && l.subAccountId && l.subAccountId !== knownSubAccountId) {
+      continue;
+    }
+    const kind = e.source === 'csv' ? 'csv' : 'entry';
     const key = `${e.date}|${l.side}|${amountKey(l.amount)}`;
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+    counts[kind].set(key, (counts[kind].get(key) ?? 0) + 1);
   }
   transactions.forEach((tx, i) => {
     const key = `${tx.date}|${tx.side}|${amountKey(tx.amount)}`;
-    const remaining = counts.get(key) ?? 0;
-    if (remaining > 0) {
-      flagged.add(i);
-      counts.set(key, remaining - 1);
+    for (const kind of ['csv', 'entry'] as const) {
+      const remaining = counts[kind].get(key) ?? 0;
+      if (remaining > 0) {
+        flagged.set(i, kind);
+        counts[kind].set(key, remaining - 1);
+        return;
+      }
     }
   });
   return flagged;

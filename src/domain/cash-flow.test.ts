@@ -79,6 +79,18 @@ describe('addArApEntry / recordPayment', () => {
     expect(updated!.paidAmount).toBe('20000');
   });
 
+  test('同時に記録した入金は、どちらも残る', async () => {
+    await addArApEntry({
+      type: 'receivable',
+      description: 'A社',
+      dueDate: '2026-08-01',
+      originalAmount: '50000',
+    });
+    const row = (await db.arApEntries.toArray())[0]!;
+    await Promise.all([recordPayment(row.id, '10000'), recordPayment(row.id, '20000')]);
+    expect((await db.arApEntries.get(row.id))!.paidAmount).toBe('30000');
+  });
+
   test('残高を超える入金は例外を投げる', async () => {
     await addArApEntry({
       type: 'payable',

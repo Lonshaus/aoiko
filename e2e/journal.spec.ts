@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
-import { acceptDisclaimer, setProcessingYear } from './helpers';
+import { acceptDisclaimer, setProcessingYear, useDetailedForm } from './helpers';
 // 仕訳の新規作成 → 直近一覧に反映までのゴールデンパス。
 test('新規仕訳作成 → 直近一覧に表示される', async ({ page }) => {
   await page.goto('/');
   await acceptDisclaimer(page);
   await setProcessingYear(page, 2026);
+  await useDetailedForm(page);
   // 仕訳日は、処理年度の既定（2026 年）に含まれる固定日にする。
   const today = '2026-06-30';
   await page.locator('input[type="date"]').first().fill(today);
@@ -25,6 +26,7 @@ test('新規仕訳作成 → 直近一覧に表示される', async ({ page }) =
 test('借方の金額を 1 文字ずつ打つと、貸方へ全桁が写る', async ({ page }) => {
   await page.goto('/');
   await acceptDisclaimer(page);
+  await useDetailedForm(page);
 
   await page.getByPlaceholder('金額').nth(0).pressSequentially('1234');
 
@@ -46,8 +48,14 @@ for (const locale of ['ja', 'zh-TW', 'en']) {
             const open = indexedDB.open('aoiko');
             open.onerror = () => reject(open.error);
             open.onsuccess = () => {
-              const tx = open.result.transaction('inventoryItems', 'readwrite');
+              const tx = open.result.transaction(['inventoryItems', 'settings'], 'readwrite');
               tx.objectStore('inventoryItems').put({ id: 'long-item', name });
+              // 仕入（5020）は、仕入があると回答した帳簿で選べる
+              tx.objectStore('settings').put({
+                key: 'accountProfile',
+                value: { industries: [], stock: true },
+                updatedAt: 1,
+              });
               tx.oncomplete = () => {
                 open.result.close();
                 resolve();
@@ -58,6 +66,7 @@ for (const locale of ['ja', 'zh-TW', 'en']) {
         '長い商品名'.repeat(8),
       );
       await page.reload();
+      await useDetailedForm(page);
       await page.locator('form select[required]').nth(0).selectOption('5020');
       await page.locator('form select[required]').nth(1).selectOption('4110');
       await expect(page.locator('form input[name$="-home-office-ratio-0"]')).toHaveCount(2);
@@ -83,6 +92,7 @@ test('全角数字で入力した金額は半角の標準の形で保存され�
   test.skip(browserName === 'firefox', '全角数字を number 欄の値として受け取らない');
   await page.goto('/');
   await acceptDisclaimer(page);
+  await useDetailedForm(page);
 
   const today = new Date().toISOString().slice(0, 10);
   await page.locator('input[type="date"]').first().fill(today);

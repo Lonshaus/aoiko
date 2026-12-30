@@ -72,7 +72,7 @@ aoiko records a **file hash** (fingerprint of file contents). If you try to impo
 
 This prevents accidental duplicate imports. After this error, choosing the same file again reads it again.
 
-> A re-downloaded CSV for the same period has the same hash and is caught by this check. CSVs with partially overlapping date ranges (e.g. last month-end to this month-end vs. this month) have different hashes, so instead each row is matched against existing CSV-derived entries by (date, account, debit/credit side, amount), and likely duplicates are auto-marked as **"Skip"** (a notice at the top shows the count). A genuine separate transaction with the same date and amount can be flagged by mistake — review the skipped rows and untick **"Skip"** on any that are real.
+> A re-downloaded CSV for the same period has the same hash and is caught by this check. CSVs with partially overlapping date ranges (e.g. last month-end to this month-end vs. this month) have different hashes, so instead each row is matched against existing entries by (date, account, debit/credit side, amount), and likely duplicates are auto-marked as **"Skip"**. Rows are matched against entries imported from CSV earlier and against entries recorded by hand, by reading a receipt and so on (reversed entries, issued invoices, opening and carry-over entries and the like are left out). A matching row shows "May duplicate a previous import" or "May duplicate a recorded entry", and the top of the screen shows the count of each. A genuine separate transaction with the same date and amount can be flagged by mistake — review the skipped rows and untick **"Skip"** on any that are real.
 
 ### 3-3. Step 3: choose the counterpart account for each row
 
@@ -81,7 +81,7 @@ Each CSV row appears as a **candidate** in the table. Per row:
 | Column | What |
 |---|---|
 | Date / Description / Amount | Read from CSV |
-| Counterpart account | The other side of the entry (you choose). If the account has subaccounts, a subaccount picker appears below it |
+| Counterpart account | The other side of the entry (you choose). "Find" beside it searches accounts from words ([02. § 1-11](02-journal_en.md#1-11-finding-an-account)). If the account has subaccounts, a subaccount picker appears below it |
 | Tax | Choose Out of scope / Reduced 8% / Standard 10%. Taxable rows also show a "Qualified" checkbox |
 | Skip | Tick to exclude this row from the import |
 
@@ -132,9 +132,21 @@ If you set up a Gemini API key or an OpenAI-compatible endpoint in [01. Initial 
 - Rows whose **counterpart account is still empty** (skipped rows and rows a regex rule could not decide excluded) are sent to the AI, which proposes a counterpart account
 - Badges **"AI↑"** / **"AI↓"** indicate confidence
 
-> - **What's sent**: CSV row text (amount, description) + list of accounts
+> - **What's sent**: the description and amount of each row, a question worded according to whether money was received, paid and so on, and the candidate counterpart accounts (code, name, description and examples). The account code of the import source is not sent
+> - **Accounts sent**: accounts hidden by your account display settings are still candidates. Accounts whose "Active" box you switched off by hand are not
 > - **Where it goes**: the selected engine (`generativelanguage.googleapis.com` for Gemini, your baseURL for local)
 > - **Confirmation**: a pre-send dialog is shown for cloud engines (with a "Don't ask again" option)
+
+#### How much is sent at a time, and failed rows
+
+- An AI such as Gemini or an OpenAI-compatible engine is asked 40 rows at a time. The time limit of one request is 120 seconds
+<!-- only:apple -->
+- Apple Intelligence handles one row at a time. The time limit of one row is 30 seconds. If the work on a row that timed out does not finish, the remaining rows are not classified and count as failed
+<!-- /only -->
+- A row whose description is over 500 characters is not sent. The result shows "N not sent (description over 500 characters)"
+- When a request times out or the connection fails, its rows keep an empty counterpart account, and "N failed (request error)" and the reason are shown. Rows of money received and rows of money paid are asked separately. Within each, after two failures in a row other than time-outs, the remaining rows are not sent and count as failed. After a time-out, the next rows are still sent. If the first request shows that the API key or the destination is wrong, it stops there
+- For failed rows, choose the counterpart account by hand, or fix the cause and press "**Fill missing accounts with AI**" again. Only rows whose counterpart account is empty are sent again
+- A time-out does not take back data already sent to an external AI
 
 Leaving AI off is fine — you just see more "no badge" rows that you fill in by hand.
 
@@ -145,11 +157,13 @@ AI classification can take from a few seconds to several tens of seconds. In the
 - While it runs, a round mark appears next to **"Import"** in the navigation: yellow while it runs, blue when it finishes, and red if it fails. When the screen is narrow and the navigation is folded into a menu button, the button shows the mark too (if there are several, only one is shown, in the order red, blue, yellow). Opening the menu also shows the state in words: **"Analyzing"**, **"Ready to review"**, or **"Failed"**. A notice also appears at the bottom of the screen; select it to return to the Import screen. The notice disappears after a few seconds, but the mark stays until you open the Import screen
 - When you return, the loaded rows, the counter accounts you chose so far, and the AI suggestions are still there. They are kept until you import them or discard them with **"Cancel"**
 - Reloading the page, or closing the tab or app, loses the loaded rows and the accounts you chose (a confirmation appears when you try to close)
-- Only one analysis runs at a time. While any of Receipts, Orders, or the AI classification on the CSV import screen is analyzing, the analyze buttons on the other screens are disabled and show "Another analysis is already running, so this one can't start."
+- Only one analysis runs at a time. While any of Receipts, Orders, the AI classification on the CSV import screen, or "Ask AI for suggestions" in simple input is analyzing, the analyze buttons on the other screens are disabled and show "Another analysis is already running, so this one can't start."
 - While classifying, you cannot change the import source or choose another CSV file. This keeps the suggestions from being written into the wrong rows
-- **"Stop analysis"** cancels it, and the suggestions of a cancelled classification are not used. Most engines stop right away
+- **"Stop analysis"** cancels it. Suggestions for rows that came back before you cancelled stay filled in, and the other rows get none. Most engines stop right away
 <!-- only:apple -->
-- Apple Intelligence cannot be interrupted. After you cancel, "**Stopping…**" stays on screen until the processing ends, and then you can start the next analysis
+- Apple Intelligence cannot stop processing it has already started. What happens after you cancel depends on the device
+  - If "**Stopping…**" stays on screen, the app is waiting for the rows being processed (up to 10) to finish, which takes about 2 minutes at most. Those rows get no suggestions. You can start the next analysis once they are done
+  - If the cancel completes right away, you can start the next analysis right away. An analysis that uses Apple Intelligence does not move forward until the cancelled processing has ended on the device
 <!-- /only -->
 - Cancelling does not take back data that has already been sent to an external AI
 

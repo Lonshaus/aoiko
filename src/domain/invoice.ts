@@ -284,28 +284,42 @@ export async function issueInvoice(invoice: Invoice, prefix: string): Promise<In
 // 発行済み文書の取消：journal.ts の打消し仕訳方式を踏襲し、削除して作り直すのではなく
 // 打消し仕訳を生成する。既に入金記録がある請求書は消込整合性が崩れるため取消不可。
 export async function voidInvoice(invoiceId: string): Promise<void> {
-  const invoice = await db.invoices.get(invoiceId);
-  if (!invoice) {
-    throw new InvoiceError(m.error_invoice_not_found());
-  }
-  if (invoice.status !== 'issued') {
-    throw new InvoiceError(m.error_invoice_issued_only_cancel());
-  }
+  await db.transaction(
+    'rw',
+    [
+      db.journalEntries,
+      db.journalLines,
+      db.arApEntries,
+      db.invoices,
+      db.reportSnapshots,
+      db.pendingItems,
+      db.fixedAssets,
+    ],
+    async () => {
+      const invoice = await db.invoices.get(invoiceId);
+      if (!invoice) {
+        throw new InvoiceError(m.error_invoice_not_found());
+      }
+      if (invoice.status !== 'issued') {
+        throw new InvoiceError(m.error_invoice_issued_only_cancel());
+      }
 
-  if (invoice.arApEntryId) {
-    const arApEntry = await db.arApEntries.get(invoice.arApEntryId);
-    if (arApEntry && D(arApEntry.paidAmount).greaterThan(0)) {
-      throw new InvoiceError(m.error_invoice_has_payment());
-    }
-  }
+      if (invoice.arApEntryId) {
+        const arApEntry = await db.arApEntries.get(invoice.arApEntryId);
+        if (arApEntry && D(arApEntry.paidAmount).greaterThan(0)) {
+          throw new InvoiceError(m.error_invoice_has_payment());
+        }
+      }
 
-  if (invoice.journalEntryId) {
-    await reverseEntry(invoice.journalEntryId);
-  }
-  if (invoice.arApEntryId) {
-    await db.arApEntries.delete(invoice.arApEntryId);
-  }
-  await db.invoices.update(invoiceId, { status: 'voided', voidedAt: Date.now() });
+      if (invoice.journalEntryId) {
+        await reverseEntry(invoice.journalEntryId);
+      }
+      if (invoice.arApEntryId) {
+        await db.arApEntries.delete(invoice.arApEntryId);
+      }
+      await db.invoices.update(invoiceId, { status: 'voided', voidedAt: Date.now() });
+    },
+  );
 }
 // 見積書 → 請求書のワンクリック変換：明細をコピーした新規請求書の下書きを作成する。
 export function convertQuoteToInvoiceDraft(quote: Invoice, date: string): Invoice {

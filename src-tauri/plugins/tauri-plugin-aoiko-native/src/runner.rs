@@ -2905,6 +2905,11 @@ mod tests {
             "recognition" => include_str!("../ios/Sources/AoikoNativePlugin/TextRecognition.swift"),
             "hold" => include_str!("../ios/Sources/AoikoNativePlugin/RunnerHold.swift"),
             "plugin" => include_str!("../ios/Sources/AoikoNativePlugin/AoikoNativePlugin.swift"),
+            "classify" => include_str!("../ios/Sources/AoikoNativePlugin/ClassifyLoop.swift"),
+            "intelligence" => {
+                include_str!("../ios/Sources/AoikoNativePlugin/AppleIntelligence.swift")
+            }
+            "concurrency" => include_str!("../ios/Sources/AoikoNativePlugin/Concurrency.swift"),
             _ => include_str!("../ios/Sources/AoikoNativePlugin/AppState.swift"),
         }
     }
@@ -3085,7 +3090,16 @@ mod tests {
 
     #[test]
     fn new_swift_files_never_log() {
-        for name in ["runner", "background", "state", "recognition", "hold"] {
+        for name in [
+            "runner",
+            "background",
+            "state",
+            "recognition",
+            "hold",
+            "classify",
+            "intelligence",
+            "concurrency",
+        ] {
             let source = swift(name);
             for banned in [
                 "print(",

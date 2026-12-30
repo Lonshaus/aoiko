@@ -21,6 +21,7 @@
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
   import { allowFiledYearWriteInThisTransaction } from '../db/filed-year-guard';
   import { ledger } from '../stores/ledger.svelte';
+  import { withCurrentAccount } from '../domain/account-groups';
   import { analysis } from '../stores/analysis.svelte';
   import { receiptDraft, type PreparedReceipt } from '../stores/receipt-draft.svelte';
   import type { JournalLine } from '../db/types';
@@ -28,6 +29,9 @@
   import DiscardCandidatesDialog from '../components/DiscardCandidatesDialog.svelte';
   import { escapeHtml } from '../lib/html-escape';
   import { m } from '../paraglide/messages';
+  import AccountFinder from '../components/AccountFinder.svelte';
+  import AccountFinderButton from '../components/AccountFinderButton.svelte';
+  import type { FinderTarget } from '../components/account-finder';
   import FilePicker from '../components/FilePicker.svelte';
 
   const draft = receiptDraft;
@@ -55,6 +59,7 @@
   let pendingInput: HTMLInputElement | null = null;
 
   const accountGroups = $derived(ledger.groupedAccounts());
+  let finding = $state.raw<FinderTarget | null>(null);
   // この画面専用の選択（Settings の aiEngine とは別軸）。
   let receiptMethod = $state<ReceiptMethod>('ai');
   // 保存値の型は AiEngine だが、実データは他環境の復元・旧バージョンの残留等で
@@ -84,6 +89,10 @@
       }
     }
   });
+
+  function findAccount(opener: HTMLElement, field: string, onpick: (code: string) => void) {
+    finding = { opener, field, accounts: () => ledger.selectableFor('business'), onpick };
+  }
 
   async function loadEngineSettings() {
     aiEngineInUse = (await getSetting('aiEngine')) ?? 'gemini';
@@ -640,38 +649,62 @@
       {/if}
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-border/50">
-        <label class="block">
-          <span class="text-xs text-muted-foreground">{m.receipt_label_counterpart()}</span>
-          <select
-            bind:value={draft.counterpartAccount}
-            name="receiptCounterpartAccount"
-            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
-          >
-            {#each accountGroups as group (group.category)}
-              <optgroup label={group.label}>
-                {#each group.items as a (a.code)}
-                  <option value={a.code}>{a.code} {a.name}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          </select>
-        </label>
-        <label class="block">
-          <span class="text-xs text-muted-foreground">{m.receipt_label_known_account()}</span>
-          <select
-            bind:value={draft.knownAccount}
-            name="receiptKnownAccount"
-            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
-          >
-            {#each accountGroups as group (group.category)}
-              <optgroup label={group.label}>
-                {#each group.items as a (a.code)}
-                  <option value={a.code}>{a.code} {a.name}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          </select>
-        </label>
+        <div class="flex items-end gap-2">
+          <label class="block min-w-0 flex-1">
+            <span class="text-xs text-muted-foreground">{m.receipt_label_counterpart()}</span>
+            <select
+              bind:value={draft.counterpartAccount}
+              name="receiptCounterpartAccount"
+              class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+            >
+              {#each withCurrentAccount(accountGroups, draft.counterpartAccount, ledger.allAccounts) as group (group.category)}
+                <optgroup label={group.label}>
+                  {#each group.items as a (a.code)}
+                    <option value={a.code}>{a.code} {a.name}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+          </label>
+          <AccountFinderButton
+            field={m.receipt_label_counterpart()}
+            onopen={(opener) =>
+              findAccount(
+                opener,
+                m.receipt_label_counterpart(),
+                (code) => (draft.counterpartAccount = code),
+              )}
+            class="h-[42px]"
+          />
+        </div>
+        <div class="flex items-end gap-2">
+          <label class="block min-w-0 flex-1">
+            <span class="text-xs text-muted-foreground">{m.receipt_label_known_account()}</span>
+            <select
+              bind:value={draft.knownAccount}
+              name="receiptKnownAccount"
+              class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+            >
+              {#each withCurrentAccount(accountGroups, draft.knownAccount, ledger.allAccounts) as group (group.category)}
+                <optgroup label={group.label}>
+                  {#each group.items as a (a.code)}
+                    <option value={a.code}>{a.code} {a.name}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+          </label>
+          <AccountFinderButton
+            field={m.receipt_label_known_account()}
+            onopen={(opener) =>
+              findAccount(
+                opener,
+                m.receipt_label_known_account(),
+                (code) => (draft.knownAccount = code),
+              )}
+            class="h-[42px]"
+          />
+        </div>
       </div>
 
       <div class="flex justify-end gap-2">
@@ -726,3 +759,5 @@
   onconfirm={onAttachmentConfirm}
   oncancel={onAttachmentCancel}
 />
+
+<AccountFinder target={finding} onclose={() => (finding = null)} />

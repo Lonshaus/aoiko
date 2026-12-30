@@ -1,39 +1,58 @@
 <script lang="ts">
-  import { clearUnsavedGuard, setUnsavedGuard } from '../router.svelte';
+  import type { Snippet } from 'svelte';
+  import { clearUnsavedGuard, link, setUnsavedGuard } from '../router.svelte';
+  import { stashSettingsTarget } from '../lib/settings-target';
+  import {
+    applyFrequentItem,
+    emptyLine,
+    emptyUnofferedLines,
+    itemFitsMode,
+    type AppliedItem,
+    type DraftLine,
+  } from '../domain/frequent-items';
+  import { withCurrentAccount } from '../domain/account-groups';
   import { db } from '../db';
-  import { validateLines } from '../domain/journal';
-  import { expandHomeOffice, type SplittableLine } from '../domain/home-office';
+  import { buildManualEntry, saveManualEntry } from '../domain/manual-entry';
+  import {
+    inclusiveTotal,
+    INVOICE_FREE_REASONS,
+    lineInvoice,
+    type InvoiceAnswer,
+    type InvoiceFreeReason,
+    type InvoiceQuestionContext,
+    type LineInvoice,
+  } from '../domain/invoice-answer';
   import { AttachmentInvalidTypeError, buildAttachmentRecord } from '../domain/attachments';
-  import { AmountTooLargeError, D, formatJPY, toAmountString, toIndexable } from '../lib/decimal';
+  import { AmountTooLargeError, D, formatJPY } from '../lib/decimal';
   import { amountInputError, normalizeAmountInput, parseAmountInput } from '../lib/amount-input';
   import { todayISO } from '../lib/date';
   import { assignInputString } from '../lib/number-input';
-  import { newId } from '../lib/id';
-  import { formatBytesOverLimit, MAX_IMAGE_BYTES } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
-  import { getSetting, setSetting } from '../lib/settings';
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
-  import { allowFiledYearWriteInThisTransaction } from '../db/filed-year-guard';
   import { badDebtReserveEvaluations } from '../tax-schema/2026/bad-debt-reserve';
   import { ledger } from '../stores/ledger.svelte';
-  import ConfirmDialog from '../components/ConfirmDialog.svelte';
+  import AttachmentStaging from '../components/AttachmentStaging.svelte';
+  import {
+    describeHanded,
+    differsFromHanded,
+    pickAccount,
+    stateFromDraft,
+    summarize,
+  } from '../domain/hand-over';
+  import { ratioStepBase } from '../domain/home-office';
+  import type { SimpleState } from '../domain/simple-entry';
+  import { invoiceChoiceLabel, lineText, summaryText } from '../components/simple-entry/labels';
+  import {
+    entryDraft,
+    releasePhotos,
+    type EntryDraft,
+    type StagedPhoto,
+  } from '../stores/entry-draft.svelte';
+  import AccountFinder from '../components/AccountFinder.svelte';
+  import AccountFinderButton from '../components/AccountFinderButton.svelte';
+  import type { FinderTarget } from '../components/account-finder';
   import { m } from '../paraglide/messages';
-  import type { IncomeType, InputUsageCategory, JournalLine, TaxCategory } from '../db/types';
-  import FilePicker from '../components/FilePicker.svelte';
-
-  type DraftLine = {
-    id: string;
-    accountCode: string;
-    subAccountId: string;
-    amount: string;
-    taxRate: number;
-    taxIncluded: boolean;
-    homeOfficeRatio: string; // '' = 未設定 (=100%), '0.30' 等
-    taxCategory: '' | TaxCategory; // '' = 科目の既定値を使用
-    inputUsageCategory: '' | InputUsageCategory; // '' = taxableOnly 扱い
-    itemId: string; // 簡易在庫管理。仕入・売上科目でのみ意味を持つ
-    quantity: string;
-  };
+  import type { IncomeType, InputUsageCategory, TaxCategory } from '../db/types';
   // 簡易在庫管理の対象科目（仕入・売上高）。不動産用の複製科目は対象外
   // （不動産所得に在庫の概念は無い）。
   const INVENTORY_TRACKED_ACCOUNTS = new Set(['5020', '4110']);
@@ -58,26 +77,26 @@
     { value: 'badDebt', label: () => m.journal_tax_category_bad_debt() },
     { value: 'badDebtRecovery', label: () => m.journal_tax_category_bad_debt_recovery() },
   ];
+  const INVOICE_REASON_LABELS: Record<InvoiceFreeReason, () => string> = {
+    transport: () => m.journal_invoice_transport(),
+    vending: () => m.journal_invoice_vending(),
+    post: () => m.journal_invoice_post(),
+  };
+  const isReason = (choice: string): choice is InvoiceFreeReason => choice in INVOICE_FREE_REASONS;
   const USAGE_CATEGORY_OPTIONS: Array<{ value: '' | InputUsageCategory; label: () => string }> = [
     { value: '', label: () => m.journal_usage_category_taxable_only() },
     { value: 'common', label: () => m.journal_usage_category_common() },
     { value: 'nonTaxableOnly', label: () => m.journal_usage_category_non_taxable_only() },
   ];
 
+  interface Props {
+    // 入力方法の切り替え。見出しの横に出す
+    switcher?: Snippet;
+  }
+
+  let { switcher }: Props = $props();
+
   const today = () => todayISO();
-  const emptyLine = (): DraftLine => ({
-    id: newId(),
-    accountCode: '',
-    subAccountId: '',
-    amount: '',
-    taxRate: 0,
-    taxIncluded: true,
-    homeOfficeRatio: '',
-    taxCategory: '',
-    inputUsageCategory: '',
-    itemId: '',
-    quantity: '',
-  });
   // emptyLine() と同じ内容か（id は無視）。未保存判定に使う
   const lineIsEmpty = (l: DraftLine): boolean =>
     l.accountCode === '' &&
@@ -89,39 +108,107 @@
     l.taxCategory === '' &&
     l.inputUsageCategory === '' &&
     l.itemId === '' &&
-    l.quantity === '';
+    l.quantity === '' &&
+    l.invoice === '';
   const linesPristine = (lines: DraftLine[]): boolean => {
     const first = lines[0];
     return lines.length === 1 && first !== undefined && lineIsEmpty(first);
   };
-
-  let date = $state(today());
-  let description = $state('');
-  let department = $state('');
+  // 簡易入力から引き継いだ内容は、開いたときに 1 回だけ受け取る
+  const initial = takeHandover();
+  // 引き継いだ内容を持つ間は true。記帳かクリアで、開いた直後の画面に戻す
+  let holdsHandover = initial !== null;
+  // 引き継いだ内容の日付は、空でも今日で埋めない
+  let date = $state(initial ? initial.date : today());
+  let description = $state(initial?.description ?? '');
+  let department = $state(initial?.department ?? '');
   // 証憑写真の添付。確認済みで送信待ちのファイル一覧。
-  let attachments = $state<{ id: string; file: File; previewUrl: string }[]>([]);
-  let attachmentError = $state('');
-  let attachmentConfirmOpen = $state(false);
-  let attachmentPreview = $state<string | null>(null);
-  let pendingAttachmentFile: File | null = null;
-  let pendingAttachmentInput: HTMLInputElement | null = null;
-  let debits = $state<DraftLine[]>([emptyLine()]);
-  let credits = $state<DraftLine[]>([emptyLine()]);
+  let attachments = $state<StagedPhoto[]>(initial?.attachments ?? []);
+  let pending = $state.raw(initial?.pending);
+  // 簡易入力から渡った内容。戻るときと、直した行を比べるときに使う
+  let origin = $state.raw(initial?.origin);
+  // 仕上がっていない内容は、記帳するか、クリアするか、戻るまで出したままにする
+  let summary = $state.raw(
+    initial?.origin ? summarize(initial.origin.state, ledger.entryContext()) : null,
+  );
+  let assetRegistration = $state(initial?.assetRegistration);
+  let debits = $state<DraftLine[]>(initial?.debits ?? [emptyLine()]);
+  let credits = $state<DraftLine[]>(initial?.credits ?? [emptyLine()]);
   // 借方の金額を自動で写した貸方の行。手で入力した行は上書きしない
-  let autoCreditId: string | null = null;
+  let autoCreditId: string | null = mirroredCredit(initial);
   let error = $state('');
   let saving = $state(false);
   // 事業/不動産の切替（セッション内のみ記憶、仕訳には保存しない）。
   // realEstateIncomeEnabled が false の間はトグル自体を表示しない。
-  let incomeType = $state<IncomeType>('business');
+  let incomeType = $state<IncomeType>(
+    ledger.realEstateIncomeEnabled ? (initial?.incomeType ?? 'business') : 'business',
+  );
+
+  function takeHandover(): EntryDraft | null {
+    const handover = entryDraft.take();
+    return handover !== null && 'draft' in handover ? handover.draft : null;
+  }
+  function mirroredCredit(draft: EntryDraft | null): string | null {
+    const [debit, ...moreDebits] = draft?.debits ?? [];
+    const [credit, ...moreCredits] = draft?.credits ?? [];
+    if (!debit || !credit || moreDebits.length > 0 || moreCredits.length > 0) {
+      return null;
+    }
+    return credit.amount === debit.amount ? credit.id : null;
+  }
+  // 入力方法を切り替えるときに呼ぶ。simple は簡易入力で表せる場合の状態
+  export function handover():
+    { type: 'empty' } | { type: 'carry'; draft: EntryDraft } | { type: 'discard' } {
+    // 日付だけを変えた入力も引き継ぐ
+    if (!isDirty && date === today()) {
+      return { type: 'empty' };
+    }
+    const draft: EntryDraft = {
+      date,
+      description,
+      department,
+      debits: $state.snapshot(debits),
+      credits: $state.snapshot(credits),
+      attachments: [...attachments],
+      assetRegistration,
+      pending,
+      invoiceTotal: carried && lineKey(debits) === carried.key ? carried.total : undefined,
+      origin,
+    };
+    const state: SimpleState | null = stateFromDraft(draft, ledger.entryContext());
+    return state === null ? { type: 'discard' } : { type: 'carry', draft };
+  }
 
   const accountGroups = $derived(ledger.groupedAccounts(incomeType));
+  let finding = $state.raw<FinderTarget | null>(null);
+  const fittingItems = $derived(
+    ledger.frequentItems.filter((i) => itemFitsMode(i, ledger.allAccounts, incomeType)),
+  );
+  let selectedItemId = $state('');
+  let appliedItem: AppliedItem | null = null;
 
   function onIncomeTypeChange(next: IncomeType) {
     incomeType = next;
-    for (const l of [...debits, ...credits]) {
-      l.accountCode = '';
-      l.subAccountId = '';
+    debits = emptyUnofferedLines(debits, ledger.allAccounts, next);
+    credits = emptyUnofferedLines(credits, ledger.allAccounts, next);
+    if (!fittingItems.some((i) => i.id === selectedItemId)) {
+      selectedItemId = '';
+    }
+  }
+
+  function onFrequentItemChange(id: string) {
+    selectedItemId = id;
+    const item = ledger.frequentItems.find((i) => i.id === id) ?? null;
+    const result = applyFrequentItem({ debits, credits, description }, item, appliedItem, {
+      chart: ledger.allAccounts,
+      ratios: ledger.homeOfficeRatios,
+    });
+    debits = result.debits;
+    credits = result.credits;
+    description = result.description;
+    appliedItem = result.applied;
+    if (result.mirrorCreditId !== undefined) {
+      autoCreditId = result.mirrorCreditId;
     }
   }
 
@@ -147,11 +234,45 @@
   const badDebtEvaluations = $derived(
     badDebtReserveEvaluations([...debits, ...credits].map((l) => l.accountCode)),
   );
+  const lineKey = (lines: readonly DraftLine[]) => lines.map((l) => l.amount).join();
+  // 簡易入力が手数料や購入額を基準に尋ねた答えは、借方の金額を変えない間は同じ基準で読む
+  let carried = $state.raw(
+    initial?.invoiceTotal
+      ? { total: initial.invoiceTotal, key: lineKey(initial.debits) }
+      : undefined,
+  );
+  const invoiceTotal = $derived(
+    carried && lineKey(debits) === carried.key ? carried.total : inclusiveTotal(debits),
+  );
+  const invoiceContext = $derived<InvoiceQuestionContext>({
+    ...ledger.invoiceSettings,
+    chart: ledger.allAccounts,
+    date,
+    total: invoiceTotal,
+  });
+  // 画面の表示と保存で同じ判定を使う。尋ねない行の答えは書き込まない
+  function savedInvoice(line: DraftLine, side: 'debit' | 'credit'): InvoiceAnswer {
+    return lineInvoice(line, side, invoiceContext)?.answer ?? '';
+  }
+  const textContext = $derived(ledger.entryContext());
+  const shownSummary = $derived(summary ? summaryText(summary, textContext) : null);
+  // 仕上がった内容を引き継いだときの行。今の行と違う間は、元の内容を行の下に出す
+  const handedLines = $derived(
+    origin?.complete
+      ? new Map([...origin.content.debits, ...origin.content.credits].map((l) => [l.id, l]))
+      : null,
+  );
+  function originalOf(line: DraftLine, side: 'debit' | 'credit'): DraftLine | null {
+    const handed = handedLines?.get(line.id);
+    return handed && differsFromHanded(handed, line, side, invoiceContext) ? handed : null;
+  }
   // 入力途中でタブを閉じる・リロードした際にデータが無言で消えるのを防ぐ。
   // bind:value を多用しているため、入力ハンドラで flag を立てるより
   // reactive state 全体を初期状態と比較する $derived の方が非侵入的。
   const isDirty = $derived(
-    description !== '' ||
+    origin !== undefined ||
+      pending !== undefined ||
+      description !== '' ||
       department !== '' ||
       attachments.length > 0 ||
       !linesPristine(debits) ||
@@ -183,13 +304,21 @@
       credits = credits.filter((l) => l.id !== id);
     }
   }
-  async function onAccountChange(line: DraftLine, side: 'debit' | 'credit') {
-    line.subAccountId = '';
-    // 借方は科目別の家事按分既定比率を自動入力（行ごとに変更可）。登録が無い科目は未適用に戻す
-    if (side === 'debit') {
-      const ratios = (await getSetting('homeOfficeAccountRatios')) ?? {};
-      line.homeOfficeRatio = ratios[line.accountCode] ?? '';
-    }
+  function changeAccount(line: DraftLine, side: 'debit' | 'credit', accountCode: string) {
+    Object.assign(line, pickAccount(line, side, accountCode, ledger.homeOfficeRatios));
+  }
+  function findAccount(opener: HTMLElement, line: DraftLine, side: 'debit' | 'credit') {
+    finding = {
+      opener,
+      field: side === 'debit' ? m.journal_side_debit() : m.journal_side_credit(),
+      accounts: () => ledger.selectableFor(incomeType),
+      // 同じ科目を選び直したときは、select と同じく何も変えない
+      onpick: (code) => {
+        if (line.accountCode !== code) {
+          changeAccount(line, side, code);
+        }
+      },
+    };
   }
   // 借方・貸方が 1 行ずつで、貸方が空か自動で写した金額のままなら、借方の金額を貸方へ写す
   function onDebitAmountInput(line: DraftLine, value: string) {
@@ -207,88 +336,25 @@
   function reset() {
     description = '';
     department = '';
-    for (const a of attachments) {
-      URL.revokeObjectURL(a.previewUrl);
-    }
+    releasePhotos(attachments);
     attachments = [];
-    attachmentError = '';
+    pending = undefined;
+    origin = undefined;
+    summary = null;
+    assetRegistration = undefined;
+    carried = undefined;
+    // 打っただけの画面では、日付と所得区分を次の入力にそのまま使う
+    if (holdsHandover) {
+      holdsHandover = false;
+      date = today();
+      incomeType = 'business';
+    }
     debits = [emptyLine()];
     credits = [emptyLine()];
     autoCreditId = null;
+    selectedItemId = '';
+    appliedItem = null;
     error = '';
-  }
-
-  async function handleAttachmentFile(e: Event) {
-    attachmentError = '';
-    const input = e.target as HTMLInputElement;
-    const f = input.files?.[0];
-    if (!f) {
-      return;
-    }
-    if (f.size > MAX_IMAGE_BYTES) {
-      const sizes = formatBytesOverLimit(f.size, MAX_IMAGE_BYTES);
-      attachmentError = m.common_file_too_large({
-        ...sizes,
-      });
-      input.value = '';
-      return;
-    }
-    if ((await getSetting('skipAttachmentConfirm')) !== true) {
-      pendingAttachmentFile = f;
-      pendingAttachmentInput = input;
-      attachmentPreview = URL.createObjectURL(f);
-      attachmentConfirmOpen = true;
-      return;
-    }
-    stageAttachment(f);
-    input.value = '';
-  }
-
-  function stageAttachment(f: File) {
-    attachments = [...attachments, { id: newId(), file: f, previewUrl: URL.createObjectURL(f) }];
-  }
-
-  async function onAttachmentConfirm(dontAskAgain: boolean) {
-    attachmentConfirmOpen = false;
-    if (attachmentPreview) {
-      URL.revokeObjectURL(attachmentPreview);
-      attachmentPreview = null;
-    }
-    const f = pendingAttachmentFile;
-    const input = pendingAttachmentInput;
-    pendingAttachmentFile = null;
-    pendingAttachmentInput = null;
-    if (!f) {
-      return;
-    }
-    if (dontAskAgain) {
-      await setSetting('skipAttachmentConfirm', true);
-    }
-    stageAttachment(f);
-    if (input) {
-      input.value = '';
-    }
-  }
-
-  function onAttachmentCancel() {
-    attachmentConfirmOpen = false;
-    if (attachmentPreview) {
-      URL.revokeObjectURL(attachmentPreview);
-      attachmentPreview = null;
-    }
-    pendingAttachmentFile = null;
-    if (pendingAttachmentInput) {
-      pendingAttachmentInput.value = '';
-      pendingAttachmentInput = null;
-    }
-  }
-
-  function removeAttachment(id: string) {
-    const target = attachments.find((a) => a.id === id);
-    if (target) {
-      URL.revokeObjectURL(target.previewUrl);
-    }
-    attachments = attachments.filter((a) => a.id !== id);
   }
 
   async function handleSubmit(e: Event) {
@@ -303,101 +369,34 @@
     }
     saving = true;
     try {
-      const entryId = newId();
       const now = Date.now();
-
-      type LineLike = {
-        accountCode: string;
-        subAccountId: string;
-        amount: string;
-        taxRate: number;
-        taxIncluded: boolean;
-        homeOfficeRatio: string;
-        taxCategory?: '' | JournalLine['taxCategory'];
-        inputUsageCategory?: '' | JournalLine['inputUsageCategory'];
-        itemId?: string;
-        quantity?: string;
-      };
-      const buildLines = (drafts: LineLike[], side: 'debit' | 'credit'): JournalLine[] =>
-        drafts.map((d) => ({
-          id: newId(),
-          entryId,
-          side,
-          accountCode: d.accountCode,
-          ...(d.subAccountId ? { subAccountId: d.subAccountId } : {}),
-          amount: d.amount,
-          amountIndexed: toIndexable(d.amount),
-          taxRate: d.taxRate,
-          taxIncluded: d.taxIncluded,
-          invoiceCompliant: false,
-          ...(d.homeOfficeRatio ? { homeOfficeRatio: d.homeOfficeRatio } : {}),
-          ...(d.taxCategory ? { taxCategory: d.taxCategory } : {}),
-          ...(d.inputUsageCategory ? { inputUsageCategory: d.inputUsageCategory } : {}),
-          ...(d.itemId && d.quantity ? { itemId: d.itemId, quantity: d.quantity } : {}),
-        }));
-      const canonical = (raw: string): string => toAmountString(parseAmountInput(raw) ?? D(0));
-      const canonicalQuantity = (l: DraftLine): string =>
-        l.itemId && normalizeAmountInput(l.quantity) !== '' ? canonical(l.quantity) : '';
-      // 家事按分のある借方明細を「事業使用分」+「事業主貸」に分解
-      const debitsForExpansion: SplittableLine[] = debits.map((d) => ({
-        id: d.id,
-        side: 'debit',
-        accountCode: d.accountCode,
-        subAccountId: d.subAccountId,
-        amount: canonical(d.amount),
-        taxRate: d.taxRate,
-        taxIncluded: d.taxIncluded,
-        homeOfficeRatio: d.homeOfficeRatio,
-        taxCategory: d.taxCategory,
-        inputUsageCategory: d.inputUsageCategory,
-        itemId: d.itemId,
-        quantity: canonicalQuantity(d),
-      }));
-      const expandedDebits = expandHomeOffice(debitsForExpansion);
-
-      const canonicalCredits = credits.map((c) => ({
-        ...c,
-        amount: canonical(c.amount),
-        quantity: canonicalQuantity(c),
-      }));
-      const lines = [
-        ...buildLines(expandedDebits, 'debit'),
-        ...buildLines(canonicalCredits, 'credit'),
-      ];
-      validateLines(lines);
+      const { entry, lines } = buildManualEntry({
+        date,
+        description,
+        department,
+        debits: debits.map((d): DraftLine => ({ ...d, invoice: savedInvoice(d, 'debit') })),
+        credits: credits.map((c): DraftLine => ({ ...c, invoice: savedInvoice(c, 'credit') })),
+        now,
+        invoiceTotal,
+      });
 
       const attachmentRecords = await Promise.all(
-        attachments.map((a) => buildAttachmentRecord(entryId, a.file, now)),
+        attachments.map((a) => buildAttachmentRecord(entry.id, a.file, now)),
       );
 
-      const consent = await filedYearGuard.confirm([Number(date.slice(0, 4))]);
+      const consent = await filedYearGuard.confirm([entry.year]);
       if (!consent) {
         return;
       }
 
-      await db.transaction(
-        'rw',
-        [db.journalEntries, db.journalLines, db.attachments, db.reportSnapshots],
-        async () => {
-          // 申告済み年度の確認を通った書き込みであることを、書き込みの門へ伝える。
-          allowFiledYearWriteInThisTransaction(consent);
-          await db.journalEntries.add({
-            id: entryId,
-            date,
-            year: Number(date.slice(0, 4)),
-            description,
-            ...(department ? { department } : {}),
-            status: 'confirmed',
-            source: 'manual',
-            createdAt: now,
-            confirmedAt: now,
-          });
-          await db.journalLines.bulkAdd(lines);
-          if (attachmentRecords.length > 0) {
-            await db.attachments.bulkAdd(attachmentRecords);
-          }
-        },
-      );
+      await saveManualEntry({
+        entry,
+        lines,
+        attachments: attachmentRecords,
+        allowedFiledYears: consent,
+        pending,
+        assetRegistration,
+      });
 
       reset();
       date = today();
@@ -414,8 +413,83 @@
   }
 </script>
 
+{#snippet invoiceAnswer(name: string, line: DraftLine, offered: LineInvoice)}
+  <label class="flex items-center gap-1 min-w-0 max-w-full">
+    <span class="whitespace-nowrap">{m.journal_form_invoice()}</span>
+    <select
+      {name}
+      value={offered.answer || 'no'}
+      onchange={(e) => (line.invoice = e.currentTarget.value as InvoiceAnswer)}
+      class="min-w-0 max-w-full px-2 py-0.5 bg-background border rounded text-foreground"
+    >
+      <option value="no">{m.journal_invoice_no()}</option>
+      <option value="yes">{m.journal_invoice_yes()}</option>
+      {#if offered.choices.includes('smallAmount')}
+        <option value="smallAmount">{invoiceChoiceLabel('smallAmount')}</option>
+      {/if}
+      <optgroup label={m.journal_invoice_not_required()}>
+        {#each offered.choices.filter(isReason) as reason (reason)}
+          <option value={reason}>{INVOICE_REASON_LABELS[reason]()}</option>
+        {/each}
+      </optgroup>
+    </select>
+  </label>
+{/snippet}
+
+{#snippet handedContent(line: DraftLine, side: 'debit' | 'credit')}
+  {const handed = $derived(originalOf(line, side))}
+  {#if handed}
+    <div class="ml-1 space-y-1 text-xs [overflow-wrap:anywhere]" role="status">
+      <p class="text-warning">
+        {m.simple_original_line({
+          line: lineText(describeHanded(origin!.content, handed, side, textContext), textContext),
+        })}
+      </p>
+      <button
+        type="button"
+        onclick={() => Object.assign(line, handed)}
+        class="rounded border bg-background px-3 py-1.5 hover:bg-accent"
+      >
+        {m.simple_original_restore()}
+      </button>
+    </div>
+  {/if}
+{/snippet}
+
 <form onsubmit={handleSubmit} class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
-  <h2 class="text-lg font-semibold">{m.journal_form_title()}</h2>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <h2 tabindex="-1" class="text-lg font-semibold focus:outline-none">{m.journal_form_title()}</h2>
+    {@render switcher?.()}
+  </div>
+
+  {#if shownSummary}
+    <div
+      class="space-y-1 rounded-lg border border-amber-500 px-3 py-2 text-sm [overflow-wrap:anywhere]"
+      role="status"
+      data-testid="simple-summary"
+    >
+      {#if shownSummary.heading}
+        <p class="text-warning">{shownSummary.heading}</p>
+      {/if}
+      {#if shownSummary.open}
+        <p class="text-warning">{shownSummary.open}</p>
+      {/if}
+      {#if shownSummary.lines.length > 0}
+        <p class="text-xs text-muted-foreground">{m.simple_summary_lines()}</p>
+        <ul class="space-y-0.5">
+          {#each shownSummary.lines as line, i (i)}
+            <li>{line}</li>
+          {/each}
+        </ul>
+      {/if}
+      {#each shownSummary.notes as note (note)}
+        <p class="text-warning">{note}</p>
+      {/each}
+      {#if shownSummary.entered}
+        <p>{shownSummary.entered}</p>
+      {/if}
+    </div>
+  {/if}
 
   {#if ledger.realEstateIncomeEnabled}
     <div
@@ -454,6 +528,23 @@
         {m.journal_form_income_type_real_estate()}
       </button>
     </div>
+  {/if}
+
+  {#if fittingItems.length > 0}
+    <label class="block">
+      <span class="text-xs text-muted-foreground">{m.journal_form_frequent_item()}</span>
+      <select
+        name="frequentItem"
+        value={selectedItemId}
+        onchange={(e) => onFrequentItemChange(e.currentTarget.value)}
+        class="mt-1 h-10 w-full px-3 bg-background border rounded text-foreground"
+      >
+        <option value="">{m.journal_form_frequent_item_none()}</option>
+        {#each fittingItems as item (item.id)}
+          <option value={item.id}>{item.name}</option>
+        {/each}
+      </select>
+    </label>
   {/if}
 
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -497,37 +588,22 @@
         {/each}
       </datalist>
     </label>
-    <label class="block sm:col-span-3">
-      <span class="text-xs text-muted-foreground">{m.journal_form_label_attachment()}</span>
-      <span class="mt-1 block">
-        <FilePicker accept="image/*" onchange={handleAttachmentFile} />
-      </span>
-      {#if attachmentError}
-        <p class="mt-1 text-xs text-destructive">{attachmentError}</p>
-      {/if}
-      {#if attachments.length > 0}
-        <ul class="mt-2 flex flex-wrap gap-2">
-          {#each attachments as a (a.id)}
-            <li class="relative">
-              <img
-                src={a.previewUrl}
-                alt={a.file.name}
-                class="h-16 w-16 object-cover rounded border"
-              />
-              <button
-                type="button"
-                onclick={() => removeAttachment(a.id)}
-                class="absolute -top-1.5 -right-1.5 h-5 w-5 rounded-full bg-destructive text-destructive-foreground text-xs leading-none"
-                aria-label={m.journal_form_attachment_remove()}
-              >
-                ×
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
-    </label>
+    <div class="sm:col-span-3">
+      <AttachmentStaging bind:photos={attachments} pendingId={pending?.id} />
+    </div>
   </div>
+
+  <p class="text-xs text-muted-foreground">
+    {m.journal_form_missing_account_hint()}
+    <a
+      href="/settings"
+      {@attach link}
+      onclick={() => stashSettingsTarget('accounts')}
+      class="underline"
+    >
+      {m.journal_form_missing_account_link()}
+    </a>
+  </p>
 
   <div class="border-t pt-4 space-y-2">
     <div class="flex items-center justify-between">
@@ -541,24 +617,31 @@
       <div
         class="grid grid-cols-[1fr_auto_auto] sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-start"
       >
-        <div class="col-span-3 space-y-2 sm:col-span-1">
-          <select
-            name="debit-account-{i}"
-            aria-label="{m.journal_side_debit()} {m.journal_form_account_select()}"
-            bind:value={line.accountCode}
-            onchange={() => onAccountChange(line, 'debit')}
-            required
-            class="h-10 w-full px-3 bg-background border rounded text-foreground"
-          >
-            <option value="" disabled>{m.journal_form_account_select()}</option>
-            {#each accountGroups as group (group.category)}
-              <optgroup label={group.label}>
-                {#each group.items as a (a.code)}
-                  <option value={a.code}>{a.code} {a.name}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          </select>
+        <div class="col-span-3 min-w-0 space-y-2 sm:col-span-1">
+          <div class="flex gap-2">
+            <select
+              name="debit-account-{i}"
+              aria-label="{m.journal_side_debit()} {m.journal_form_account_select()}"
+              value={line.accountCode}
+              onchange={(e) => changeAccount(line, 'debit', e.currentTarget.value)}
+              required
+              class="h-10 w-full min-w-0 flex-1 px-3 bg-background border rounded text-foreground"
+            >
+              <option value="" disabled>{m.journal_form_account_select()}</option>
+              {#each withCurrentAccount(accountGroups, line.accountCode, ledger.allAccounts) as group (group.category)}
+                <optgroup label={group.label}>
+                  {#each group.items as a (a.code)}
+                    <option value={a.code}>{a.code} {a.name}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+            <AccountFinderButton
+              field={m.journal_side_debit()}
+              onopen={(opener) => findAccount(opener, line, 'debit')}
+              class="h-10"
+            />
+          </div>
           {#if subs.length > 0}
             <select
               name="debit-subaccount-{i}"
@@ -609,6 +692,7 @@
       {#if amountInputError(line.amount)}
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
+      {@render handedContent(line, 'debit')}
       {#if line.accountCode}
         <div
           class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
@@ -627,7 +711,7 @@
               oninput={(e) => {
                 line.homeOfficeRatio = (e.target as HTMLInputElement).value;
               }}
-              min="0"
+              min={ratioStepBase(line.homeOfficeRatio)}
               max="1"
               step="0.01"
               placeholder="1.0"
@@ -656,6 +740,10 @@
                 <option value={opt.value}>{opt.label()}</option>
               {/each}
             </select>
+          {/if}
+          {const offered = $derived(lineInvoice(line, 'debit', invoiceContext))}
+          {#if offered}
+            {@render invoiceAnswer(`debit-invoice-${i}`, line, offered)}
           {/if}
           <select
             name="debit-usage-category-{i}"
@@ -720,24 +808,31 @@
       <div
         class="grid grid-cols-[1fr_auto_auto] sm:grid-cols-[1fr_auto_auto_auto] gap-2 items-start"
       >
-        <div class="col-span-3 space-y-2 sm:col-span-1">
-          <select
-            name="credit-account-{i}"
-            aria-label="{m.journal_side_credit()} {m.journal_form_account_select()}"
-            bind:value={line.accountCode}
-            onchange={() => onAccountChange(line, 'credit')}
-            required
-            class="h-10 w-full px-3 bg-background border rounded text-foreground"
-          >
-            <option value="" disabled>{m.journal_form_account_select()}</option>
-            {#each accountGroups as group (group.category)}
-              <optgroup label={group.label}>
-                {#each group.items as a (a.code)}
-                  <option value={a.code}>{a.code} {a.name}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          </select>
+        <div class="col-span-3 min-w-0 space-y-2 sm:col-span-1">
+          <div class="flex gap-2">
+            <select
+              name="credit-account-{i}"
+              aria-label="{m.journal_side_credit()} {m.journal_form_account_select()}"
+              value={line.accountCode}
+              onchange={(e) => changeAccount(line, 'credit', e.currentTarget.value)}
+              required
+              class="h-10 w-full min-w-0 flex-1 px-3 bg-background border rounded text-foreground"
+            >
+              <option value="" disabled>{m.journal_form_account_select()}</option>
+              {#each withCurrentAccount(accountGroups, line.accountCode, ledger.allAccounts) as group (group.category)}
+                <optgroup label={group.label}>
+                  {#each group.items as a (a.code)}
+                    <option value={a.code}>{a.code} {a.name}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+            <AccountFinderButton
+              field={m.journal_side_credit()}
+              onopen={(opener) => findAccount(opener, line, 'credit')}
+              class="h-10"
+            />
+          </div>
           {#if subs.length > 0}
             <select
               name="credit-subaccount-{i}"
@@ -791,6 +886,7 @@
       {#if amountInputError(line.amount)}
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
+      {@render handedContent(line, 'credit')}
       {#if line.accountCode}
         <div
           class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
@@ -809,7 +905,7 @@
               oninput={(e) => {
                 line.homeOfficeRatio = (e.target as HTMLInputElement).value;
               }}
-              min="0"
+              min={ratioStepBase(line.homeOfficeRatio)}
               max="1"
               step="0.01"
               placeholder="1.0"
@@ -838,6 +934,10 @@
                 <option value={opt.value}>{opt.label()}</option>
               {/each}
             </select>
+          {/if}
+          {const offered = $derived(lineInvoice(line, 'credit', invoiceContext))}
+          {#if offered}
+            {@render invoiceAnswer(`credit-invoice-${i}`, line, offered)}
           {/if}
           <select
             name="credit-usage-category-{i}"
@@ -934,20 +1034,4 @@
   </div>
 </form>
 
-{#snippet attachmentPreviewImage()}
-  {#if attachmentPreview}
-    <div class="border rounded-lg overflow-hidden bg-background flex items-center justify-center">
-      <img src={attachmentPreview} alt={m.receipt_preview_alt()} class="max-h-64 object-contain" />
-    </div>
-  {/if}
-{/snippet}
-<ConfirmDialog
-  open={attachmentConfirmOpen}
-  title={m.attachment_confirm_title()}
-  description={m.attachment_confirm_desc()}
-  proceedLabel={m.attachment_confirm_proceed()}
-  dontAskLabel={m.attachment_confirm_dont_ask()}
-  preview={attachmentPreviewImage}
-  onconfirm={onAttachmentConfirm}
-  oncancel={onAttachmentCancel}
-/>
+<AccountFinder target={finding} onclose={() => (finding = null)} />

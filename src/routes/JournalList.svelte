@@ -14,10 +14,14 @@
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import { safeAttachmentMimeType } from '../domain/restore-schema';
+  import { link } from '../router.svelte';
+  import { stashSettingsTarget } from '../lib/settings-target';
   import { m } from '../paraglide/messages';
-  import type { Attachment, Vendor } from '../db/types';
+  import type { Attachment, JournalEntry, JournalLine, Vendor } from '../db/types';
   import FilePicker from '../components/FilePicker.svelte';
   import ScrollX from '../components/ScrollX.svelte';
+  import SaveFrequentItemDialog from '../components/SaveFrequentItemDialog.svelte';
+  import { itemFromEntry, type ItemFromEntry } from '../domain/frequent-items';
 
   const PAGE_SIZE = 50;
   const now = new Date();
@@ -56,6 +60,45 @@
   let attachmentPreview = $state<string | null>(null);
   let pendingAttachmentFile: File | null = null;
   let pendingAttachmentInput: HTMLInputElement | null = null;
+  // 展開中の仕訳を「よく使う項目」にできるかを判定する材料
+  let expandedDetail = $state.raw<{
+    entry: JournalEntry | undefined;
+    lines: JournalLine[];
+    ratios: Record<string, string>;
+  } | null>(null);
+  let savingItem = $state.raw<ItemFromEntry | null>(null);
+  let savedItemEntryId = $state<string | null>(null);
+  const itemSource = $derived(
+    expandedDetail?.entry && expandedDetail.entry.id === expandedId
+      ? itemFromEntry(
+          expandedDetail.entry,
+          expandedDetail.lines,
+          ledger.allAccounts,
+          expandedDetail.ratios,
+        )
+      : null,
+  );
+
+  $effect(() => {
+    const id = expandedId;
+    if (!id) {
+      return;
+    }
+    const sub = liveQuery(async () => ({
+      entry: await db.journalEntries.get(id),
+      lines: await db.journalLines.where('entryId').equals(id).toArray(),
+      ratios: (await getSetting('homeOfficeAccountRatios')) ?? {},
+    })).subscribe({
+      next: (v) => {
+        expandedDetail = v;
+      },
+      // 読めないときは登録のボタンを出さないだけにする
+      error: () => {
+        expandedDetail = null;
+      },
+    });
+    return () => sub.unsubscribe();
+  });
 
   $effect(() => {
     const id = expandedId;
@@ -280,7 +323,12 @@
 
   function toggleExpand(id: string) {
     expandedId = expandedId === id ? null : id;
+    savedItemEntryId = null;
   }
+  // 訂正しても台帳の資産は残るので、確認の前に知らせる
+  const reversingHasAsset = $derived(
+    ledger.fixedAssets.some((a) => a.purchaseEntryId === confirmingReverseId),
+  );
 
   async function confirmReverse() {
     if (!confirmingReverseId) {
@@ -745,6 +793,27 @@
                       {/if}
                     </div>
 
+                    {#if itemSource !== null}
+                      <div class="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            savedItemEntryId = null;
+                            savingItem = itemSource;
+                          }}
+                          class="px-3 py-1 text-sm border rounded hover:bg-accent"
+                        >
+                          {m.journal_list_save_item()}
+                        </button>
+                        {#if savedItemEntryId === row.entry.id}
+                          <span class="text-xs text-muted-foreground" role="status">
+                            {m.frequent_items_saved()}
+                          </span>
+                        {/if}
+                      </div>
+                    {/if}
+
                     <div class="flex items-center justify-between pt-2 border-t border-border/50">
                       <div class="text-xs text-muted-foreground font-mono">{row.entry.id}</div>
                       {#if reversed}
@@ -781,6 +850,17 @@
   {/if}
 </div>
 
+{#if savingItem !== null}
+  <SaveFrequentItemDialog
+    source={savingItem}
+    onclose={() => (savingItem = null)}
+    onsaved={() => {
+      savingItem = null;
+      savedItemEntryId = expandedId;
+    }}
+  />
+{/if}
+
 <AlertDialog.Root
   open={confirmingReverseId !== null}
   onOpenChange={(o) => {
@@ -796,6 +876,19 @@
         {m.journal_list_reverse_confirm_desc()}
       </AlertDialog.Description>
     </AlertDialog.Header>
+    {#if reversingHasAsset}
+      <p class="text-sm" data-testid="reverse-asset-notice">
+        {m.journal_list_reverse_asset_notice()}
+        <a
+          href="/settings"
+          class="underline"
+          {@attach link}
+          onclick={() => stashSettingsTarget('assets')}
+        >
+          {m.journal_list_reverse_asset_link()}
+        </a>
+      </p>
+    {/if}
     <AlertDialog.Footer>
       <AlertDialog.Cancel>{m.common_cancel()}</AlertDialog.Cancel>
       <AlertDialog.Action

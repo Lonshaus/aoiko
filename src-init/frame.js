@@ -3,8 +3,13 @@
 // ときだけ octet-stream のまま届き、JSON 化を通らない。
 //
 // invoke も window も参照しない。ここだけ node --test から素で呼べるようにするため。
-export function requestMeta(req) {
-  return { url: req.url, method: req.method, headers: Array.from(req.headers) };
+export function requestMeta(req, timeoutMs) {
+  return {
+    url: req.url,
+    method: req.method,
+    headers: Array.from(req.headers),
+    ...(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
+  };
 }
 
 export function frameRequest(meta, body) {

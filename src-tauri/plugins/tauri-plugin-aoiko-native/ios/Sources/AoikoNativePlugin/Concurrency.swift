@@ -74,6 +74,20 @@ func runSingleFlight(
     deadline: TimeInterval,
     body: @escaping @Sendable () async -> AppleAIOutcome
 ) -> AppleAIOutcome {
+    runSingleFlightWithHandoff(deadline: deadline) {
+        AppleAIHandoff(outcome: await body(), unfinished: nil)
+    }
+}
+/// 結果と、まだ終わっていない生成。unfinished があれば、結果だけ先に渡し、それが終わるまでゲートを閉じておく。
+struct AppleAIHandoff: Sendable {
+    var outcome: AppleAIOutcome
+    var unfinished: (@Sendable () async -> Void)?
+}
+
+func runSingleFlightWithHandoff(
+    deadline: TimeInterval,
+    body: @escaping @Sendable () async -> AppleAIHandoff
+) -> AppleAIOutcome {
     guard gate.tryAcquire() else {
         return AppleAIOutcome(json: nil, err: appleAIBusyError)
     }
@@ -84,7 +98,12 @@ func runSingleFlight(
             gate.release()
             semaphore.signal()
         }
-        box.write(await body())
+        let handoff = await body()
+        box.write(handoff.outcome)
+        if let unfinished = handoff.unfinished {
+            semaphore.signal()
+            await unfinished()
+        }
     }
     // wait() の戻り値（.success か .timedOut か）は意図的に見ない。締め切りちょうどに
     // body が書き終わった場合、signal() より先に締め切りが来て .timedOut が返ることが
@@ -132,5 +151,74 @@ private final class ValueBox<T: Sendable>: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+}
+/// 制限時間を付けた呼び出しの結果。
+enum LimitedCall<T: Sendable>: Sendable {
+    case finished(Result<T, any Error>)
+    /// 時間切れ。取り消しに応じて、猶予のうちに終わった。
+    case ended
+    /// 時間切れの後も終わっていない。unfinished はそれが終わるまで待つ。
+    case running(unfinished: @Sendable () async -> Void)
+}
+// 取り消しに応じない呼び出しを task group に入れると、group を抜けるときに待たされて制限時間が効かない。
+// 独立した Task で走らせ、終わっていなければそのことを呼び出し元へ返す。
+func callWithLimit<T: Sendable>(
+    seconds: TimeInterval, grace: TimeInterval, operation: @escaping @Sendable () async throws -> T
+) async -> LimitedCall<T> {
+    let task = Task { try await operation() }
+    if let result = await settled(task, within: seconds) {
+        return .finished(result)
+    }
+    task.cancel()
+    if await settled(task, within: grace) != nil {
+        return .ended
+    }
+    return .running(unfinished: { _ = await task.result })
+}
+
+private func settled<T: Sendable>(
+    _ task: Task<T, any Error>, within seconds: TimeInterval
+) async -> Result<T, any Error>? {
+    let first = FirstAnswer<Result<T, any Error>?>()
+    let timer = Task {
+        try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+        first.answer(nil)
+    }
+    Task { first.answer(await task.result) }
+    let result = await first.wait()
+    timer.cancel()
+    return result
+}
+// 先に届いた 1 つだけを渡す。
+private final class FirstAnswer<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T?
+    private var waiting: CheckedContinuation<T, Never>?
+
+    func answer(_ value: T) {
+        lock.lock()
+        guard self.value == nil else {
+            lock.unlock()
+            return
+        }
+        self.value = value
+        let waiting = self.waiting
+        self.waiting = nil
+        lock.unlock()
+        waiting?.resume(returning: value)
+    }
+
+    func wait() async -> T {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if let value {
+                lock.unlock()
+                continuation.resume(returning: value)
+                return
+            }
+            waiting = continuation
+            lock.unlock()
+        }
     }
 }

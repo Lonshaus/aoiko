@@ -210,6 +210,9 @@
         <div class="text-destructive text-xs break-all">{backup.lastError}</div>
       </div>
     {/if}
+    {#if backup.unreadablePhotos}
+      <div class="sm:col-span-2 text-destructive text-xs break-all">{backup.unreadablePhotos}</div>
+    {/if}
   </div>
 
   <div class="flex flex-wrap gap-2">

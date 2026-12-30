@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Blob as NodeBlob } from 'node:buffer';
 import { db } from '../db/db';
 import { toIndexable } from '../lib/decimal';
@@ -306,6 +306,37 @@ describe('iterateAttachmentBlobs', () => {
     expect(results.size).toBe(2);
     expect(results.get('a1')).toEqual(new Uint8Array([1, 2, 3]));
     expect(results.get('a2')).toEqual(new Uint8Array([4, 5]));
+  });
+
+  test('読めない写真は飛ばし、その id を返す', async () => {
+    const photo = (id: string, bytes: number[]) => ({
+      id,
+      entryId: 'e1',
+      blob: nodeBlob(new Uint8Array(bytes)),
+      mimeType: 'image/jpeg',
+      fileName: `${id}.jpg`,
+      createdAt: 1,
+    });
+    await db.attachments.bulkAdd([photo('a1', [1, 2, 3]), photo('a2', [4, 5])]);
+    const read = NodeBlob.prototype.arrayBuffer;
+    const spy = vi.spyOn(NodeBlob.prototype, 'arrayBuffer').mockImplementation(function (
+      this: InstanceType<typeof NodeBlob>,
+    ) {
+      return this.size === 3
+        ? Promise.reject(new DOMException('x', 'NotReadableError'))
+        : read.call(this);
+    });
+    const unreadable: string[] = [];
+    const ids: string[] = [];
+    try {
+      for await (const [id] of iterateAttachmentBlobs(unreadable)) {
+        ids.push(id);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(ids).toEqual(['a2']);
+    expect(unreadable).toEqual(['a1']);
   });
 });
 

@@ -94,7 +94,7 @@ describe('v13 upgrade：csvFormats 表を足す', () => {
 
     await db.open();
 
-    expect(db.verno).toBe(13);
+    expect(db.verno).toBe(15);
     expect(await db.journalEntries.toArray()).toEqual([ENTRY]);
     expect(await db.journalLines.toArray()).toEqual([LINE]);
     expect(await db.importBatches.toArray()).toEqual([BATCH]);

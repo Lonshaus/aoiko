@@ -94,3 +94,22 @@ test('invoke の拒否は TypeError に揃える', async () => {
     message: 'connection refused',
   });
 });
+
+function sentMeta(frame) {
+  const length = new DataView(frame.buffer).getUint32(0, true);
+  return JSON.parse(new TextDecoder().decode(frame.subarray(4, 4 + length)));
+}
+
+test('上限を指定した呼び出しだけが、上限を Rust 側へ渡す', async () => {
+  const metas = [];
+  const externalFetch = createExternalFetch(async (_cmd, frame) => {
+    metas.push(sentMeta(frame));
+    return replyFrame({ status: 204, statusText: '', headers: [] }, new Uint8Array());
+  });
+  await externalFetch('https://api.example.com/x', { nativeTimeoutMs: 125000 });
+  await externalFetch('https://api.example.com/x', { nativeTimeoutMs: Number.NaN });
+  await externalFetch('https://api.example.com/x');
+  assert.equal(metas[0].timeoutMs, 125000);
+  assert.deepEqual(Object.keys(metas[1]).sort(), ['headers', 'method', 'url']);
+  assert.deepEqual(Object.keys(metas[2]).sort(), ['headers', 'method', 'url']);
+});

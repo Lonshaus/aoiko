@@ -87,12 +87,20 @@ export async function correctEntryDate(
   const newEntryId = newId();
   const reversalId = await db.transaction(
     'rw',
-    [db.journalEntries, db.journalLines, db.attachments, db.reportSnapshots],
+    [
+      db.journalEntries,
+      db.journalLines,
+      db.attachments,
+      db.reportSnapshots,
+      db.arApEntries,
+      db.pendingItems,
+      db.fixedAssets,
+    ],
     async () => {
       markConfirmedWrite(options);
       // 外で確かめた後に別の操作で訂正されていることがあるので、取引の中で読み直す。
       const { entry: orig, lines } = await loadTarget(entryId);
-      const id = await writeReversal(orig, lines, today, now);
+      const id = await writeReversal(orig, lines, today, now, { id: newEntryId, date: newDate });
       // source は引き継がない。期首・繰越・貸倒の仕訳として扱われないように。
       await db.journalEntries.add({
         id: newEntryId,
@@ -100,6 +108,7 @@ export async function correctEntryDate(
         year: newYear,
         description: orig.description,
         ...(orig.department === undefined ? {} : { department: orig.department }),
+        ...(orig.settlement === undefined ? {} : { settlement: orig.settlement }),
         source: 'manual',
         status: 'confirmed',
         createdAt: now,

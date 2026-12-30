@@ -4,6 +4,7 @@ import type { SettingsMap } from './settings';
 // 元に戻す」はここに載っているものをまとめて戻す。確認を増やしたらこの配列に足す。
 const SUPPRESSIBLE_CONFIRM_KEYS = [
   'skipExternalSendConfirm',
+  'skipSuggestSendConfirm',
   'skipAttachmentConfirm',
   'skipFiledYearWarning',
   'skipDownloadSavedConfirm',

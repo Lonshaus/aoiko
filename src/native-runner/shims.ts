@@ -53,6 +53,8 @@ export function host(): AoikoHost {
 }
 // 通信の失敗の理由はネイティブ側から受け取らない。固定の文言の TypeError（標準の fetch と同じ型）にする。
 export class HostFetchError extends TypeError {
+  // 文言は固定で原因を含まないので、画面の文言に続けない。
+  readonly opaque = true;
   constructor() {
     super('network request failed');
     this.name = 'TypeError';

@@ -1,6 +1,7 @@
 import { fileToBase64, type ReceiptExtracted } from '../domain/ocr';
 import { initialTaxRows, type TaxRow } from '../domain/receipt-tax-rows';
-import { describeLlmError, isAbortError, type LlmImageInput } from '../domain/llm';
+import type { LlmImageInput } from '../domain/llm';
+import { describeAiError, isUserAbort } from '../lib/ai-error';
 import { downscaleForUpload } from '../lib/image-downscale';
 import { createReceiptExtractor, type ReceiptExtractor } from '../lib/receipt-extractor';
 import type { ReceiptMethod, ReceiptRuleEngine } from '../lib/settings';
@@ -70,7 +71,7 @@ class ReceiptDraft {
       return { extractor, image, file, host: extractor.destinationHost };
     } catch (e) {
       if (this.file === file) {
-        this.error = describeLlmError(e);
+        this.error = describeAiError(e);
       }
       return null;
     }
@@ -100,10 +101,10 @@ class ReceiptDraft {
         outcome = 'done';
       }
     } catch (e) {
-      if (!analysis.isCancelled(job) && !isAbortError(e)) {
+      if (!analysis.isCancelled(job) && !isUserAbort(e)) {
         outcome = 'failed';
         if (prepared.file === this.file) {
-          this.error = describeLlmError(e);
+          this.error = describeAiError(e);
         }
       }
     } finally {

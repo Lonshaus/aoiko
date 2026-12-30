@@ -2,6 +2,8 @@ import Dexie from 'dexie';
 import { db } from '../db/db';
 import type { JournalEntry, JournalLine } from '../db/types';
 import { newId } from '../lib/id';
+import { readStoredAmount } from '../lib/amount-input';
+import { Decimal, toAmountString } from '../lib/decimal';
 import { todayISO } from '../lib/date';
 import { isYearLocked } from './snapshots';
 import { markConfirmedWrite } from './year-lock';
@@ -48,22 +50,35 @@ export async function reverseEntry(
 
   return db.transaction(
     'rw',
-    [db.journalEntries, db.journalLines, db.reportSnapshots],
+    [
+      db.journalEntries,
+      db.journalLines,
+      db.reportSnapshots,
+      db.arApEntries,
+      db.pendingItems,
+      db.fixedAssets,
+    ],
     async () => {
       markConfirmedWrite(options);
+      // 二重の訂正で消込を 2 回戻さないよう、取引の中で読み直す。
+      if ((await db.journalEntries.get(entryId))?.status === 'reversed') {
+        throw new Error(m.error_journal_already_reversed());
+      }
       return writeReversal(orig, lines, today, now);
     },
   );
 }
 /**
  * 訂正仕訳と明細を書き、原仕訳を訂正済みにする。呼出側の取引の中で使い、申告済み年度の印も
- * 呼出側が付ける。戻り値は訂正仕訳の id。
+ * 呼出側が付ける。戻り値は訂正仕訳の id。取引の範囲には arApEntries・pendingItems・fixedAssets も
+ * 含める。replacement は原仕訳と同じ内容で登録し直す仕訳で、省略時は取り消すだけ。
  */
 export async function writeReversal(
   orig: JournalEntry,
   lines: readonly JournalLine[],
   today: string,
   now: number,
+  replacement?: Pick<JournalEntry, 'id' | 'date'>,
 ): Promise<string> {
   if (Dexie.currentTransaction === null) {
     throw new Error('writeReversal は取引の中で呼ぶ');
@@ -112,5 +127,36 @@ export async function writeReversal(
     status: 'reversed',
     reversedByEntryId: newEntryId,
   });
+  await releaseEntryLinks(orig, replacement);
   return newEntryId;
+}
+// 原仕訳に結び付く記録を、登録し直す仕訳へ付け替える。取り消すだけのときは、台帳への登録待ちを
+// 消して消込を戻す。台帳に登録した資産は残す
+async function releaseEntryLinks(
+  orig: JournalEntry,
+  replacement: Pick<JournalEntry, 'id' | 'date'> | undefined,
+): Promise<void> {
+  const registrations = db.pendingItems.filter(
+    (item) => item.type === 'assetRegistration' && item.entryId === orig.id,
+  );
+  if (replacement !== undefined) {
+    await registrations.modify({ entryId: replacement.id, date: replacement.date });
+    await db.fixedAssets
+      .filter((asset) => asset.purchaseEntryId === orig.id)
+      .modify({ purchaseEntryId: replacement.id });
+    return;
+  }
+  await registrations.delete();
+  if (orig.settlement === undefined) {
+    return;
+  }
+  const row = await db.arApEntries.get(orig.settlement.arApEntryId);
+  const paid = readStoredAmount(row?.paidAmount);
+  const amount = readStoredAmount(orig.settlement.amount);
+  if (row === undefined || paid === undefined || !amount?.greaterThan(0)) {
+    return;
+  }
+  await db.arApEntries.update(row.id, {
+    paidAmount: toAmountString(Decimal.max(paid.minus(amount), 0)),
+  });
 }

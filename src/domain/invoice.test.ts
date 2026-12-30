@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../db/db';
 import { newId } from '../lib/id';
 import { D, Decimal } from '../lib/decimal';
@@ -19,6 +19,9 @@ import {
   normalizeLineItems,
   voidInvoice,
 } from './invoice';
+import { receiveInvoicePayment } from './invoice-receipt';
+import { markYearFiled } from './snapshots';
+import { ACCOUNTS_2026 } from '../tax-schema/2026/accounts';
 import type { Invoice, InvoiceLineItem, Vendor } from '../db/types';
 import { m } from '../paraglide/messages';
 import { setLocale } from '../paraglide/runtime';
@@ -523,6 +526,92 @@ describe('voidInvoice', () => {
     const voided = await db.invoices.get(issued.id);
     expect(voided?.status).toBe('voided');
     expect(await db.journalEntries.count()).toBe(0);
+  });
+
+  async function issueInvoiceOf100000(): Promise<Invoice> {
+    await db.accounts.bulkPut(ACCOUNTS_2026.map((a) => ({ ...a })));
+    const vendorId = await seedVendor();
+    const draft = createDraftInvoice('invoice', vendorId, '2026-07-08');
+    draft.lineItems = [lineItem({ unitPrice: '100000' })];
+    return issueInvoice(draft, DEFAULT_INVOICE_PREFIX);
+  }
+
+  async function stateOf(issued: Invoice) {
+    const arApEntry = await db.arApEntries.get(issued.arApEntryId!);
+    const entries = await db.journalEntries.toArray();
+    return {
+      invoice: (await db.invoices.get(issued.id))!.status,
+      paid: arApEntry?.paidAmount,
+      receipts: entries.filter((e) => e.settlement).length,
+      sales: entries.find((e) => e.id === issued.journalEntryId)!.status,
+    };
+  }
+  const UNCHANGED = { invoice: 'issued', paid: '0', receipts: 0, sales: 'confirmed' };
+
+  test('途中の書き込みに失敗したら何も変えない', async () => {
+    const issued = await issueInvoiceOf100000();
+    const spy = vi.spyOn(db.arApEntries, 'delete').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    try {
+      await expect(voidInvoice(issued.id)).rejects.toThrow('boom');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await stateOf(issued)).toEqual(UNCHANGED);
+    expect(await db.journalEntries.count()).toBe(1);
+  });
+
+  test('申告済みの年は取消できず、何も変えない', async () => {
+    const issued = await issueInvoiceOf100000();
+    await markYearFiled(
+      2026,
+      {
+        monthlySales: { type: 'monthly-sales', data: { months: [] } },
+        pl: {
+          type: 'pl',
+          data: { rows: [], totalRevenue: '0', totalExpense: '0', netIncome: '0' },
+        },
+      },
+      '2026-12-31',
+    );
+    await expect(voidInvoice(issued.id)).rejects.toThrow(/申告/);
+    expect(await stateOf(issued)).toEqual(UNCHANGED);
+  });
+
+  test.each(['取消が先', '入金が先'])('入金と同時でも片方だけが通る（%s）', async (first) => {
+    await db.accounts.bulkPut(ACCOUNTS_2026.map((a) => ({ ...a })));
+    for (let delay = 0; delay < 20; delay++) {
+      const issued = await issueInvoiceOf100000();
+      const later = async (run: () => Promise<unknown>) => {
+        for (let k = 0; k < delay; k++) {
+          await db.settings.get('x');
+        }
+        return run();
+      };
+      const cancel = () => voidInvoice(issued.id);
+      const receive = () =>
+        receiveInvoicePayment({
+          invoiceId: issued.id,
+          date: '2026-08-01',
+          received: '110000',
+          withheld: '',
+          fee: '',
+          feeInvoice: '',
+          into: { accountCode: '1130' },
+          allowedFiledYears: [],
+        });
+      await Promise.allSettled(
+        first === '取消が先' ? [cancel(), later(receive)] : [receive(), later(cancel)],
+      );
+      const state = await stateOf(issued);
+      expect(state).toEqual(
+        state.receipts === 0
+          ? { invoice: 'voided', paid: undefined, receipts: 0, sales: 'reversed' }
+          : { invoice: 'issued', paid: '110000', receipts: 1, sales: 'confirmed' },
+      );
+      await db.journalEntries.clear();
+    }
   });
 });
 

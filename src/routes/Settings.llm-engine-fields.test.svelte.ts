@@ -3,10 +3,11 @@
 // 実装していないため使えない（bind:value の内部実装が依存する）。DB に保存済みの
 // エンジンを読み込ませる経路で確かめる。
 
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { mount, unmount } from 'svelte';
 import { db } from '../db/db';
 import { setSetting } from '../lib/settings';
+import { m } from '../paraglide/messages';
 
 const { default: Settings } = await import('./Settings.svelte');
 
@@ -106,5 +107,24 @@ describe('LLM 連動: 選択肢の無い値が保存に残っている場合', (
     const select = section.querySelector('select') as HTMLSelectElement;
     expect(section.querySelector('option[value="tesseract"]')).not.toBeNull();
     expect(select.value).toBe('tesseract');
+  });
+});
+
+describe('送信前確認の省略', () => {
+  test('「AI に候補を聞く」の省略は、ほかの機能とは別の設定になる', async () => {
+    const el = await renderSettings();
+    const box = (label: string) =>
+      Array.from(el.querySelectorAll('label'))
+        .find((l) => l.textContent?.trim() === label)
+        ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    const suggest = box(m.settings_basic_skip_suggest_send_confirm())!;
+    expect(suggest.checked).toBe(false);
+    suggest.click();
+    await waitFor(() => suggest.checked);
+    await vi.waitFor(async () =>
+      expect((await db.settings.get('skipSuggestSendConfirm'))?.value).toBe(true),
+    );
+    expect(await db.settings.get('skipExternalSendConfirm')).toBeUndefined();
+    expect(box(m.settings_basic_skip_external_send_confirm())!.checked).toBe(false);
   });
 });

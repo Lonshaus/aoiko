@@ -25,6 +25,13 @@ describe('suppressed-confirms', () => {
     expect(await countSuppressedConfirms()).toBe(3);
   });
 
+  test('「AI に候補を聞く」の確認も数え、リセットで戻る', async () => {
+    await setSetting('skipSuggestSendConfirm', true);
+    expect(await countSuppressedConfirms()).toBe(1);
+    await resetSuppressedConfirms();
+    expect(await getSetting('skipSuggestSendConfirm')).toBeUndefined();
+  });
+
   test('リセットで全て消え、他の設定は残る', async () => {
     await setSetting('skipAttachmentConfirm', true);
     await setSetting('skipExternalSendConfirm', true);

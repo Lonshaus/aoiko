@@ -149,7 +149,7 @@ describe('種類ごとの振り分け', () => {
       ok({
         classifications: [
           {
-            ref: body?.includes('ref=\\"0\\"') ? '0' : '1',
+            ref: body?.includes('d0') ? '0' : '1',
             accountCode: '5200',
             confidence: 'high',
           },
@@ -236,21 +236,56 @@ describe('失敗のコード', () => {
     expect((out.error as { code: string }).code).toBe('error');
   });
 
-  test('分類の途中の失敗は終わったグループを partial に残し、分類以外は partial を持たない', async () => {
+  test('分類の途中で設定の誤りが分かると終わったグループを partial に残し、分類以外は partial を持たない', async () => {
     answer = async (call) =>
       call === 1
         ? ok({ classifications: [{ ref: '0', accountCode: '5200', confidence: 'high' }] })
-        : status(500, 'down');
+        : status(401, 'down');
     const out = await run(
       spec('classify', { groups: [group('credit', '0'), group('debit', '1')] }),
     );
     expect(out).toEqual({
       outcome: 'failed',
-      error: { code: 'llm', message: 'LLM API エラー 500: down', status: 500 },
+      error: { code: 'llm', message: 'LLM API エラー 401: down', status: 401 },
       partial: [{ group: 0, suggestions: [{ ref: '0', accountCode: '5200', confidence: 'high' }] }],
     });
     answer = async () => status(500, 'down');
     expect(await run(spec('order', { text: 'x' }))).not.toHaveProperty('partial');
+  });
+
+  test('分類の通信の失敗とサーバー側の障害は、その行を failed にして理由を付ける', async () => {
+    answer = async (call) => {
+      if (call === 1) {
+        throw new Error('detail');
+      }
+      return status(500, 'down');
+    };
+    const out = await run(
+      spec('classify', { groups: [group('credit', '0'), group('debit', '1')] }),
+    );
+    const failed = { accountCode: null, confidence: 'none', failed: true };
+    expect(out).toEqual({
+      outcome: 'done',
+      result: {
+        suggestions: [
+          [
+            {
+              ref: '0',
+              ...failed,
+              reason:
+                '127.0.0.1:41741 への接続に失敗しました（ローカル LLM サーバ起動・CORS 設定を確認）',
+            },
+          ],
+          [
+            {
+              ref: '1',
+              ...failed,
+              reason: m.llm_error_server({ status: 500, detail: 'LLM API エラー 500: down' }),
+            },
+          ],
+        ],
+      },
+    });
   });
 });
 
@@ -279,6 +314,48 @@ describe('取消し', () => {
       outcome: 'cancelled',
       partial: [{ group: 0, suggestions: [{ ref: '0', accountCode: '5200', confidence: 'low' }] }],
     });
+  });
+
+  test('止められない OS の AI でも、取消しですぐ抜け、同じグループの終わった分を残す', async () => {
+    const original = host.appleAiRun;
+    const sent: { transactions: { ref: string }[] }[] = [];
+    host.appleAiRun = async (_task, data) => {
+      const request = JSON.parse(data) as { transactions: { ref: string }[] };
+      sent.push(request);
+      if (sent.length > 1) {
+        return new Promise<string>(() => {});
+      }
+      return JSON.stringify({
+        classifications: request.transactions.map(({ ref }) => ({
+          ref,
+          accountCode: '5200',
+          confidence: 'high',
+          reason: '',
+          status: 'matched',
+        })),
+      });
+    };
+    try {
+      const rows = Array.from({ length: 15 }, (_, i) => String(i));
+      const base = group('credit', '0');
+      const groups = [
+        { ...base, inputs: rows.map((ref) => ({ ref, description: `d${ref}`, amount: '100' })) },
+      ];
+      const running = runner.run(
+        spec('classify', { groups }, { engine: 'apple-ai', adapter: undefined }),
+      );
+      await vi.waitFor(() => expect(sent).toHaveLength(2));
+      runner.abort();
+      const out = JSON.parse(await running) as {
+        outcome: string;
+        partial: { group: number; suggestions: { ref: string }[] }[];
+      };
+      expect(out.outcome).toBe('cancelled');
+      expect(out.partial.map((p) => p.group)).toEqual([0]);
+      expect(out.partial[0]?.suggestions.map((s) => s.ref)).toEqual(rows.slice(0, 10));
+    } finally {
+      host.appleAiRun = original;
+    }
   });
 
   test('ジョブの外での abort は何もしない', () => {

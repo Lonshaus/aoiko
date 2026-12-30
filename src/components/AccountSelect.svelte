@@ -1,6 +1,7 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
-  import type { AccountGroup } from '../stores/ledger.svelte';
+  import { ledger, type AccountGroup } from '../stores/ledger.svelte';
+  import { withCurrentAccount } from '../domain/account-groups';
 
   interface Props {
     value: string;
@@ -28,8 +29,9 @@
     onchange,
   }: Props = $props();
 
+  const shownGroups = $derived(withCurrentAccount(groups, value, ledger.allAccounts));
   const selectedName = $derived(
-    groups.flatMap((g) => g.items).find((a) => a.code === value)?.name ?? '',
+    shownGroups.flatMap((g) => g.items).find((a) => a.code === value)?.name ?? '',
   );
   // 勘定科目は 57 件あるため、行ごとにこの <select> を持つ画面（CSV 取込・注文取込）で
   // 全行分の <option> を先に作ると 1000 行規模で描画が破綻する。開くまでは選択済みの
@@ -62,7 +64,7 @@
     {#if placeholder !== undefined}
       <option value="">{placeholder}</option>
     {/if}
-    {#each groups as group (group.category)}
+    {#each shownGroups as group (group.category)}
       <optgroup label={group.label}>
         {#each group.items as a (a.code)}
           <option value={a.code}>{a.code} {a.name}</option>

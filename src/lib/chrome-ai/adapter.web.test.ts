@@ -1,4 +1,8 @@
 import { describe, expect, test, vi } from 'vitest';
+import { buildPrompt, classifyWithLlm } from '../../domain/llm-classify';
+import { aiCandidates } from '../../domain/llm-prompt';
+import { buildSuggestPrompt, buildSuggestRequest, suggestAccounts } from '../../domain/llm-suggest';
+import { ACCOUNTS_2026 } from '../../tax-schema/2026/accounts';
 import { ChromeAiAdapter, type ChromeAiPurpose } from './adapter';
 import type { ChromeAiSession } from './availability';
 import { CLASSIFY_SCHEMA } from './classify-schema';
@@ -121,5 +125,65 @@ describe('ChromeAiAdapter の signal', () => {
       adapter.generateJson('p', undefined, { signal: controller.signal }),
     ).rejects.toBeDefined();
     expect(prompt).not.toHaveBeenCalled();
+  });
+});
+
+describe('分類と科目の候補で渡す内容', () => {
+  const accounts = ACCOUNTS_2026.filter((a) => a.code === '5150' || a.code === '5200');
+  function record(answer: unknown) {
+    const calls: { input: unknown; options: { responseConstraint?: unknown } }[] = [];
+    const session = stubSession({
+      prompt: async (input: unknown, options?: { responseConstraint?: unknown }) => {
+        calls.push({ input, options: options ?? {} });
+        return JSON.stringify(answer);
+      },
+    });
+    return { calls, adapter: new ChromeAiAdapter('classify', async () => session) };
+  }
+  const message = (text: string) => [{ role: 'user', content: [{ type: 'text', value: text }] }];
+
+  test('分類：プロンプトだけを渡し、科目コードは候補からしか選べない', async () => {
+    const { calls, adapter } = record({
+      classifications: [{ ref: '0', accountCode: '5200', confidence: 'high' }],
+    });
+    const rows = [{ ref: '0', description: '文具店', amount: '100' }];
+    const options = {
+      knownAccountCode: '1130',
+      knownSide: 'credit' as const,
+      candidateAccounts: accounts,
+    };
+    const result = await classifyWithLlm(adapter, rows, options);
+    expect(result[0]?.accountCode).toBe('5200');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toEqual(message(buildPrompt(rows, aiCandidates(accounts), 'credit')));
+    expect(calls[0]?.options.responseConstraint).toMatchObject({
+      properties: {
+        classifications: {
+          items: {
+            properties: { accountCode: { type: 'string', enum: ['5150', '5200', '該当なし'] } },
+          },
+        },
+      },
+    });
+  });
+
+  test('科目の候補：入力した内容・支出か収入か・科目の候補だけを渡す', async () => {
+    const { calls, adapter } = record({ accounts: ['5200', '5150', '5200'] });
+    const request = buildSuggestRequest('ハーブティー', 'expense', accounts)!;
+    const codes = await suggestAccounts(adapter, request, new AbortController().signal);
+    expect(codes).toEqual(['5200', '5150']);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.input).toEqual(message(buildSuggestPrompt(request)));
+    expect(calls[0]?.options.responseConstraint).toEqual({
+      type: 'object',
+      properties: {
+        accounts: {
+          type: 'array',
+          maxItems: 3,
+          items: { type: 'string', enum: ['5150', '5200'] },
+        },
+      },
+      required: ['accounts'],
+    });
   });
 });

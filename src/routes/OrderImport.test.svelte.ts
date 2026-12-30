@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { orderDraft } from '../stores/order-draft.svelte';
+import { ledger } from '../stores/ledger.svelte';
 import { mount, unmount, flushSync } from 'svelte';
 import { db } from '../db/db';
 import { setLocale } from '../paraglide/runtime';
@@ -406,5 +407,35 @@ describe('OrderImport: 品目ごとの税率', () => {
     await commit(c);
 
     expect((await expenseLines())[0]!.taxRate).toBe(0.08);
+  });
+});
+
+describe('OrderImport: 非表示の科目', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('支払元と品目の科目の欄は、一覧に無い科目も名前を出す', async () => {
+    vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(
+      ACCOUNTS_2026.filter((a) => a.code !== '5270' && a.code !== '1140'),
+    );
+    vi.spyOn(ledger, 'allAccounts', 'get').mockReturnValue(ACCOUNTS_2026);
+    const c = container as HTMLElement;
+    await analyze(c);
+
+    orderDraft.paymentAccount = '1140';
+    orderDraft.reviewItems[0]!.accountCode = '5270';
+    flushSync();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const payment = c.querySelector<HTMLSelectElement>('select[name="orderPaymentAccount"]')!;
+    expect(payment.querySelector('option[value="1140"]')?.textContent?.trim()).toBe(
+      '1140 定期預金',
+    );
+    expect(payment.value).toBe('1140');
+    const item = Array.from(c.querySelectorAll<HTMLSelectElement>('table select')).find(
+      (el) => el.value === '5270',
+    )!;
+    expect(item.selectedOptions[0]?.textContent?.trim()).toBe('5270 貸倒金');
   });
 });

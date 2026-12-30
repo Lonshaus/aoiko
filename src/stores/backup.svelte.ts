@@ -21,7 +21,13 @@ import {
 } from '../backup';
 import { DeadlineExceededError, withDeadline } from '../lib/deadline';
 import { deleteSetting, getSetting, setSetting } from '../lib/settings';
-import { describeStorageError } from '../lib/storage-error';
+import {
+  describeFileError,
+  describeStorageError,
+  isDatabaseError,
+  isQuotaExceededError,
+} from '../lib/storage-error';
+import { m } from '../paraglide/messages';
 import {
   daysSince,
   needsOffsiteBackupWarning,
@@ -30,7 +36,13 @@ import {
 } from '../backup/schedule';
 import { todayISO } from '../lib/date';
 import { saveFile } from '../lib/save-file';
-import { normalizeAutoBackupParts, type BackupPartId } from '../backup/parts';
+import {
+  BACKUP_PART_IDS,
+  BACKUP_PART_SETTING_KEYS,
+  BACKUP_PART_TABLES,
+  normalizeAutoBackupParts,
+  type BackupPartId,
+} from '../backup/parts';
 // 証憑写真を含めないときに実体の代わりに渡す。
 async function* noAttachments<T>(): AsyncGenerator<T> {}
 
@@ -40,12 +52,38 @@ async function autoBackupParts(): Promise<ReadonlySet<BackupPartId>> {
 
 async function backupZipStream(
   parts: ReadonlySet<BackupPartId>,
+  unreadable: string[],
 ): Promise<ReadableStream<Uint8Array>> {
   const payload = await buildPayload({ parts });
   return buildBackupZipStream(
     payload,
-    parts.has('attachments') ? iterateAttachmentBlobs() : noAttachments(),
+    parts.has('attachments') ? iterateAttachmentBlobs(unreadable) : noAttachments(),
   );
+}
+
+// 整理の失敗は、バックアップ自体は保存できたと分かる文言にする。
+function describeCleanupError(e: unknown): string {
+  return isDatabaseError(e) ? describeStorageError(e) : m.backup_cleanup_failed();
+}
+
+// どの写真かは、付いている仕訳の日付と摘要で伝える。仕訳が無ければファイル名にする。
+async function describeUnreadable(ids: readonly string[]): Promise<string> {
+  if (ids.length === 0) {
+    return '';
+  }
+  const photos: string[] = [];
+  for (const id of ids) {
+    const row = await db.attachments.get(id);
+    const entry = row && (await db.journalEntries.get(row.entryId));
+    photos.push(entry ? `${entry.date} ${entry.description}` : (row?.fileName ?? id));
+  }
+  return m.backup_photos_unreadable({ count: ids.length, photos: photos.join(' / ') });
+}
+
+function describeDownloadError(e: unknown): string {
+  return !isDatabaseError(e) && isQuotaExceededError(e)
+    ? m.backup_target_full()
+    : describeFileError(e);
 }
 
 type BackupAdapterKind = 'native' | 'fsa' | 'opfs' | 'none';
@@ -73,6 +111,8 @@ class BackupManager {
   lastBackupAt = $state<number | null>(null);
   lastDownloadAt = $state<number | null>(null);
   lastError = $state<string>('');
+  // 直近に成功したバックアップへ入らなかった証憑写真の知らせ。失敗ではないので lastError と分ける。
+  unreadablePhotos = $state<string>('');
   // navigator.storage.persist() の結果。false ならブラウザは storage 逼迫時に
   // IndexedDB を勝手に破棄できる＝帳簿本体が消え得る。判定できない環境では null。
   storagePersisted = $state<boolean | null>(null);
@@ -80,7 +120,6 @@ class BackupManager {
   private adapter: BackupAdapter | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private subs: Subscription[] = [];
-  private skipFirstAutoBackup = true;
   // writing 中に来た要求を1件だけ覚えておき、書込完了後に追い掛けて再実行する
   private backupPending = false;
   // タイムアウトの後も裏で走り続けている掃除がある間は次を重ねない
@@ -96,28 +135,48 @@ class BackupManager {
       this.lastError = describeStorageError(e);
       this.status = 'error';
     });
-    // 仕訳・明細・取引先・固定資産の変更を購読し、デバウンスでバックアップ
-    this.subs.push(
-      liveQuery(async () => ({
-        e: await db.journalEntries.count(),
-        l: await db.journalLines.count(),
-        v: await db.vendors.count(),
-        a: await db.fixedAssets.count(),
-      })).subscribe({
-        next: () => {
-          if (this.skipFirstAutoBackup) {
-            this.skipFirstAutoBackup = false;
-            return;
-          }
-          this.scheduleBackup();
-        },
-        error: (e: unknown) => {
-          this.lastError = e instanceof Error ? e.message : String(e);
-          this.status = 'error';
-        },
-      }),
-    );
   }
+  // 自動保存の対象の変更を区分ごとに購読する。起動処理の書き込みで保存しないよう、それが済んでから呼ぶ。
+  watchChanges(): void {
+    if (this.subs.length > 0) {
+      return;
+    }
+    for (const part of BACKUP_PART_IDS) {
+      let first = true;
+      this.subs.push(
+        liveQuery(async () => {
+          for (const table of BACKUP_PART_TABLES[part]) {
+            await db.table(table).count();
+          }
+          const keys = BACKUP_PART_SETTING_KEYS[part];
+          if (keys.length > 0) {
+            // where().anyOf() はキーの範囲全体を監視し、backup() が書くキーに反応して止まらなくなる
+            await db.settings.bulkGet([...keys]);
+          }
+        }).subscribe({
+          next: () => {
+            if (first) {
+              first = false;
+              return;
+            }
+            void this.scheduleIfSelected(part).catch(this.reportWatchError);
+          },
+          error: this.reportWatchError,
+        }),
+      );
+    }
+  }
+
+  private async scheduleIfSelected(part: BackupPartId): Promise<void> {
+    if ((await autoBackupParts()).has(part)) {
+      this.scheduleBackup();
+    }
+  }
+
+  private reportWatchError = (e: unknown): void => {
+    this.lastError = describeStorageError(e);
+    this.status = 'error';
+  };
   // 永続化ストレージはアダプタに関係なく要求する。IndexedDB（帳簿本体）が
   // 破棄対象かどうかの話であり、FSA を使える環境でも同じく必要。
   // Firefox の persist() は利用者が許可の確認に答えるまで返らないため、完了を待たずに実行する。
@@ -249,7 +308,7 @@ class BackupManager {
       if (e instanceof DOMException && e.name === 'AbortError') {
         return;
       }
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeFileError(e);
       this.status = 'error';
     }
   }
@@ -268,7 +327,7 @@ class BackupManager {
         this.status = 'permission-required';
       }
     } catch (e: unknown) {
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeFileError(e);
       this.status = 'error';
     }
   }
@@ -300,7 +359,7 @@ class BackupManager {
       }
       await pruneSnapshots(this.adapter, keepCount);
     } catch (e: unknown) {
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeCleanupError(e);
     }
   }
   // 参照されなくなった証憑の実体を掃除する。既定では何もしない。
@@ -334,7 +393,7 @@ class BackupManager {
           await setSetting('lastBlobSweepAt', now);
         })
         .catch((e: unknown) => {
-          this.lastError = e instanceof Error ? e.message : String(e);
+          this.lastError = describeCleanupError(e);
         })
         .finally(() => {
           this.sweepInFlight = false;
@@ -344,7 +403,7 @@ class BackupManager {
       // タイムアウトは異常ではない。クラウドから中身が降りてくるのを待っているだけで、
       // バックアップ本体は成功している。利用者に出さず次の機会へ持ち越す。
       if (!(e instanceof DeadlineExceededError)) {
-        this.lastError = e instanceof Error ? e.message : String(e);
+        this.lastError = describeCleanupError(e);
       }
     }
   }
@@ -413,13 +472,14 @@ class BackupManager {
         // zip を作り直さず、変わった分だけ書く。証憑写真は中身が同じなら 1 つしか置かない
         // ので、写真が増えても毎回の同期量は帳簿本体＋新しい写真だけで済む（#397）。
         const payload = await buildPayload({ parts });
-        await writeLooseBackup(
+        const { unreadable } = await writeLooseBackup(
           this.adapter,
           payload,
           parts.has('attachments') ? iterateAttachmentSources() : noAttachments(),
         );
         this.lastBackupAt = Date.now();
         await setSetting('lastBackupAt', this.lastBackupAt);
+        this.unreadablePhotos = await describeUnreadable(unreadable);
         this.lastError = '';
         // 古い世代の整理が終わるまで status は 'writing' のままにする。先に 'idle' へ戻すと
         // デバウンス経由の次のバックアップが再入ガードをすり抜けて並走する。
@@ -464,11 +524,12 @@ class BackupManager {
       this.status,
       daysSinceDownload,
     );
+    const unreadable: string[] = [];
     try {
       // zip の組み立ては saveFile が保存先を確定させた後に走らせる。先にやると
       // showSaveFilePicker の利用者操作の有効時間が切れる（issue#386）。
       const result = await saveFile(
-        async () => backupZipStream(parts ?? (await autoBackupParts())),
+        async () => backupZipStream(parts ?? (await autoBackupParts()), unreadable),
         `aoiko-ledger-${todayISO()}.zip`,
         'application/zip',
         { confirmCompletion: true },
@@ -478,6 +539,7 @@ class BackupManager {
       if (result === 'cancelled' || !countsAsOffsite) {
         return false;
       }
+      this.unreadablePhotos = await describeUnreadable(unreadable);
       if (result === 'saved') {
         await this.stampDownloadedNow();
         return false;
@@ -491,7 +553,7 @@ class BackupManager {
       }
       return true;
     } catch (e: unknown) {
-      this.lastError = e instanceof Error ? e.message : String(e);
+      this.lastError = describeDownloadError(e);
       return false;
     }
   }

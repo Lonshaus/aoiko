@@ -1541,7 +1541,7 @@
         {@attach link}
         class="inline-block px-4 py-2 bg-primary text-primary-foreground rounded hover:opacity-90"
       >
-        {m.nav_journal()}
+        {m.simple_open_journal()}
       </a>
     </section>
   {/if}

@@ -5,6 +5,8 @@ import { setLocale } from '../paraglide/runtime';
 import { setSetting } from '../lib/settings';
 import { toIndexable } from '../lib/decimal';
 import { receiptDraft } from '../stores/receipt-draft.svelte';
+import { ledger } from '../stores/ledger.svelte';
+import { ACCOUNTS_2026 } from '../tax-schema/2026';
 import { m } from '../paraglide/messages';
 import type { ReceiptExtracted } from '../domain/ocr';
 
@@ -412,5 +414,35 @@ describe('Receipt: 税率ごとの行', () => {
     await waitFor(() => c.textContent?.includes('entry total is zero') === true);
     expect(await db.journalEntries.count()).toBe(0);
     expect(await db.journalLines.count()).toBe(0);
+  });
+});
+
+describe('Receipt: 非表示の科目', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test('相手科目と支払元の欄は、一覧に無い科目も名前を出す', async () => {
+    vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(
+      ACCOUNTS_2026.filter((a) => a.code !== '5270' && a.code !== '1140'),
+    );
+    vi.spyOn(ledger, 'allAccounts', 'get').mockReturnValue(ACCOUNTS_2026);
+    const c = await renderReceipt();
+    await analyze(c, plain);
+
+    receiptDraft.counterpartAccount = '5270';
+    receiptDraft.knownAccount = '1140';
+    flushSync();
+    await new Promise((r) => setTimeout(r, 20));
+
+    for (const [name, code, label] of [
+      ['receiptCounterpartAccount', '5270', '5270 貸倒金'],
+      ['receiptKnownAccount', '1140', '1140 定期預金'],
+    ]) {
+      const select = c.querySelector<HTMLSelectElement>(`select[name="${name}"]`)!;
+      const option = select.querySelector<HTMLOptionElement>(`option[value="${code}"]`)!;
+      expect(option.textContent?.trim()).toBe(label);
+      expect(select.value).toBe(code);
+    }
   });
 });

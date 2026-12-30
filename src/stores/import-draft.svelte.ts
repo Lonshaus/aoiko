@@ -1,7 +1,7 @@
 import { db } from '../db';
 import type { Account, ParserRule, Vendor } from '../db/types';
 import { findYearsMissingAccount } from '../db/year-accounts';
-import { computeFileHash, findOverlappingRows } from '../domain/import';
+import { computeFileHash, findOverlappingRows, type OverlapKind } from '../domain/import';
 import {
   classifyDescriptions,
   findMatchingRule,
@@ -14,13 +14,17 @@ import {
   type RegexRunner,
   type RegexWorkerLike,
 } from '../domain/rule-regex-runner';
-import { describeLlmError, isAbortError, type LlmAdapter } from '../domain/llm';
+import { describeLlmError, type LlmAdapter } from '../domain/llm';
 import {
+  CLASSIFY_DESCRIPTION_MAX,
   classifyWithLlm,
   counterpartCandidates,
+  isTooLongForAi,
   shouldFillSuggestion,
   type ClassifyInput,
+  type ClassifySuggestion,
 } from '../domain/llm-classify';
+import { describeAiError, isUserAbort } from '../lib/ai-error';
 import { createLlmAdapterWithConfig } from '../lib/llm-adapter';
 import {
   runClassifyInRunner,
@@ -29,6 +33,8 @@ import {
   type RunnerSuggestion,
 } from '../lib/native-runner-client';
 import { formatBytesOverLimit, MAX_CSV_BYTES } from '../lib/file-limit';
+import { isOffline } from '../lib/network-status';
+import { describeStorageError } from '../lib/storage-error';
 import { CsvEncodingError, decodeCsv } from '../lib/encoding';
 import { taxRateForCategory } from '../lib/tax-category';
 import type { ParsedTransaction } from '../parsers/types';
@@ -56,6 +62,7 @@ export type RowState = {
   taxRate: number; // 相手科目の消費税率（科目の税区分から既定値を設定、上書き可）
   invoiceCompliant: boolean; // 適格請求書あり（仕入税額控除 100%）
   amountIssue?: ParsedAmountIssue; // 金額を読めない行は取り込まない
+  overlap?: OverlapKind; // 記帳済みの仕訳と重なる可能性がある行
   ruleUndetermined?: true; // 正規表現ルールが時間内に判定できなかった行。下位ルール・取引先・AI で埋めない
 };
 
@@ -77,9 +84,17 @@ type ClassifyGroup = {
   candidateAccounts: Account[];
 };
 
-type ClassifyCounts = { high: number; low: number; none: number; failed: number };
+type ClassifyCounts = {
+  high: number;
+  low: number;
+  none: number;
+  failed: number;
+  tooLong: number;
+  // 問い合わせが失敗した理由。いくつかあれば最初の 1 つ。
+  failure: string;
+};
 
-type Suggestion = RunnerSuggestion | Awaited<ReturnType<typeof classifyWithLlm>>[number];
+type Suggestion = RunnerSuggestion | ClassifySuggestion;
 // 確定仕訳は不可逆なので、分類器が書き得る科目コードを在庫運用の判定材料にしない
 export async function computeInventoryLive(): Promise<boolean> {
   const itemCount = await db.inventoryItems.count();
@@ -91,7 +106,8 @@ export async function computeInventoryLive(): Promise<boolean> {
 }
 // 相手科目コードから税区分由来の既定税率を引く。
 export function defaultTaxRateFor(accountCode: string): number {
-  const acc = ledger.accounts.find((a) => a.code === accountCode);
+  // 非表示の科目でもルールや取引先の指定先になれる
+  const acc = ledger.allAccounts.find((a) => a.code === accountCode);
   return taxRateForCategory(acc?.taxCategory);
 }
 
@@ -148,6 +164,7 @@ export class ImportDraft {
   page = $state(0);
   knownSubAccountId = $state('');
   duplicateNotice = $state('');
+  enteredNotice = $state('');
   amountIssues = $state<ParsedAmountIssue[]>([]);
   parserChangedNotice = $state('');
   // 行を読み込んだときの形式。これと今の形式が食い違えば、行は破棄して書き込まない。
@@ -177,6 +194,9 @@ export class ImportDraft {
     if (value !== this.parserName && this.activeLoad !== null) {
       this.invalidateLoad();
       this.clearDraft();
+    }
+    if (value !== this.parserName) {
+      this.knownSubAccountId = '';
     }
     this.parserName = value;
   }
@@ -330,9 +350,21 @@ export class ImportDraft {
       );
       const classify = missingYears.length === 0;
       // 期間が重なる過去のインポートと重複する行を検出し、既定でスキップにする（誤検知に備え解除可能）。
-      const overlapping = this.still(token, await findOverlappingRows(txs, parser.accountCode));
+      let checkedSubAccountId = this.knownSubAccountId;
+      let overlapping = this.still(
+        token,
+        await findOverlappingRows(txs, parser.accountCode, checkedSubAccountId),
+      );
       const rules = classify ? this.still(token, await loadRules()) : [];
       const vendors = classify ? this.still(token, await db.vendors.toArray()) : [];
+      // 調べている間に補助科目を選び直せるので、最後の選択で判定する。
+      while (checkedSubAccountId !== this.knownSubAccountId) {
+        checkedSubAccountId = this.knownSubAccountId;
+        overlapping = this.still(
+          token,
+          await findOverlappingRows(txs, parser.accountCode, checkedSubAccountId),
+        );
+      }
       // 読み込んでいる間に形式が変わったら、古い形式で読んだ行は出さない。
       if (!isStillCurrent(fingerprint)) {
         this.discardForFormatChange();
@@ -366,18 +398,20 @@ export class ImportDraft {
         }
         const code = rule?.accountCode ?? vendor?.defaultAccountCode ?? '';
         const issue = issueByIndex.get(i);
+        const overlap = overlapping.get(i);
         return {
           transaction: t,
           counterpartAccountCode: code,
           counterpartSubAccountId: '',
           description: t.description,
-          skip: overlapping.has(i) || issue !== undefined,
+          skip: overlap !== undefined || issue !== undefined,
           matchedRuleId: rule?.id ?? '',
           vendorMatched: vendor !== null,
           llmConfidence: '',
           taxRate: defaultTaxRateFor(code),
           invoiceCompliant: false,
           ...(issue ? { amountIssue: issue } : {}),
+          ...(overlap ? { overlap } : {}),
           ...(undetermined ? { ruleUndetermined: true as const } : {}),
         };
       });
@@ -392,8 +426,7 @@ export class ImportDraft {
       this.missingColumns = missingColumns;
       this.loadedFormat = fingerprint;
       this.missingAccount = classify ? null : { code: parser.accountCode, years: missingYears };
-      this.duplicateNotice =
-        overlapping.size > 0 ? m.import_overlap_notice({ count: overlapping.size }) : '';
+      this.setOverlapNotices(overlapping);
       // 同じファイルを選び直しても change が発火するように、成功時も input をクリアする
       return 'clear-input';
     } catch (e) {
@@ -409,8 +442,49 @@ export class ImportDraft {
         this.error = m.import_encoding_error({ parser: parser.displayName });
         return 'clear-input';
       }
-      this.error = e instanceof Error ? e.message : String(e);
+      this.error = describeStorageError(e);
       return 'clear-input';
+    }
+  }
+
+  private setOverlapNotices(overlapping: ReadonlyMap<number, OverlapKind>): void {
+    const kinds = [...overlapping.values()];
+    const imported = kinds.filter((kind) => kind === 'csv').length;
+    const entered = kinds.length - imported;
+    this.duplicateNotice = imported > 0 ? m.import_overlap_notice({ count: imported }) : '';
+    this.enteredNotice = entered > 0 ? m.import_overlap_entry_notice({ count: entered }) : '';
+  }
+  // 読み込んだ後に補助科目を選んだら、重複の判定をやり直す。判定が変わらない行の「除外」は利用者の選択のまま残す
+  async selectKnownSubAccount(id: string): Promise<void> {
+    this.knownSubAccountId = id;
+    const { rows, loadedFormat } = this;
+    if (rows.length === 0 || loadedFormat === null) {
+      return;
+    }
+    try {
+      const overlapping = await findOverlappingRows(
+        rows.map((r) => r.transaction),
+        loadedFormat.accountCode,
+        id,
+      );
+      if (this.rows !== rows || this.knownSubAccountId !== id) {
+        return;
+      }
+      rows.forEach((row, i) => {
+        const overlap = overlapping.get(i);
+        if (row.overlap === overlap) {
+          return;
+        }
+        if (overlap === undefined) {
+          delete row.overlap;
+        } else {
+          row.overlap = overlap;
+        }
+        row.skip = overlap !== undefined || row.amountIssue !== undefined;
+      });
+      this.setOverlapNotices(overlapping);
+    } catch (e) {
+      this.error = describeStorageError(e);
     }
   }
 
@@ -485,7 +559,7 @@ export class ImportDraft {
         knownAccountCode: this.loadedFormat?.accountCode ?? parser.accountCode,
       };
     } catch (e) {
-      this.error = describeLlmError(e);
+      this.error = describeAiError(e);
       return null;
     }
   }
@@ -507,7 +581,7 @@ export class ImportDraft {
         amount: g.row.transaction.amount,
       })),
       candidateAccounts: counterpartCandidates(
-        ledger.accounts,
+        ledger.selectableAccounts,
         prepared.knownAccountCode,
         knownSide,
         inventoryLive,
@@ -523,6 +597,10 @@ export class ImportDraft {
         continue;
       }
       if (shouldFillSuggestion(s)) {
+        // 待っている間に利用者が選んだ科目は上書きしない
+        if (row.counterpartAccountCode !== '') {
+          continue;
+        }
         row.counterpartAccountCode = s.accountCode;
         row.taxRate = defaultTaxRateFor(s.accountCode);
         row.llmConfidence = s.confidence;
@@ -532,14 +610,19 @@ export class ImportDraft {
           counts.low++;
         }
       } else if (s.failed) {
-        counts.failed++;
+        if (isTooLongForAi(row)) {
+          counts.tooLong++;
+        } else {
+          counts.failed++;
+        }
+        counts.failure ||= s.reason ?? '';
       } else {
         counts.none++;
       }
     }
   }
 
-  private setStatus(counts: ClassifyCounts): void {
+  private setStatus(counts: ClassifyCounts): 'done' | 'failed' {
     const baseStatus =
       counts.none > 0
         ? m.import_llm_status_with_none({
@@ -553,10 +636,29 @@ export class ImportDraft {
             high: counts.high,
             low: counts.low,
           });
-    this.llmStatus =
-      counts.failed > 0
-        ? `${baseStatus} ${m.import_llm_status_failed({ failed: counts.failed })}`
-        : baseStatus;
+    this.llmStatus = [
+      baseStatus,
+      ...(counts.failed > 0 ? [m.import_llm_status_failed({ failed: counts.failed })] : []),
+      ...(counts.tooLong > 0
+        ? [
+            m.import_llm_status_too_long({
+              count: counts.tooLong,
+              max: CLASSIFY_DESCRIPTION_MAX,
+            }),
+          ]
+        : []),
+    ].join(' ');
+    this.error = counts.failure;
+    return counts.failure === '' ? 'done' : 'failed';
+  }
+
+  // 途中のグループで打ち切られたときも、それまでに終わった件数を出す
+  private setFailed(counts: ClassifyCounts, message: string): 'failed' {
+    if (counts.high + counts.low + counts.none > 0) {
+      this.setStatus(counts);
+    }
+    this.error = message;
+    return 'failed';
   }
 
   async runClassify(prepared: PreparedClassify): Promise<void> {
@@ -571,9 +673,16 @@ export class ImportDraft {
     // 取消し後や別ファイルへの差し替え後は、戻ってきた提案を行へ書かない。
     const stale = () => analysis.isCancelled(job) || prepared.fileHash !== this.fileHash;
     let outcome: 'done' | 'failed' | 'cancelled' = 'cancelled';
+    const counts: ClassifyCounts = {
+      high: 0,
+      low: 0,
+      none: 0,
+      failed: 0,
+      tooLong: 0,
+      failure: '',
+    };
     try {
       const groups = await this.buildGroups(prepared);
-      const counts: ClassifyCounts = { high: 0, low: 0, none: 0, failed: 0 };
       if (prepared.runner !== null) {
         outcome = await this.runInRunner(prepared, prepared.runner, groups, job, stale, counts);
         return;
@@ -582,7 +691,7 @@ export class ImportDraft {
         if (stale()) {
           return;
         }
-        const suggestions = await classifyWithLlm(
+        await classifyWithLlm(
           prepared.adapter,
           group.inputs,
           {
@@ -590,19 +699,23 @@ export class ImportDraft {
             knownSide: group.knownSide,
             candidateAccounts: group.candidateAccounts,
           },
-          { signal: job.controller.signal },
+          {
+            signal: job.controller.signal,
+            onFinished: (suggestions) => {
+              if (!stale()) {
+                this.applySuggestions(suggestions, counts);
+              }
+            },
+          },
         );
-        if (stale()) {
-          return;
-        }
-        this.applySuggestions(suggestions, counts);
       }
-      this.setStatus(counts);
-      outcome = 'done';
+      if (stale()) {
+        return;
+      }
+      outcome = this.setStatus(counts);
     } catch (e) {
-      if (!stale() && !isAbortError(e)) {
-        outcome = 'failed';
-        this.error = describeLlmError(e);
+      if (!stale() && !isUserAbort(e)) {
+        outcome = this.setFailed(counts, describeAiError(e));
       }
     } finally {
       analysis.finish(job, outcome);
@@ -650,8 +763,7 @@ export class ImportDraft {
       if (stale()) {
         return 'cancelled';
       }
-      this.error = describeLlmError(result.error);
-      return 'failed';
+      return this.setFailed(counts, describeLlmError(result.error));
     }
     for (const suggestions of result.groups) {
       if (stale()) {
@@ -659,8 +771,10 @@ export class ImportDraft {
       }
       this.applySuggestions(suggestions, counts);
     }
-    this.setStatus(counts);
-    return 'done';
+    if (counts.failure !== '' && runner.engine !== 'apple-ai' && isOffline()) {
+      counts.failure = m.common_offline_error();
+    }
+    return this.setStatus(counts);
   }
 
   reset(): void {
@@ -684,6 +798,7 @@ export class ImportDraft {
     this.fileHash = '';
     this.knownSubAccountId = '';
     this.duplicateNotice = '';
+    this.enteredNotice = '';
     this.amountIssues = [];
     this.parserChangedNotice = '';
     this.loadedFormat = null;

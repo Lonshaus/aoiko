@@ -29,12 +29,19 @@
     oncancel,
   }: Props = $props();
   let dontAskAgain = $state(false);
+  // チェックは閉じるたびに外す。取り消したダイアログのチェックを、次に開いたときの同意にしない。
+  function takeTick(): boolean {
+    const ticked = dontAskAgain;
+    dontAskAgain = false;
+    return ticked;
+  }
 </script>
 
 <AlertDialog.Root
   {open}
   onOpenChange={(o) => {
     if (!o) {
+      takeTick();
       oncancel();
     }
   }}
@@ -59,7 +66,7 @@
     </label>
     <AlertDialog.Footer>
       <AlertDialog.Cancel>{cancelLabel ?? m.common_cancel()}</AlertDialog.Cancel>
-      <AlertDialog.Action onclick={() => onconfirm(dontAskAgain)}>
+      <AlertDialog.Action onclick={() => onconfirm(takeTick())}>
         {proceedLabel}
       </AlertDialog.Action>
     </AlertDialog.Footer>

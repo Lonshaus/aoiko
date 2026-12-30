@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { acceptDisclaimer, setProcessingYear } from './helpers';
+import { acceptDisclaimer, setProcessingYear, useDetailedForm } from './helpers';
 // UI でのデータ投入 → /reports → .xtx 書き出しまでを 1 本で通す。過去の回帰（exportYear のずれ・
 // BS 欄の取り違え・リバースチャージの配線漏れ）は「unit は各自緑・繋ぐと壊れる」結合部分だったため、
 // 出力フロー全体を通して .xtx 出力後の値・ファイル名・文書構造を確かめる。
@@ -33,6 +33,7 @@ test('UI で入力した仕訳が .xtx 出力に反映され、年・売上・�
   await page.goto('/');
   await acceptDisclaimer(page);
   await setProcessingYear(page, 2026);
+  await useDetailedForm(page);
   // 申告者情報（IT部で必須）が欠けると downloadXtx は lockError を出して中断する。ここは
   // 検証対象（仕訳→数字）ではない前提設定なので、UI を通さず設定テーブルへ直接入れる。
   await page.evaluate(async () => {

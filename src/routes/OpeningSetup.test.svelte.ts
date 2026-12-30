@@ -427,6 +427,16 @@ describe('開業費の任意償却額の入力', () => {
     expect(container!.textContent).not.toContain('DecimalError');
   });
 
+  test('作成後のボタンは、仕訳一覧を開くと示す', async () => {
+    await renderOpeningSetup();
+    await fillCustomAmortization('5000');
+    await previewAndConfirm();
+
+    const link = () => container!.querySelector('a[href="/journal"]');
+    await waitFor(() => link() !== null);
+    expect(link()!.textContent!.trim()).toBe(m.simple_open_journal());
+  });
+
   test.each(['', '-5000', 'abc'])(
     '償却額 %j は入力の誤りを表示し、仕訳も設定も作らない',
     async (amount) => {

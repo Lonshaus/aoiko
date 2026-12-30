@@ -3,6 +3,7 @@ import { db } from '../db/db';
 import type { Account } from '../db/types';
 import { setSetting } from '../lib/settings';
 import type { CsvParser } from '../parsers/types';
+import { m } from '../paraglide/messages';
 import {
   buildRunnerScript,
   createVmBridge,
@@ -68,7 +69,7 @@ beforeAll(async () => {
 }, 120_000);
 
 function sideOf(body: string | undefined): 'credit' | 'debit' {
-  return body?.includes('求められる側：借方') ? 'credit' : 'debit';
+  return body?.includes('お金を支払った取引です') ? 'credit' : 'debit';
 }
 
 function openaiReply(content: unknown): VmReply {
@@ -176,6 +177,8 @@ beforeEach(async () => {
   await db.delete();
   await db.open();
   vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(ACCOUNTS);
+  vi.spyOn(ledger, 'selectableAccounts', 'get').mockReturnValue(ACCOUNTS);
+  vi.spyOn(ledger, 'allAccounts', 'get').mockReturnValue(ACCOUNTS);
   importDraft.selectedParserName = parser.name;
   await setSetting('aiEngine', 'openai-compatible');
   await setSetting('openaiBaseUrl', 'http://127.0.0.1:41741/v1');
@@ -200,15 +203,19 @@ describe('同じ応答なら両経路で同じ行・件数になる', () => {
     expect(runner).toEqual(today);
   });
 
-  test('2 つ目のグループの失敗：1 つ目のグループの行は書かれ、状況文言は出ず、同じエラー', async () => {
+  test('2 つ目のグループの失敗：1 つ目のグループの行は書かれ、失敗した件数と同じエラーが出る', async () => {
     const { today, runner } = await bothPaths(async (request) =>
       sideOf(request.body) === 'credit'
         ? openaiReply(ANSWERS.credit)
         : { status: 500, body: 'down' },
     );
     expect(today.rows.map((row) => row.code)).toEqual(['5200', '5200', '']);
-    expect(today.llmStatus).toBe('');
-    expect(today.error).not.toBe('');
+    expect(today.llmStatus).toBe(
+      `${m.import_llm_status({ count: 2, high: 1, low: 1 })} ${m.import_llm_status_failed({ failed: 1 })}`,
+    );
+    expect(today.error).toBe(
+      m.llm_error_server({ status: 500, detail: 'LLM API エラー 500: down' }),
+    );
     expect(today.unseen).toBe('failed');
     expect(runner).toEqual(today);
   });
@@ -219,6 +226,33 @@ describe('同じ応答なら両経路で同じ行・件数になる', () => {
   ])('1 つ目のグループで HTTP %i：何も書かれず同じエラー', async (status, body) => {
     const { today, runner } = await bothPaths(async () => ({ status, body }));
     expect(today.rows.map((row) => row.code)).toEqual(['', '', '']);
+    expect(runner).toEqual(today);
+  });
+
+  test('2 つ目のグループで打ち切られても、どちらの経路でも終わった件数を出す', async () => {
+    const { today, runner } = await bothPaths(async (request) =>
+      sideOf(request.body) === 'credit'
+        ? openaiReply(ANSWERS.credit)
+        : { status: 401, body: 'bad key' },
+    );
+    expect(today.llmStatus).toBe(m.import_llm_status({ count: 2, high: 1, low: 1 }));
+    expect(today.error).toContain('401');
+    expect(today.unseen).toBe('failed');
+    expect(runner).toEqual(today);
+  });
+
+  test('どのグループも終わらないうちに打ち切られたら、件数を出さない', async () => {
+    const { today, runner } = await bothPaths(async () => ({ status: 401, body: 'bad key' }));
+    expect(today.llmStatus).toBe('');
+    expect(today.error).toContain('401');
+    expect(runner).toEqual(today);
+  });
+
+  test('オフラインで通信できなければ、どちらの経路でもオフラインと知らせる', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const { today, runner } = await bothPaths(async () => 'fail');
+    expect(today.error).toBe(m.common_offline_error());
+    expect(today.unseen).toBe('failed');
     expect(runner).toEqual(today);
   });
 

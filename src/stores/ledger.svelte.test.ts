@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { db } from '../db/db';
 import { buildLedgerRows, ledger } from './ledger.svelte';
-import type { Account, JournalEntry, JournalLine } from '../db/types';
+import type { Account, JournalEntry, JournalLine, ParserRule } from '../db/types';
 
 function acc(code: string, year: number, name: string): Account {
   return { code, year, name, category: 'expense', displayOrder: Number(code) };
@@ -72,11 +72,9 @@ describe('ledger.switchYear', () => {
 });
 
 describe('liveQuery 購読の失敗', () => {
-  // switchYear は年度スコープの購読を3本（allAccounts/recentRows/monthlyOverview）
-  // 同時に張り直す。1本だけ失敗させても残り2本が成功して lastError を null に上書きして
-  // しまうため、テストでは3本すべての起点となるクエリを reject させて確実に失敗させる。
   // 年度非依存の購読（constructor 時点で張られる）は beforeEach の db.delete()/open() より
-  // 前に生成されており、テスト用に再オープンした db には追従しないため対象にできない。
+  // 前に生成されており、テスト用に再オープンした db には追従しないことがある。
+  // その購読を対象にするテストは下の freshStore でストアを読み直す。
   function fakeRejectingChain(message: string): () => unknown {
     const reject = () => Promise.reject(new Error(message));
     const handler: ProxyHandler<object> = {
@@ -126,6 +124,208 @@ describe('liveQuery 購読の失敗', () => {
     ledger.switchYear(2027);
     await waitFor(() => ledger.lastError === null, 'lastError がクリアされる');
     expect(ledger.lastError).toBeNull();
+  });
+  // 一度成功した購読は、表が書き換わると読み直す。その読み直しを狙って失敗させる
+  async function failableStore() {
+    const loaded = await freshStore();
+    const failing = new Map<string, string>();
+    const where = loaded.db.journalEntries.where.bind(loaded.db.journalEntries);
+    vi.spyOn(loaded.db.journalEntries, 'where').mockImplementation(((index: string) => {
+      const message = failing.get(index);
+      return message === undefined ? where(index) : fakeRejectingChain(message)();
+    }) as unknown as typeof loaded.db.journalEntries.where);
+    for (const table of [loaded.db.vendors, loaded.db.parserRules]) {
+      const orderBy = table.orderBy.bind(table);
+      vi.spyOn(table, 'orderBy').mockImplementation(((index: string) => {
+        const message = failing.get(table.name);
+        return message === undefined ? orderBy(index) : fakeRejectingChain(message)();
+      }) as unknown as typeof table.orderBy);
+    }
+    return { ...loaded, failing };
+  }
+
+  async function failRecentRows() {
+    const loaded = await failableStore();
+    const { db: fresh, ledger: store, failing } = loaded;
+    await fresh.journalEntries.add(entry('r1', 2026, '2026-04-01'));
+    await waitFor(() => store.recentLedgerRows.length === 1, '直近の仕訳');
+    failing.set('year', 'boom-rows');
+    await fresh.journalEntries.add(entry('r2', 2026, '2026-04-02'));
+    await waitFor(() => store.lastError === 'boom-rows', '直近の仕訳の失敗');
+    return loaded;
+  }
+
+  test('年度の読み取り3本のうち1本だけが失敗したら、残り2本が成功しても lastError は残る', async () => {
+    const { db: fresh, ledger: store } = await failRecentRows();
+    const month = String(new Date().getMonth() + 1).padStart(2, '0');
+    await fresh.accounts.add(acc('5150', 2026, '消耗品費'));
+    await fresh.journalEntries.add(entry('r3', 2026, `2026-${month}-01`));
+    await waitFor(() => store.allAccounts.length === 2, '科目の読み直し');
+    await waitFor(() => store.monthlyOverview.entryCount === 1, '月次の読み直し');
+    expect(store.lastError).toBe('boom-rows');
+  });
+
+  test('失敗した購読が成功すると lastError は消える', async () => {
+    const { db: fresh, ledger: store, failing } = await failRecentRows();
+    failing.clear();
+    await fresh.journalEntries.add(entry('r3', 2026, '2026-04-03'));
+    await waitFor(() => store.recentLedgerRows.length === 3, '直近の仕訳の読み直し');
+    expect(store.lastError).toBeNull();
+  });
+
+  test('年度を切り替えると、前の年度の購読のエラーは消える', async () => {
+    const { ledger: store, failing } = await failRecentRows();
+    failing.clear();
+    store.switchYear(2027);
+    expect(store.lastError).toBeNull();
+  });
+
+  test.each([
+    ['boom-first', 'boom-later'],
+    ['boom-same', 'boom-same'],
+  ])('2つの購読が順に失敗し、後の方が直ると前の文面に戻る（%s / %s）', async (first, later) => {
+    const { db: fresh, ledger: store, failing } = await failableStore();
+    await fresh.vendors.add({ id: 'v1', name: '取引先1' });
+    await fresh.parserRules.add({ id: 'p1', priority: 1 } as ParserRule);
+    await waitFor(
+      () => store.vendors.length === 1 && store.parserRules.length === 1,
+      '最初の読み取り',
+    );
+    const before = store.errorCount;
+
+    failing.set('vendors', first);
+    await fresh.vendors.add({ id: 'v2', name: '取引先2' });
+    await waitFor(() => store.errorCount === before + 1, '1件目の失敗');
+    failing.set('parserRules', later);
+    await fresh.parserRules.add({ id: 'p2', priority: 2 } as ParserRule);
+    await waitFor(() => store.errorCount === before + 2, '2件目の失敗');
+    expect(store.lastError).toBe(later);
+
+    failing.delete('parserRules');
+    await fresh.parserRules.add({ id: 'p3', priority: 3 } as ParserRule);
+    await waitFor(() => store.parserRules.length === 3, '2件目の回復');
+    expect(store.lastError).toBe(first);
+    failing.delete('vendors');
+    await fresh.vendors.add({ id: 'v3', name: '取引先3' });
+    await waitFor(() => store.vendors.length === 3, '1件目の回復');
+    expect(store.lastError).toBeNull();
+    expect(store.errorCount).toBe(before + 2);
+  });
+});
+
+const opened: (typeof db)[] = [];
+// 作った直後からの読み込みを扱うため、ストアと db を読み直す。prepare は読み込みより前に差し込む
+async function freshStore(prepare?: (fresh: typeof db) => void) {
+  vi.resetModules();
+  const { db: fresh } = await import('../db/db');
+  await fresh.open();
+  opened.push(fresh);
+  prepare?.(fresh);
+  const { ledger: store } = await import('./ledger.svelte');
+  return { db: fresh, ledger: store };
+}
+const pause = () => new Promise((r) => setTimeout(r, 100));
+function interceptSetting(
+  fresh: typeof db,
+  key: string,
+  read: (original: () => Promise<unknown>) => Promise<unknown>,
+) {
+  const get = fresh.settings.get.bind(fresh.settings);
+  return vi
+    .spyOn(fresh.settings, 'get')
+    .mockImplementation(((name: 'currentYear') =>
+      name === key ? read(() => get(name)) : get(name)) as unknown as typeof fresh.settings.get);
+}
+// 放すまで読み取りを返さない。放した後は素通しする
+function makeGate() {
+  const held: (() => void)[] = [];
+  let open = false;
+  return {
+    hold: (original: () => Promise<unknown>) =>
+      open ? original() : new Promise((resolve) => held.push(() => resolve(original()))),
+    release: () => {
+      open = true;
+      for (const run of held.splice(0)) {
+        run();
+      }
+    },
+  };
+}
+
+describe('記帳の入力欄を開けるかどうか', () => {
+  afterEach(() => {
+    for (const fresh of opened.splice(0)) {
+      fresh.close();
+    }
+  });
+
+  test('年度を切り替えると、その年度の科目が届くまで waiting になる', async () => {
+    const { ledger: store } = await freshStore();
+    await waitFor(() => store.entryStatus === 'ready', '最初の読み込み');
+    store.switchYear(2027);
+    expect(store.entryStatus).toBe('waiting');
+    await waitFor(() => store.entryStatus === 'ready', '切り替え後の読み込み');
+    expect(store.accounts.map((a) => a.code)).toEqual(['5140']);
+  });
+
+  test('科目の読み取りに失敗すると failed になる', async () => {
+    const { ledger: store } = await freshStore((fresh) => {
+      interceptSetting(fresh, 'accountProfile', () => Promise.reject(new Error('boom')));
+    });
+    await waitFor(() => store.entryStatus === 'failed', '失敗の反映');
+  });
+
+  test('科目の一覧が空の間は waiting のままで、科目が入ると ready になる', async () => {
+    await db.accounts.clear();
+    const { db: fresh, ledger: store } = await freshStore();
+    await store.whenAccountsReady();
+    await pause();
+    expect(store.allAccounts).toEqual([]);
+    expect(store.entryStatus).toBe('waiting');
+    await fresh.accounts.add(acc('5130', 2026, '水道光熱費'));
+    await waitFor(() => store.entryStatus === 'ready', '科目の到着');
+  });
+
+  test('whenEntryReady は最後の読み込みが届くまで解決せず、届いた後はすぐ解決する', async () => {
+    const gate = makeGate();
+    const { ledger: store } = await freshStore((fresh) => {
+      interceptSetting(fresh, 'realEstateIncomeEnabled', gate.hold);
+    });
+    let resolved = false;
+    void store.whenEntryReady().then(() => {
+      resolved = true;
+    });
+    await store.whenAccountsReady();
+    await pause();
+    expect(resolved).toBe(false);
+    gate.release();
+    await waitFor(() => resolved, '解決');
+
+    let again = false;
+    void store.whenEntryReady().then(() => {
+      again = true;
+    });
+    await Promise.resolve();
+    expect(again).toBe(true);
+  });
+
+  test('whenEntryReady は失敗の間は解決せず、読み直して届くと解決する', async () => {
+    let broken = true;
+    const { ledger: store } = await freshStore((fresh) => {
+      interceptSetting(fresh, 'accountProfile', (original) =>
+        broken ? Promise.reject(new Error('boom')) : original(),
+      );
+    });
+    let resolved = false;
+    void store.whenEntryReady().then(() => {
+      resolved = true;
+    });
+    await waitFor(() => store.entryStatus === 'failed', '失敗の反映');
+    await pause();
+    expect(resolved).toBe(false);
+    broken = false;
+    store.switchYear(2027);
+    await waitFor(() => resolved, '解決');
   });
 });
 

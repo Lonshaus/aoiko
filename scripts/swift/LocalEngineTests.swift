@@ -439,10 +439,11 @@ func testAppleAiRunFailureCodes(script: String) {
     let completion = Completion()
     let runner = makeRunner(completion, local: local)
     runner.start(1, script: script, spec: spec(engine: "apple-ai", kind: "classify"))
-    let error = completion.wait(10)?["error"] as? [String: Any]
+    let result = completion.wait(10)?["result"] as? [String: Any]
+    let row = (result?["suggestions"] as? [[[String: Any]]])?.first?.first
     check(
-        error?["code"] as? String == "llm"
-            && error?["message"] as? String
+        row?["failed"] as? Bool == true
+            && row?["reason"] as? String
                 == "入力データが大きすぎて処理できません。件数を減らして、もう一度お試しください。",
         "apple-ai classify: code 7 gives the same message as the web view path")
 }

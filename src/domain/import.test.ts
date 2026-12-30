@@ -9,9 +9,14 @@ import {
   ImportFormatChangedError,
   type ImportRow,
 } from './import';
+import { createDraftInvoice, issueInvoice } from './invoice';
+import { receiveInvoicePayment } from './invoice-receipt';
+import { buildManualEntry, saveManualEntry } from './manual-entry';
 import { reverseEntry } from './reverse';
 import type { ParsedTransaction } from '../parsers/types';
-import type { Account } from '../db/types';
+import type { Account, EntrySource } from '../db/types';
+import { emptyLine } from './frequent-items';
+import { newId } from '../lib/id';
 import { setSetting } from '../lib/settings';
 import { BUILTIN_DEFINITIONS } from '../parsers';
 import type { FormatFingerprint } from '../parsers/_declarative/resolve';
@@ -291,6 +296,33 @@ describe('findOverlappingRows', () => {
   });
 });
 
+describe('findOverlappingRows の補助科目', () => {
+  test('両方の補助科目が分かっていて違う明細だけを外す', async () => {
+    await commitImport({ ...KNOWN_INFO, fileHash: 'sub', knownSubAccountId: 'subA' }, [
+      {
+        transaction: tx({ date: '2026-05-01', amount: '500', side: 'credit' }),
+        counterpartAccountCode: '5200',
+      },
+    ]);
+    await commitImport({ ...KNOWN_INFO, fileHash: 'none' }, [
+      {
+        transaction: tx({ date: '2026-05-02', amount: '600', side: 'credit' }),
+        counterpartAccountCode: '5200',
+      },
+    ]);
+    const next = [
+      tx({ date: '2026-05-01', amount: '500', side: 'credit' }),
+      tx({ date: '2026-05-02', amount: '600', side: 'credit' }),
+    ];
+    const flagged = async (sub?: string) => [
+      ...(await findOverlappingRows(next, KNOWN_INFO.knownAccountCode, sub)).keys(),
+    ];
+    expect(await flagged('subB')).toEqual([1]);
+    expect(await flagged('subA')).toEqual([0, 1]);
+    expect(await flagged()).toEqual([0, 1]);
+  });
+});
+
 describe('findOverlappingRows の金額の書き方（R8）', () => {
   test('既存の明細が 1234.00 で保存されていても、取り込む 1234 と重複とみなす', async () => {
     await commitImport({ ...KNOWN_INFO, fileHash: 'legacy' }, [
@@ -306,6 +338,105 @@ describe('findOverlappingRows の金額の書き方（R8）', () => {
       KNOWN_INFO.knownAccountCode,
     );
     expect(flagged.has(0)).toBe(true);
+  });
+});
+
+describe('findOverlappingRows の、CSV 以外で記帳した仕訳', () => {
+  // 1130 の側が side の仕訳を 1 件書く
+  async function record(
+    date: string,
+    amount: string,
+    side: 'debit' | 'credit',
+    source: EntrySource = 'manual',
+  ): Promise<string> {
+    const known = { ...emptyLine(), accountCode: '1130', amount };
+    const other = { ...emptyLine(), accountCode: side === 'debit' ? '4110' : '5200', amount };
+    const built = buildManualEntry({
+      date,
+      description: '手で記帳',
+      department: '',
+      debits: [side === 'debit' ? known : other],
+      credits: [side === 'debit' ? other : known],
+      now: Date.now(),
+    });
+    await saveManualEntry({
+      entry: { ...built.entry, source },
+      lines: built.lines,
+      allowedFiledYears: [],
+    });
+    return built.entry.id;
+  }
+  const row = (side: 'debit' | 'credit' = 'credit', amount = '1000') =>
+    tx({ date: '2026-05-01', amount, side });
+  const flagsOf = async (rows: ParsedTransaction[], code = '1130') => [
+    ...(await findOverlappingRows(rows, code)),
+  ];
+
+  test.each(['manual', 'ocr', 'paste', 'extension'] as const)(
+    '%s で記帳した取引と重なる行は、手で記帳した側の候補にする',
+    async (source) => {
+      await record('2026-05-01', '1000', 'credit', source);
+      expect(await flagsOf([row()])).toEqual([[0, 'entry']]);
+    },
+  );
+
+  test('同じ金額の買い物が 2 件あり、記帳が 1 件なら 1 件だけ候補にする', async () => {
+    await record('2026-05-01', '1000', 'credit');
+    expect(await flagsOf([row(), row()])).toEqual([[0, 'entry']]);
+  });
+
+  test('CSV の仕訳と手で記帳した仕訳を、合わせて数える', async () => {
+    await commitImport({ ...KNOWN_INFO, fileHash: 'mixed' }, [
+      { transaction: row(), counterpartAccountCode: '5130' },
+    ]);
+    await record('2026-05-01', '1000', 'credit');
+    expect(await flagsOf([row(), row(), row()])).toEqual([
+      [0, 'csv'],
+      [1, 'entry'],
+    ]);
+  });
+
+  test('同じ金額でも反対側の取引は候補にしない', async () => {
+    await record('2026-05-01', '1000', 'credit');
+    expect(await flagsOf([row('debit')])).toEqual([]);
+  });
+
+  test.each(['opening', 'carryover', 'badDebtReversal'] as const)(
+    '%s の仕訳は突合対象外',
+    async (source) => {
+      await record('2026-05-01', '1000', 'credit', source);
+      expect(await flagsOf([row()])).toEqual([]);
+    },
+  );
+
+  test('訂正した仕訳と、その訂正仕訳は突合対象外', async () => {
+    await reverseEntry(await record('2026-05-01', '1000', 'credit'));
+    expect(await flagsOf([row()])).toEqual([]);
+    const today = (await db.journalEntries.filter((e) => e.originalEntryId !== undefined).first())!;
+    expect(await flagsOf([tx({ date: today.date, amount: '1000', side: 'debit' })])).toEqual([]);
+  });
+
+  test('請求書の発行は対象外で、その入金は銀行の明細の候補になる', async () => {
+    const vendorId = newId();
+    await db.vendors.add({ id: vendorId, name: '取引先A' });
+    const draft = createDraftInvoice('invoice', vendorId, '2026-05-01');
+    draft.lineItems = [
+      { id: newId(), name: '制作費', quantity: '1', unitPrice: '1000', taxRate: 0.1 },
+    ];
+    const invoice = await issueInvoice(draft, 'INV');
+    expect(await flagsOf([tx({ amount: '1100', side: 'debit' })], '1310')).toEqual([]);
+
+    await receiveInvoicePayment({
+      invoiceId: invoice.id,
+      date: '2026-05-01',
+      received: '1100',
+      withheld: '',
+      fee: '',
+      feeInvoice: '',
+      into: { accountCode: '1130' },
+      allowedFiledYears: [],
+    });
+    expect(await flagsOf([row('debit', '1100')])).toEqual([[0, 'entry']]);
   });
 });
 

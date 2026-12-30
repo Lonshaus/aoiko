@@ -1,6 +1,8 @@
+import { parseStoredDecimal } from '../lib/amount-input';
 import { D, toAmountString } from '../lib/decimal';
 import { newId } from '../lib/id';
 import type { InputUsageCategory, TaxCategory } from '../db/types';
+import type { InvoiceAnswer } from './invoice-answer';
 import { m } from '../paraglide/messages';
 // 家事按分の自動分解。借方明細で homeOfficeRatio が 1 未満の場合、
 // 「事業使用分（経費）」と「個人使用分（1610 事業主貸）」の 2 行に分解する。
@@ -21,6 +23,7 @@ export interface SplittableLine {
   inputUsageCategory?: '' | InputUsageCategory;
   itemId?: string;
   quantity?: string;
+  invoice?: InvoiceAnswer;
 }
 
 export class HomeOfficeRatioError extends Error {
@@ -58,6 +61,12 @@ export function isValidDefaultRatio(ratio: string): boolean {
   } catch {
     return false;
   }
+}
+// 入力欄の刻みは 0.01。刻みの起点（min）を値の端数に合わせ、細かい比率も不正にせず、矢印では
+// 0.01 ずつ動くようにする
+export function ratioStepBase(ratio: string): string {
+  const value = parseStoredDecimal(ratio, { allowNegative: false });
+  return value === undefined ? '0' : value.modulo('0.01').toFixed();
 }
 // 借方明細群を受け取り、家事按分のあるものを分解した新しい配列を返す。
 // 個人使用分（事業主貸）は合算され、必要なら 1 行追加される。

@@ -2,6 +2,9 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { clearUnsavedGuard, setUnsavedGuard } from '../../router.svelte';
   import AccountSelect from '../AccountSelect.svelte';
+  import AccountFinder from '../AccountFinder.svelte';
+  import AccountFinderButton from '../AccountFinderButton.svelte';
+  import type { FinderTarget } from '../account-finder';
   import FilePicker from '../FilePicker.svelte';
   import ListField from './ListField.svelte';
   import { ledger } from '../../stores/ledger.svelte';
@@ -74,7 +77,8 @@
     custom && !collides && collidesWithAny(model.displayName, otherCustomNames, skeleton),
   );
   const named = $derived(model.headerMode !== 'none');
-  const selectedAccount = $derived(ledger.accounts.find((a) => a.code === model.accountCode));
+  const selectedAccount = $derived(ledger.allAccounts.find((a) => a.code === model.accountCode));
+  let finding = $state.raw<FinderTarget | null>(null);
 
   function problemsAt(path: string): string[] {
     return problems.filter((p) => p.path === path).map((p) => problemText(p, snapshot));
@@ -334,16 +338,30 @@
         {/if}
         <div class="space-y-1">
           <span class={captionClass}>{m.csv_format_field_account()}</span>
-          <AccountSelect
-            bind:value={model.accountCode}
-            groups={ledger.groupedAccounts()}
-            placeholder={m.csv_format_account_placeholder()}
-            name="csvFormatAccountCode"
-            ariaLabel={m.csv_format_field_account()}
-            ariaInvalid={invalid('accountCode')}
-            ariaDescribedby={describedBy('accountCode')}
-            class={selectClass}
-          />
+          <div class="flex items-end gap-2">
+            <div class="min-w-0 flex-1">
+              <AccountSelect
+                bind:value={model.accountCode}
+                groups={ledger.selectableGroupedAccounts()}
+                placeholder={m.csv_format_account_placeholder()}
+                name="csvFormatAccountCode"
+                ariaLabel={m.csv_format_field_account()}
+                ariaInvalid={invalid('accountCode')}
+                ariaDescribedby={describedBy('accountCode')}
+                class={selectClass}
+              />
+            </div>
+            <AccountFinderButton
+              field={m.csv_format_field_account()}
+              onopen={(opener) =>
+                (finding = {
+                  opener,
+                  field: m.csv_format_field_account(),
+                  accounts: () => ledger.registrableAccounts(),
+                  onpick: (code) => (model.accountCode = code),
+                })}
+            />
+          </div>
           {#if selectedAccount}
             <!-- 狭い画面では select に科目名が収まらないため、全文を下に出す。値は select が読み上げる。 -->
             <p
@@ -356,7 +374,7 @@
             </p>
           {/if}
           <p class={captionClass}>{m.csv_format_account_hint()}</p>
-          {#if model.accountCode !== '' && !ledger.accounts.some((a) => a.code === model.accountCode)}
+          {#if model.accountCode !== '' && !ledger.allAccounts.some((a) => a.code === model.accountCode)}
             <p
               class="text-xs text-amber-700 [@media_screen_and_(prefers-color-scheme:dark)]:text-amber-400"
             >
@@ -961,3 +979,5 @@
     </div>
   </form>
 </section>
+
+<AccountFinder target={finding} onclose={() => (finding = null)} />

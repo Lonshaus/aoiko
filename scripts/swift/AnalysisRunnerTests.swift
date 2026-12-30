@@ -88,6 +88,12 @@ final class Recorder: @unchecked Sendable {
         return fetches.map { $0.2 }
     }
 
+    func lastRequest() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return fetches.last?.1 ?? 0
+    }
+
     func progressSeen() -> [(Int64, Int64)] {
         lock.lock()
         defer { lock.unlock() }
@@ -196,6 +202,52 @@ func testRunsTheBundle(_ script: String) {
     check(contextReleased(runner), "bundle: the context is released when the job ends")
 }
 
+func classifySpec(rows: Int) -> String {
+    let inputs = (0..<rows).map { ["ref": "\($0)", "description": "d\($0)", "amount": "1"] }
+    let options: [String: Any] = [
+        "knownAccountCode": "1130", "knownSide": "credit",
+        "candidateAccounts": [["code": "5200", "name": "消耗品費", "category": "expense"]],
+    ]
+    let spec: [String: Any] = [
+        "job": "job-1", "kind": "classify", "engine": "openai-compatible", "locale": "ja",
+        "notify": false,
+        "adapter": ["model": "m", "apiKey": "", "baseUrl": "http://127.0.0.1:41741/v1"],
+        "input": ["groups": [["knownSide": "credit", "inputs": inputs, "options": options]]],
+    ]
+    return String(decoding: try! JSONSerialization.data(withJSONObject: spec), as: UTF8.self)
+}
+// 行を分けて送り、制限時間のタイマーを片付けてジョブが終わる。取消しでは、終わった問い合わせの行が残る。
+func testClassifyInRequestsOf40(_ script: String) {
+    let answers = #"{"classifications":[{"ref":"0","accountCode":"5200","confidence":"high"}]}"#
+    let recorder = Recorder()
+    recorder.answer = { _ in llmReply(content: answers) }
+    let runner = makeRunner(recorder)
+    runner.start(1, script: script, spec: classifySpec(rows: 45))
+    check(waitComplete(recorder), "classify: the job completes")
+    let result = recorder.lastComplete().flatMap { json($0.1) }?["result"] as? [String: Any]
+    let suggestions = (result?["suggestions"] as? [[[String: Any]]])?.first
+    check(suggestions?.count == 45, "classify: every row has a result")
+    check(suggestions?.first?["accountCode"] as? String == "5200", "classify: the answer is applied")
+    check(recorder.fetchFrames().count == 2, "classify: 45 rows go out in two requests")
+    check(
+        !recorder.fetchFrames().contains { requestBody($0).contains("1130") },
+        "classify: the source account code is not sent")
+    check(contextReleased(runner), "classify: the context is released when the job ends")
+
+    let cancelled = Recorder()
+    let second = makeRunner(cancelled)
+    second.start(2, script: script, spec: classifySpec(rows: 45))
+    check(cancelled.fetched.wait(timeout: .now() + 10) == .success, "classify cancel: the first request is sent")
+    second.reply(2, request: cancelled.lastRequest(), body: llmReply(content: answers))
+    check(cancelled.fetched.wait(timeout: .now() + 10) == .success, "classify cancel: the second request is sent")
+    second.cancel(2)
+    check(waitComplete(cancelled, 3), "classify cancel: the job ends")
+    let outcome = cancelled.lastComplete().flatMap { json($0.1) }
+    let partial = (outcome?["partial"] as? [[String: Any]])?.first?["suggestions"] as? [Any]
+    check(outcome?["outcome"] as? String == "cancelled", "classify cancel: the outcome is cancelled")
+    check(partial?.count == 40, "classify cancel: the finished request is kept")
+}
+
 func testInjectionStringsStayData(_ script: String) {
     let clean = Recorder()
     clean.answer = { _ in llmReply(content: orderContent) }
@@ -267,8 +319,8 @@ func testFailedFetchIsAConnectionFailure(_ script: String) {
     check(error?["code"] as? String == "connection", "connection: the code is connection")
     check(error?["message"] == nil, "connection: no reason text is carried")
 }
-// A3：JSON でない 200 の応答は、web view（WebKit の Response.json()）と同じ文言で失敗する。
-func testNonJsonReplyUsesTheWebViewText(_ script: String) {
+// JSON でない 200 の応答は、中身やエンジンのエラーを出さず、画面の言語の決まった文で失敗する。
+func testNonJsonReplyFailsWithTheFixedText(_ script: String) {
     let recorder = Recorder()
     recorder.answer = { _ in
         let meta = try! JSONSerialization.data(withJSONObject: [
@@ -287,8 +339,8 @@ func testNonJsonReplyUsesTheWebViewText(_ script: String) {
     let error = result?["error"] as? [String: Any]
     check(result?["outcome"] as? String == "failed", "non-json: the outcome is failed")
     check(
-        error?["message"] as? String == "The string did not match the expected pattern.",
-        "non-json: the text matches the web view")
+        error?["message"] as? String == "AI の返答を読み取れませんでした。もう一度お試しください。",
+        "non-json: the fixed text is used")
 }
 
 func testAThrownExceptionFails() {
@@ -418,11 +470,12 @@ struct AnalysisRunnerTests {
         }
         check(script.hasPrefix(marker), "bundle: runner.js starts with the marker")
         testRunsTheBundle(script)
+        testClassifyInRequestsOf40(script)
         testInjectionStringsStayData(script)
         testCancelDuringAPendingFetch(script)
         testACancelQueuedBeforeRunStillEnds(script)
         testFailedFetchIsAConnectionFailure(script)
-        testNonJsonReplyUsesTheWebViewText(script)
+        testNonJsonReplyFailsWithTheFixedText(script)
         testAThrownExceptionFails()
         testANeverSettlingPromiseEndsOnCancel()
         testTimersRejectNonFunctions()

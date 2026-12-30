@@ -64,7 +64,7 @@ export class ChromeAiAdapter implements LlmAdapter {
         );
       }
       const raw = await session.prompt(input, {
-        responseConstraint: SCHEMAS[this.purpose],
+        responseConstraint: options?.answerSchema ?? SCHEMAS[this.purpose],
         ...(options?.signal ? { signal: options.signal } : {}),
       });
       try {

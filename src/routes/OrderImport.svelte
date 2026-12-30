@@ -11,10 +11,14 @@
   import { filedYearGuard } from '../lib/filed-year-guard.svelte';
   import { allowFiledYearWriteInThisTransaction } from '../db/filed-year-guard';
   import { ledger } from '../stores/ledger.svelte';
+  import { withCurrentAccount } from '../domain/account-groups';
   import { analysis } from '../stores/analysis.svelte';
   import { orderDraft, type PreparedOrder, type ReviewItem } from '../stores/order-draft.svelte';
   import type { JournalLine } from '../db/types';
   import AccountSelect from '../components/AccountSelect.svelte';
+  import AccountFinder from '../components/AccountFinder.svelte';
+  import AccountFinderButton from '../components/AccountFinderButton.svelte';
+  import type { FinderTarget } from '../components/account-finder';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import DiscardCandidatesDialog from '../components/DiscardCandidatesDialog.svelte';
   import { escapeHtml } from '../lib/html-escape';
@@ -49,11 +53,16 @@
   let pending = $state<PreparedOrder | null>(null);
 
   const accountGroups = $derived(ledger.groupedAccounts());
+  let finding = $state.raw<FinderTarget | null>(null);
 
   onMount(() => {
     analysis.enter('order');
     return () => analysis.leave('order');
   });
+
+  function findAccount(opener: HTMLElement, field: string, onpick: (code: string) => void) {
+    finding = { opener, field, accounts: () => ledger.selectableFor('business'), onpick };
+  }
 
   async function analyze() {
     if (preparing) {
@@ -404,13 +413,13 @@
       </div>
 
       <ScrollX>
-        <table class="w-full min-w-[600px] text-sm">
+        <table class="w-full min-w-[632px] text-sm">
           <thead>
             <tr class="text-xs text-muted-foreground border-b">
               <th class="text-left font-normal px-2 py-2">{m.order_th_description()}</th>
               <th class="text-right font-normal px-2 py-2 w-32">{m.order_th_amount()}</th>
               <th class="text-left font-normal px-2 py-2 w-24">{m.order_th_tax_rate()}</th>
-              <th class="text-left font-normal px-2 py-2 w-64">{m.order_th_account()}</th>
+              <th class="text-left font-normal px-2 py-2 w-72">{m.order_th_account()}</th>
               <th class="px-2 py-2 w-12"></th>
             </tr>
           </thead>
@@ -458,13 +467,25 @@
                   </select>
                 </td>
                 <td class="px-2 py-2">
-                  <AccountSelect
-                    bind:value={item.accountCode}
-                    groups={accountGroups}
-                    name="order-item-{i}-account"
-                    ariaLabel={m.order_th_account()}
-                    class="w-full px-2 py-1 bg-background border rounded text-foreground text-xs"
-                  />
+                  <div class="flex gap-1">
+                    <AccountSelect
+                      bind:value={item.accountCode}
+                      groups={accountGroups}
+                      name="order-item-{i}-account"
+                      ariaLabel={m.order_th_account()}
+                      class="w-full min-w-0 flex-1 px-2 py-1 bg-background border rounded text-foreground text-xs"
+                    />
+                    <AccountFinderButton
+                      field={m.order_th_account()}
+                      onopen={(opener) =>
+                        findAccount(
+                          opener,
+                          m.order_th_account(),
+                          (code) => (item.accountCode = code),
+                        )}
+                      class="py-1"
+                    />
+                  </div>
                 </td>
                 <td class="px-2 py-2">
                   <button
@@ -491,22 +512,34 @@
       </ScrollX>
 
       <div class="pt-4 border-t border-border/50">
-        <label class="block max-w-md">
-          <span class="text-xs text-muted-foreground">{m.order_label_payment_account()}</span>
-          <select
-            bind:value={draft.paymentAccount}
-            name="orderPaymentAccount"
-            class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
-          >
-            {#each accountGroups as group (group.category)}
-              <optgroup label={group.label}>
-                {#each group.items as a (a.code)}
-                  <option value={a.code}>{a.code} {a.name}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          </select>
-        </label>
+        <div class="flex max-w-md items-end gap-2">
+          <label class="block min-w-0 flex-1">
+            <span class="text-xs text-muted-foreground">{m.order_label_payment_account()}</span>
+            <select
+              bind:value={draft.paymentAccount}
+              name="orderPaymentAccount"
+              class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground"
+            >
+              {#each withCurrentAccount(accountGroups, draft.paymentAccount, ledger.allAccounts) as group (group.category)}
+                <optgroup label={group.label}>
+                  {#each group.items as a (a.code)}
+                    <option value={a.code}>{a.code} {a.name}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+          </label>
+          <AccountFinderButton
+            field={m.order_label_payment_account()}
+            onopen={(opener) =>
+              findAccount(
+                opener,
+                m.order_label_payment_account(),
+                (code) => (draft.paymentAccount = code),
+              )}
+            class="h-[42px]"
+          />
+        </div>
       </div>
 
       <div class="flex justify-end gap-2">
@@ -544,3 +577,5 @@
   onconfirm={confirmDiscard}
   oncancel={cancelDiscard}
 />
+
+<AccountFinder target={finding} onclose={() => (finding = null)} />

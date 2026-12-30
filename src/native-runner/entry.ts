@@ -9,6 +9,7 @@ import {
   GeminiAdapter,
   LlmError,
   OpenAICompatibleAdapter,
+  abortError,
   isAbortError,
   type LlmAdapter,
   type LlmImageInput,
@@ -81,13 +82,17 @@ async function extractOrder(adapter: LlmAdapter, text: string, signal: AbortSign
       );
   return parseOrderResponse(raw);
 }
-function abortedError(): Error {
-  return new DOMException('The operation was aborted.', 'AbortError');
+// OS の AI は途中で止められない。取消しの猶予のうちに、終わった分を持って抜ける。
+function untilAborted<T>(signal: AbortSignal, promise: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(abortError()), { once: true });
+    promise.then(resolve, reject);
+  });
 }
 // ネイティブ側が取消しを求めていると false が返る。Wasm の中で専用スレッドが塞がっていても、ここで止まれる。
 function report(done: number, total: number): void {
   if (host().progress(done, total) === false) {
-    throw abortedError();
+    throw abortError();
   }
 }
 // tesseract の段階ごとの進捗（全体を 100 とする）。認識中は回呼の値を使わず、回数だけ進める。
@@ -124,7 +129,7 @@ async function tesseractReceipt(signal: AbortSignal): Promise<ReceiptExtracted> 
       } as ImageData);
       step(TESSERACT_STEPS.image);
       if (signal.aborted) {
-        throw abortedError();
+        throw abortError();
       }
       let calls = 0;
       text = engine.getText(() => {
@@ -213,14 +218,19 @@ async function run(specJson: string): Promise<string> {
     const suggestions: unknown[][] = [];
     report(0, groups.length);
     for (const [index, group] of groups.entries()) {
-      const answer = await classifyWithLlm(
-        adapter,
-        group.inputs,
-        { ...group.options, candidateAccounts: group.options.candidateAccounts as Account[] },
-        { signal },
+      const answer = await untilAborted(
+        signal,
+        classifyWithLlm(
+          adapter,
+          group.inputs,
+          { ...group.options, candidateAccounts: group.options.candidateAccounts as Account[] },
+          {
+            signal,
+            onFinished: (finished) => partial.push({ group: index, suggestions: finished }),
+          },
+        ),
       );
       suggestions.push(answer);
-      partial.push({ group: index, suggestions: answer });
       report(index + 1, groups.length);
     }
     return JSON.stringify({ outcome: 'done', result: { suggestions } });

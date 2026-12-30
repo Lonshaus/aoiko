@@ -1221,6 +1221,8 @@ describe('区分ごとの復元', () => {
       },
     },
     customCsvFormatsEnabled: true,
+    accountProfile: { industries: ['it'], stock: true, staff: false, loans: true },
+    entryFormMode: 'simple',
     aiEngine: 'openai-compatible',
     geminiModel: 'gemini-x',
     openaiBaseUrl: 'http://localhost:11434/v1',
@@ -1257,6 +1259,16 @@ describe('区分ごとの復元', () => {
     await db.parserRules.add(rule);
     await db.importBatches.add(batch);
     await db.csvFormats.add(csvFormat);
+    await db.frequentItems.add({
+      id: 'fi1',
+      name: '事務所の家賃',
+      accountCode: '5260',
+      paymentAccountCode: '1130',
+      taxRate: 0.1,
+      amount: '80000',
+      createdAt: 1,
+      updatedAt: 2,
+    });
     await db.attachments.add({
       id: 'at1',
       entryId: 'e1',
@@ -1330,6 +1342,19 @@ describe('区分ごとの復元', () => {
     expect(await db.settings.get('currentYear')).toBeUndefined();
     expect((await db.settings.get('ocrEngine'))?.value).toBe('tesseract');
     expect(await db.settings.get('tesseractLangPath')).toBeUndefined();
+  });
+
+  test('「AI に候補を聞く」の送信前確認は、バックアップから省略できない', async () => {
+    const backup = {
+      version: PAYLOAD_VERSION,
+      exportedAt: '2026-05-10',
+      tables: { settings: [{ key: 'skipSuggestSendConfirm', value: true, updatedAt: 9 }] },
+    };
+    await restoreFromJson(backup);
+    expect(await db.settings.get('skipSuggestSendConfirm')).toBeUndefined();
+    await db.settings.put({ key: 'skipSuggestSendConfirm', value: false, updatedAt: 1 });
+    await restoreFromJson(backup);
+    expect((await db.settings.get('skipSuggestSendConfirm'))?.value).toBe(false);
   });
 
   test('バックアップに入れられた端末専用の記録は書き込まず、この端末の値を残す', async () => {

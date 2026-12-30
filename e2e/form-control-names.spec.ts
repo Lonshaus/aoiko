@@ -298,6 +298,24 @@ const CONDITIONAL_STATES: ReadonlyArray<{
   drive: (page: Page, observe: () => Promise<void>) => Promise<void>;
 }> = [
   {
+    name: '簡易入力：資産になる支出の質問と、お金の移動の選択肢を出す',
+    path: '/',
+    drive: async (page, observe) => {
+      await page.locator('input[name="entryFormMode"][value="simple"]').press('Space');
+      const form = page.getByTestId('simple-entry-form');
+      await form.locator('[name="simpleSearch"]').fill('パソコン');
+      await observe();
+      await form.getByRole('list').getByRole('button', { name: 'パソコン' }).first().press('Enter');
+      await form.locator('input[name="simplePayment"][value="1130"]').press('Space');
+      await form.locator('[name="simple-amount"]').fill('250000');
+      await form.locator('input[name="simpleBusinessOnly"][value="yes"]').press('Space');
+      await expect(form.locator('[name="simpleIsAsset"]')).toHaveCount(2);
+      await observe();
+      await form.locator('input[name="simpleKind"][value="movement"]').press('Space');
+      await expect(form.locator('[name="simpleMovement"]').first()).toBeAttached();
+    },
+  },
+  {
     name: '仕訳フォーム：商品管理の科目を借方・貸方に選び、商品と数量まで出す',
     path: '/',
     drive: async (page) => {

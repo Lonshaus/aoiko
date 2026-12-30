@@ -61,6 +61,16 @@ export async function discardInvalidCurrentYear(): Promise<void> {
     }
   });
 }
+// 入力方法が未設定なら、仕訳がある帳簿は借方・貸方、まだ無い帳簿は簡易入力にする。
+// 決めた後は利用者の切り替えだけが変える。
+export async function decideEntryFormMode(): Promise<void> {
+  const stored = (await db.settings.get('entryFormMode'))?.value;
+  if (stored === 'simple' || stored === 'detailed') {
+    return;
+  }
+  const value = (await db.journalEntries.count()) > 0 ? 'detailed' : 'simple';
+  await db.settings.put({ key: 'entryFormMode', value, updatedAt: Date.now() });
+}
 // 読めない処理年度を起動時点の西暦年へ置き換え、ホームで知らせるためにその年を記録する。
 // 行が無いのは初回起動で、知らせる必要がないので触らない。
 export async function resetInvalidCurrentYear(now: Date): Promise<number | null> {

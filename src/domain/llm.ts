@@ -13,14 +13,29 @@ export interface LlmImageInput {
   mimeType: string;
 }
 /** データだけを渡す端末内経路が対応するタスク。分類（CSV 相手科目）と注文取込。 */
-export type LlmDataTask = 'classify' | 'order';
+export type LlmDataTask = 'classify' | 'order' | 'suggest';
+/** 答えの形。対応するエンジンでは出力をこの形に限る。 */
+export interface AnswerSchema {
+  type: 'object' | 'array' | 'string';
+  properties?: Readonly<Record<string, AnswerSchema>>;
+  required?: readonly string[];
+  items?: AnswerSchema;
+  maxItems?: number;
+  enum?: readonly string[];
+}
 /** 中止できる経路だけが signal を使う。使えない経路は無視してよい。 */
 export interface LlmCallOptions {
   signal?: AbortSignal;
+  timeoutMs?: number;
+  answerSchema?: AnswerSchema;
 }
 // 利用者の取消は失敗として扱わない。fetch・Chrome AI・自前の競合のどれも name で揃う。
 export function isAbortError(e: unknown): boolean {
   return typeof e === 'object' && e !== null && (e as { name?: unknown }).name === 'AbortError';
+}
+
+export function abortError(): Error {
+  return new DOMException('The operation was aborted.', 'AbortError');
 }
 
 export interface LlmAdapter {
@@ -36,6 +51,8 @@ export interface LlmAdapter {
    */
   runDataTask?(task: LlmDataTask, data: unknown, options?: LlmCallOptions): Promise<unknown>;
 }
+// unusable は設定や環境が原因で、何度送っても同じになる失敗。occupied は前の処理がモデルを使い続けている状態。
+export type LlmFailureKind = 'unusable' | 'occupied';
 
 export class LlmError extends Error {
   constructor(
@@ -43,10 +60,65 @@ export class LlmError extends Error {
     public readonly cause?: unknown,
     /** HTTP エラーレスポンスの場合のみステータスコードを持つ */
     public readonly status?: number,
+    public readonly kind?: LlmFailureKind,
   ) {
     super(message);
     this.name = 'LlmError';
   }
+}
+
+export class LlmTimeoutError extends LlmError {
+  constructor(timeoutMs: number) {
+    super(m.error_llm_timeout({ seconds: Math.round(timeoutMs / 1000) }));
+    this.name = 'LlmTimeoutError';
+  }
+}
+// 応答の本文を読み終えるまでを時間に含める。取消しに応じない呼び出しも時間になれば待つのをやめる。
+// 中止の理由は環境によって伝わらないので、利用者の取消しとの区別はここの timedOut で持つ。
+export async function withTimeLimit<T>(
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  run: (options: { signal: AbortSignal; timeoutMs: number }) => Promise<T>,
+): Promise<T> {
+  if (signal?.aborted) {
+    throw abortError();
+  }
+  const controller = new AbortController();
+  const forward = () => controller.abort();
+  signal?.addEventListener('abort', forward, { once: true });
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      reject(new LlmTimeoutError(timeoutMs));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([run({ signal: controller.signal, timeoutMs }), expired]);
+  } catch (e) {
+    if (signal?.aborted) {
+      throw abortError();
+    }
+    throw timedOut ? new LlmTimeoutError(timeoutMs) : e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', forward);
+  }
+}
+// ラッパー版の通信は JS から止められないので、ネイティブ側にも少し長い上限を渡す。ブラウザの fetch はこの欄を無視する。
+const NATIVE_TIMEOUT_MARGIN_MS = 5000;
+
+function transportOptions(options: LlmCallOptions | undefined): RequestInit {
+  return {
+    // 送信前の確認に出した宛先以外へ、内容や API キーを渡さないため
+    redirect: 'error',
+    ...(options?.signal ? { signal: options.signal } : {}),
+    ...(options?.timeoutMs === undefined
+      ? {}
+      : { nativeTimeoutMs: options.timeoutMs + NATIVE_TIMEOUT_MARGIN_MS }),
+  };
 }
 // HTTP ステータスから既知の失敗パターン（キー誤り・エンドポイント誤り・レート制限・サーバ障害）を
 // 判定し、利用者向けの文言に変換する。生のレスポンス本文は詳細として残す（storage-error.ts と同じ方針）。
@@ -79,8 +151,39 @@ function connectionErrorMessage(fallback: string, cause?: unknown): string {
   if (isOffline()) {
     return m.common_offline_error();
   }
-  const detail = cause instanceof Error ? cause.message.trim() : '';
+  const detail = cause instanceof Error && !('opaque' in cause) ? cause.message.trim() : '';
   return detail === '' ? fallback : `${fallback}：${detail}`;
+}
+
+type GeminiSchema = Omit<AnswerSchema, 'type' | 'properties' | 'items'> & {
+  type: string;
+  properties?: Record<string, GeminiSchema>;
+  items?: GeminiSchema;
+};
+// Gemini は型の名前を大文字で受け取る。
+function geminiSchema(schema: AnswerSchema): GeminiSchema {
+  const { type, properties, items, ...rest } = schema;
+  return {
+    ...rest,
+    type: type.toUpperCase(),
+    ...(properties
+      ? {
+          properties: Object.fromEntries(
+            Object.entries(properties).map(([key, value]) => [key, geminiSchema(value)]),
+          ),
+        }
+      : {}),
+    ...(items ? { items: geminiSchema(items) } : {}),
+  };
+}
+// 本文が JSON でないときの SyntaxError は英語の原文なので、画面の文言に替える。
+// 実行環境によっては SyntaxError という名前の DOMException が投げられるため、名前で見分ける。
+async function readJson(response: Response, message: string): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch (e) {
+    throw (e as { name?: unknown } | null)?.name === 'SyntaxError' ? new LlmError(message, e) : e;
+  }
 }
 // Google Gemini API アダプター（無料枠あり、レイテンシ・コストともに低い）。
 // モデルは設定に保存した物を使う。既定を焼き込むと、そのモデルが新規利用者へ配られなく
@@ -99,7 +202,7 @@ export class GeminiAdapter implements LlmAdapter {
     options?: LlmCallOptions,
   ): Promise<unknown> {
     if (!this.apiKey) {
-      throw new LlmError(m.error_gemini_key_unconfigured());
+      throw new LlmError(m.error_gemini_key_unconfigured(), undefined, undefined, 'unusable');
     }
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
@@ -114,6 +217,7 @@ export class GeminiAdapter implements LlmAdapter {
       contents: [{ parts }],
       generationConfig: {
         responseMimeType: 'application/json',
+        ...(options?.answerSchema ? { responseSchema: geminiSchema(options.answerSchema) } : {}),
         temperature: 0.1,
       },
     };
@@ -124,7 +228,7 @@ export class GeminiAdapter implements LlmAdapter {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
-        ...(options?.signal ? { signal: options.signal } : {}),
+        ...transportOptions(options),
       });
     } catch (e) {
       if (isAbortError(e)) {
@@ -142,7 +246,7 @@ export class GeminiAdapter implements LlmAdapter {
       );
     }
 
-    const payload = (await response.json()) as {
+    const payload = (await readJson(response, m.error_gemini_response_not_json())) as {
       candidates?: Array<{
         content?: { parts?: Array<{ text?: string }> };
       }>;
@@ -154,7 +258,7 @@ export class GeminiAdapter implements LlmAdapter {
     try {
       return JSON.parse(text);
     } catch (e) {
-      throw new LlmError(m.error_gemini_response_not_json({ text: text.slice(0, 200) }), e);
+      throw new LlmError(m.error_gemini_response_not_json(), e);
     }
   }
 }
@@ -223,7 +327,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
     options?: LlmCallOptions,
   ): Promise<unknown> {
     if (!this.model) {
-      throw new LlmError(m.error_model_not_selected());
+      throw new LlmError(m.error_model_not_selected(), undefined, undefined, 'unusable');
     }
     const content: unknown = image
       ? [
@@ -249,7 +353,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify(body),
-        ...(options?.signal ? { signal: options.signal } : {}),
+        ...transportOptions(options),
       });
     } catch (e) {
       if (isAbortError(e)) {
@@ -271,7 +375,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
         response.status,
       );
     }
-    const payload = (await response.json()) as {
+    const payload = (await readJson(response, m.error_llm_response_not_json())) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     const text = payload.choices?.[0]?.message?.content;
@@ -281,7 +385,7 @@ export class OpenAICompatibleAdapter implements LlmAdapter {
     try {
       return parseLooseJson(text);
     } catch (e) {
-      throw new LlmError(m.error_llm_response_not_json({ text: text.slice(0, 200) }), e);
+      throw new LlmError(m.error_llm_response_not_json(), e);
     }
   }
 }
@@ -291,6 +395,7 @@ export async function listGeminiModels(apiKey: string): Promise<string[]> {
   try {
     response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      { redirect: 'error' },
     );
   } catch (e) {
     throw new LlmError(
@@ -305,7 +410,7 @@ export async function listGeminiModels(apiKey: string): Promise<string[]> {
       response.status,
     );
   }
-  const payload = (await response.json()) as {
+  const payload = (await readJson(response, m.error_gemini_response_not_json())) as {
     models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
   };
   return (payload.models ?? [])
@@ -333,7 +438,7 @@ export async function listOpenAiModels(baseUrl: string, apiKey: string = ''): Pr
   }
   let response: Response;
   try {
-    response = await fetch(`${base}/models`, { headers });
+    response = await fetch(`${base}/models`, { headers, redirect: 'error' });
   } catch (e) {
     throw new LlmError(
       connectionErrorMessage(
@@ -350,7 +455,7 @@ export async function listOpenAiModels(baseUrl: string, apiKey: string = ''): Pr
       response.status,
     );
   }
-  const payload = (await response.json()) as {
+  const payload = (await readJson(response, m.error_llm_response_not_json())) as {
     data?: Array<{ id?: string }>;
   };
   return (payload.data ?? [])

@@ -6,6 +6,7 @@ import {
   parseIntegerInput,
 } from '../lib/amount-input';
 import { getSetting } from '../lib/settings';
+import { isDatabaseError } from '../lib/storage-error';
 import { describeInvalidFixedAssets, findInvalidFixedAssets } from './fixed-asset-check';
 import {
   buildDepreciationInputs,
@@ -479,6 +480,10 @@ export async function findInvalidStoredAmounts(
     );
     computeYearDepreciationAll(assets, year, inputs);
   } catch (e) {
+    // 読み取りの失敗は読めない値ではないため、上の 2 つの読み取りと同じく投げる。
+    if (isDatabaseError(e)) {
+      throw e;
+    }
     found.push(e instanceof Error ? e.message : String(e));
   }
   return found;

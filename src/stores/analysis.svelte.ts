@@ -7,13 +7,15 @@ import { newId } from '../lib/id';
 import { nativeBridge } from '../lib/native-bridge';
 import { getSetting } from '../lib/settings';
 import { registerUnloadCheck } from '../router.svelte';
-
+// 終わりを知らせる解析。画面の行き先を持つ。
 export type AnalysisKind = 'receipt' | 'order' | 'classify';
+// suggest は記帳欄の中で待つ短い問い合わせで、同時に 1 件の制限だけを共有する。
+export type AnalysisJobKind = AnalysisKind | 'suggest';
 export type AnalysisOutcome = 'done' | 'failed' | 'cancelled';
 
 export interface AnalysisJob {
   readonly id: number;
-  readonly kind: AnalysisKind;
+  readonly kind: AnalysisJobKind;
   readonly startedAt: number;
   readonly controller: AbortController;
   readonly cancelling: boolean;
@@ -119,22 +121,22 @@ class AnalysisStore {
     if (states.includes('done')) {
       return 'done';
     }
-    return this.job !== null ? 'running' : null;
+    return this.job !== null && this.job.kind !== 'suggest' ? 'running' : null;
   }
 
-  isRunning(kind: AnalysisKind): boolean {
+  isRunning(kind: AnalysisJobKind): boolean {
     return this.job?.kind === kind;
   }
 
-  isCancelling(kind: AnalysisKind): boolean {
+  isCancelling(kind: AnalysisJobKind): boolean {
     return this.job?.kind === kind && this.job.cancelling;
   }
 
-  isBusyWithOther(kind: AnalysisKind): boolean {
+  isBusyWithOther(kind: AnalysisJobKind): boolean {
     return this.job !== null && this.job.kind !== kind;
   }
 
-  begin(kind: AnalysisKind): AnalysisJob | null {
+  begin(kind: AnalysisJobKind): AnalysisJob | null {
     if (this.job !== null) {
       return null;
     }
@@ -181,16 +183,20 @@ class AnalysisStore {
     if (this.job?.id === job.id) {
       this.job = null;
     }
-    // 表示中の画面かどうかとは別に、離れていれば OS の通知を出す。
-    if (outcome !== 'cancelled' && userIsAway()) {
-      notifyIfEnabled(job.kind, outcome).catch(() => {});
-    }
-    if (outcome === 'cancelled' || this.viewing === job.kind) {
+    const { kind } = job;
+    if (kind === 'suggest') {
       return;
     }
-    this.unseen = { ...this.unseen, [job.kind]: outcome };
+    // 表示中の画面かどうかとは別に、離れていれば OS の通知を出す。
+    if (outcome !== 'cancelled' && userIsAway()) {
+      notifyIfEnabled(kind, outcome).catch(() => {});
+    }
+    if (outcome === 'cancelled' || this.viewing === kind) {
+      return;
+    }
+    this.unseen = { ...this.unseen, [kind]: outcome };
     this.#seq += 1;
-    const notice: AnalysisNotice = { id: this.#seq, kind: job.kind, outcome };
+    const notice: AnalysisNotice = { id: this.#seq, kind, outcome };
     this.notices = [...this.notices, notice];
     setTimeout(() => this.dismissNotice(notice.id), TOAST_MS);
   }

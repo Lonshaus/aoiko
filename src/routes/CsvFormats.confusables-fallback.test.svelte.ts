@@ -104,6 +104,9 @@ beforeEach(async () => {
   vi.spyOn(ledger, 'accounts', 'get').mockReturnValue(
     ACCOUNTS_2026.filter((a) => a.isActive !== false),
   );
+  vi.spyOn(ledger, 'selectableAccounts', 'get').mockReturnValue(
+    ACCOUNTS_2026.filter((a) => a.isActive !== false),
+  );
   holder.store = createCsvFormatsStore();
   await holder.store.whenReady();
 });

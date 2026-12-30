@@ -19,6 +19,8 @@ import {
   type WariEligibilityInputs,
 } from './consumption-tax';
 import { interimFilingObligation } from './interim-filing';
+import { emptyLine } from './frequent-items';
+import { buildManualEntry, saveManualEntry } from './manual-entry';
 import { loadInterimPriorPeriodMonths, loadWariBaseAdjustments, setSetting } from '../lib/settings';
 import type { Account } from '../db/types';
 
@@ -409,6 +411,32 @@ describe('少額特例（附則53条の2・平成30年政令第135号附則24条
     });
     const expected = nationalOf('9999').plus(nationalOf('10000').times('0.7'));
     expect(r.input.toDecimalPlaces(6).toString()).toBe(expected.toDecimalPlaces(6).toString());
+  });
+
+  test('15,000 円を事業 50% で記帳すると、按分後の 7,500 円で判定して全額控除', async () => {
+    const built = buildManualEntry({
+      date: '2027-02-01',
+      description: '電話代',
+      department: '',
+      debits: [
+        {
+          ...emptyLine(),
+          accountCode: '5200',
+          amount: '15000',
+          homeOfficeRatio: '0.5',
+          taxRate: 0.1,
+        },
+      ],
+      credits: [{ ...emptyLine(), accountCode: '1130', amount: '15000' }],
+      now: 0,
+    });
+    await saveManualEntry({ ...built, allowedFiledYears: [] });
+    const r = await processYear(2027, undefined, {
+      smallAmountSpecial: { basePeriodSales: D('50000000') },
+    });
+    expect(r.input.toDecimalPlaces(6).toString()).toBe(
+      nationalOf('7500').toDecimalPlaces(6).toString(),
+    );
   });
 
   test('基準期間 100,000,001 でも特定期間 50,000,000 なら少額特例の対象', () => {

@@ -17,6 +17,7 @@ import type {
   JournalEntry,
   LineSide,
   ParserRuleMatchType,
+  PendingItem,
   RelativeDisability,
   ReportSnapshot,
   StoredMethodApplication,
@@ -26,6 +27,7 @@ import type {
   VendorEntityType,
 } from '../db/types';
 import type { AiEngine, ReceiptMethod, ReceiptRuleEngine, SettingsMap } from '../lib/settings';
+import type { PendingForm } from './simple-entry';
 import type { AoiroDeductionKind } from '../tax-schema/2026/aoiro-deduction';
 import type { SimplifiedTaxCategory } from '../tax-schema/2026/simplified-tax';
 import type { FilingType, TaxPlaceKind } from '../tax-schema/2026/xtx';
@@ -37,6 +39,7 @@ export type Spec =
   | { readonly t: 'boolean' }
   | { readonly t: 'enum'; readonly values: ReadonlySet<unknown> }
   | { readonly t: 'decimal' }
+  | { readonly t: 'decimalOrEmpty' }
   | { readonly t: 'sha256' }
   | { readonly t: 'isoDate' }
   | { readonly t: 'isoDateOrEmpty' }
@@ -55,6 +58,7 @@ const num: Spec = { t: 'number' };
 const int: Spec = { t: 'integer' };
 const bool: Spec = { t: 'boolean' };
 const dec: Spec = { t: 'decimal' };
+const decOrEmpty: Spec = { t: 'decimalOrEmpty' };
 
 function intIn(min: number, max: number): Spec {
   return { t: 'integer', min, max };
@@ -159,6 +163,10 @@ function checkValue(spec: Spec, v: unknown, path: string): string | null {
         : `${path} が真偽値ではありません（${describeValue(v)}）`;
     case 'enum':
       return spec.values.has(v) ? null : `${path} が不正です（${describeValue(v)}）`;
+    case 'decimalOrEmpty':
+      return typeof v === 'string' && (v === '' || isDecimal(v))
+        ? null
+        : `${path} が数値の文字列ではありません（${describeValue(v)}）`;
     case 'decimal':
       return typeof v === 'string' && isDecimal(v)
         ? null
@@ -226,6 +234,48 @@ function checkFields(fields: Fields, o: Record<string, unknown>, path: string): 
 }
 
 const incomeType = enumOf<IncomeType>()(['business', 'realEstate']);
+// 保留中の項目の form は型だけを確かめる。欠けた欄や知らない答えは開くときに尋ね直し、知らない欄は
+// 読まないので、ここでは断らない
+const PENDING_FORM_SPECS: { readonly [K in keyof PendingForm]: Spec } = {
+  movement: str,
+  selection: nullable(
+    obj(
+      opt('type', str),
+      opt('id', str),
+      opt('code', str),
+      opt('rate', num),
+      opt('answers', arr(str)),
+      opt('name', str),
+    ),
+  ),
+  payment: str,
+  debitSub: str,
+  creditSub: str,
+  interest: str,
+  untaxed: str,
+  withheld: str,
+  fee: str,
+  advance: str,
+  purchaseAmount: str,
+  cost: str,
+  price: str,
+  ownUseAmount: nullable(str),
+  rate: nullable(num),
+  invoice: str,
+  feeInvoice: str,
+  sharePercent: nullable(str),
+  businessOnly: str,
+  isAsset: str,
+  assetAccount: str,
+  bookedAsAsset: str,
+  incomeSource: str,
+  invoiceId: str,
+  incomeType: nullable(str),
+  note: str,
+};
+const pendingFormSpec = obj(
+  ...Object.entries(PENDING_FORM_SPECS).map(([name, spec]) => opt(name, spec)),
+);
 const taxCategory = enumOf<TaxCategory>()([
   'taxable10',
   'taxable8',
@@ -334,6 +384,7 @@ const fixedAssetFields: Fields = [
   opt('essentialToBusiness', bool),
   opt('leaseTermMonths', num),
   opt('decliningBalanceElected', bool),
+  opt('purchaseEntryId', str),
 ];
 
 const TABLE_FIELDS: ReadonlyMap<string, Fields> = new Map<string, Fields>([
@@ -364,6 +415,7 @@ const TABLE_FIELDS: ReadonlyMap<string, Fields> = new Map<string, Fields>([
       req('createdAt', num),
       req('confirmedAt', num),
       opt('department', str),
+      opt('settlement', obj(req('arApEntryId', strNE), req('amount', dec))),
     ],
   ],
   [
@@ -466,6 +518,37 @@ const TABLE_FIELDS: ReadonlyMap<string, Fields> = new Map<string, Fields>([
       req('id', strNE),
       opt('builtinName', str),
       req('definition', obj()),
+      req('createdAt', num),
+      req('updatedAt', num),
+    ],
+  ],
+  [
+    'frequentItems',
+    [
+      req('id', strNE),
+      req('name', str),
+      req('accountCode', str),
+      opt('paymentAccountCode', str),
+      opt('taxRate', enumOf<0 | 0.08 | 0.1>()([0, 0.08, 0.1])),
+      opt('amount', dec),
+      req('createdAt', num),
+      req('updatedAt', num),
+    ],
+  ],
+  // 長さや制御文字の制限は保存と記帳のときに確かめる。帳簿全体を断る理由にしない
+  [
+    'pendingItems',
+    [
+      req('id', strNE),
+      req('type', enumOf<PendingItem['type']>()(['undecided', 'assetRegistration'])),
+      req('kind', enumOf<PendingItem['kind']>()(['expense', 'income'])),
+      req('description', str),
+      req('date', { t: 'isoDateOrEmpty' }),
+      req('amount', decOrEmpty),
+      opt('accountCode', str),
+      opt('form', pendingFormSpec),
+      opt('entryId', str),
+      opt('incomeType', incomeType),
       req('createdAt', num),
       req('updatedAt', num),
     ],
@@ -779,6 +862,18 @@ const SETTING_VALUES: ReadonlyMap<string, Spec> = new Map<string, Spec>([
     ),
   ],
   ['customCsvFormatsEnabled', bool],
+  ['entryFormMode', enumOf<'simple' | 'detailed'>()(['simple', 'detailed'])],
+  // 知らない業種の id で復元が止まらないよう、industries は列挙にしない。
+  [
+    'accountProfile',
+    obj(
+      req('industries', arr(str)),
+      opt('stock', bool),
+      opt('staff', bool),
+      opt('bills', bool),
+      opt('loans', bool),
+    ),
+  ],
   ['aiEngine', enumOf<AiEngine>()(['gemini', 'openai-compatible', 'apple-ai', 'chrome-ai'])],
   ['geminiModel', str],
   ['openaiBaseUrl', str],
