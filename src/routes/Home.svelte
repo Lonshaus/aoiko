@@ -6,7 +6,7 @@
   import SimpleEntryForm from '../components/simple-entry/SimpleEntryForm.svelte';
   import PendingItems from '../components/PendingItems.svelte';
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { entryDraft, type EntryDraft, type Handover } from '../stores/entry-draft.svelte';
   import { setSetting } from '../lib/settings';
   import { describeStorageError } from '../lib/storage-error';
@@ -37,11 +37,23 @@
   // 一度開いた入力欄は、後の読み込み失敗や年度の切り替えでも外さない
   const readyAtMount = ledger.entryStatus === 'ready';
   let opened = $state(readyAtMount);
+  let pressedId: string | null = null;
   if (!readyAtMount) {
     void ledger.whenEntryReady().then(() => {
       opened = true;
+      const id = pressedId;
+      pressedId = null;
+      // 待つ間に項目が変わることがあるので、今の行を引き直す
+      const item = ledger.pendingItems.find((p) => p.id === id);
+      if (item?.type === 'undecided') {
+        decide(item);
+      }
     });
   }
+  // 離れた後に読み込みが終わっても、項目を受け渡さない
+  onDestroy(() => {
+    pressedId = null;
+  });
 
   async function persist(next: EntryMode) {
     modeError = '';
@@ -100,8 +112,9 @@
   }
   // 保留中の項目は簡易入力で開く。覚えた入力方法は変えない
   function decide(item: PendingItem) {
-    // 開く前に受け渡すと、後で古い項目が読み込まれる
+    // 開く前に受け渡すと後で古い項目が読み込まれるので、開くまでは ID だけ覚える
     if (!opened) {
+      pressedId = item.id;
       formSection?.scrollIntoView({ block: 'start' });
       return;
     }

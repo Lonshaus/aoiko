@@ -115,9 +115,16 @@ async function load({
   document.body.appendChild(container);
   const instance = mount(Home, { target: container, props: {} });
   flushSync();
+  let left = false;
+  const leave = () => {
+    if (!left) {
+      left = true;
+      unmount(instance);
+      container.remove();
+    }
+  };
   close = () => {
-    unmount(instance);
-    container.remove();
+    leave();
     entryDraft.take();
     db.close();
   };
@@ -137,7 +144,7 @@ async function load({
     await waitFor(() => form() !== null);
     flushSync();
   };
-  return { db, ledger, m, flushSync, entryDraft, container, form, loading, alert, appears };
+  return { db, ledger, m, flushSync, entryDraft, container, form, loading, alert, appears, leave };
 }
 type Loaded = Awaited<ReturnType<typeof load>>;
 
@@ -283,43 +290,127 @@ describe('記帳欄を出すまでの読み込み', { timeout: 20_000 }, () => {
     expect(loaded.loading()).toBe(false);
   });
 
-  test('記帳欄が開く前に保留中の項目を押しても受け渡さず、開いた後に押すと読み込む', async () => {
+  const pendingItem = (id: string, description: string, amount: string): PendingItem => ({
+    id,
+    type: 'undecided',
+    kind: 'expense',
+    description,
+    date: '2026-03-02',
+    amount,
+    accountCode: '5140',
+    createdAt: id === 'p1' ? 1 : 2,
+    updatedAt: 1,
+  });
+  // 比率の読み込みを止めて、記帳欄が開く前の一覧を出す
+  async function waiting(mode: 'simple' | 'detailed' = 'simple') {
     const gate = makeGate();
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;
-    const item: PendingItem = {
-      id: 'p1',
-      type: 'undecided',
-      kind: 'expense',
-      description: '保留の支払い',
-      date: '2026-03-02',
-      amount: '1500',
-      accountCode: '5140',
-      createdAt: 1,
-      updatedAt: 1,
-    };
     const loaded = await load({
       year: 2026,
+      mode,
       before: async (db) => {
-        await db.pendingItems.add(item);
+        await db.pendingItems.bulkAdd([
+          pendingItem('p1', '保留の支払い', '1500'),
+          pendingItem('p2', '別の支払い', '2500'),
+        ]);
         intercept(db, 'ratios', gate.hold);
       },
     });
-    const decide = () =>
+    const button = (name: string) =>
       loaded.container.querySelector<HTMLButtonElement>(
-        `button[aria-label="${loaded.m.simple_pending_decide_label({ name: '保留の支払い' })}"]`,
+        `button[aria-label="${loaded.m.simple_pending_decide_label({ name })}"]`,
       );
-    await waitFor(() => decide() !== null);
-    decide()!.click();
-    loaded.flushSync();
+    await waitFor(() => button('保留の支払い') !== null);
+    const press = (name = '保留の支払い') => {
+      button(name)!.click();
+      loaded.flushSync();
+    };
+    const open = async () => {
+      gate.release();
+      await loaded.appears();
+      await settle();
+      loaded.flushSync();
+    };
+    return { loaded, gate, scroll, press, open };
+  }
+
+  test('開く前に押した項目は、開くまで受け渡さず、開くと押し直さずに読み込んで更新できる', async () => {
+    const { loaded, scroll, press, open } = await waiting();
+    press();
     expect(scroll).toHaveBeenCalled();
+    expect(loaded.form()).toBeNull();
     expect(loaded.entryDraft.take()).toBeNull();
 
-    gate.release();
-    await loaded.appears();
-    expect(valueOf(loaded, 'simple-amount')).toBe('');
-    decide()!.click();
+    await open();
+    expect(valueOf(loaded, 'simple-amount')).toBe('1500');
+    type(loaded, 'simpleDescription', '直した摘要');
+    const later = Array.from(loaded.form()!.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === loaded.m.simple_later(),
+    )!;
+    later.click();
     loaded.flushSync();
-    await waitFor(() => valueOf(loaded, 'simple-amount') === '1500');
+    await waitFor(
+      async () => (await loaded.db.pendingItems.get('p1'))?.description === '直した摘要',
+    );
+    expect(await loaded.db.pendingItems.count()).toBe(2);
+  });
+
+  test('開くのを待つ間に項目が変わったら、変わった後の内容を読み込む', async () => {
+    const { loaded, press, open } = await waiting();
+    press();
+    await loaded.db.pendingItems.update('p1', { amount: '1800', updatedAt: 2 });
+    await waitFor(() => loaded.ledger.pendingItems.some((p) => p.amount === '1800'));
+
+    await open();
+    expect(valueOf(loaded, 'simple-amount')).toBe('1800');
+  });
+
+  test.each<[string, (db: Database) => Promise<unknown>]>([
+    ['消えた', (db) => db.pendingItems.delete('p1')],
+    [
+      '台帳の登録待ちに変わった',
+      (db) => db.pendingItems.update('p1', { type: 'assetRegistration' }),
+    ],
+  ])('開くのを待つ間に項目が%sら、空の記帳欄を出す', async (_, change) => {
+    const { loaded, press, open } = await waiting();
+    press();
+    await change(loaded.db);
+    await waitFor(
+      () => !loaded.ledger.pendingItems.some((p) => p.id === 'p1' && p.type === 'undecided'),
+    );
+
+    await open();
+    expect(valueOf(loaded, 'simple-amount')).toBe('');
+  });
+
+  test('開く前に続けて押したら、最後に押した項目を読み込む', async () => {
+    const { loaded, press, open } = await waiting();
+    press();
+    press('別の支払い');
+
+    await open();
+    expect(valueOf(loaded, 'simple-amount')).toBe('2500');
+  });
+
+  test('開く前に画面を離れたら、読み込みが終わっても何も受け渡さない', async () => {
+    const { loaded, gate, press } = await waiting();
+    press();
+    loaded.leave();
+
+    gate.release();
+    await waitFor(() => loaded.ledger.entryStatus === 'ready');
+    await settle();
+    expect(loaded.entryDraft.take()).toBeNull();
+  });
+
+  test('覚えた入力方法が借方・貸方でも、開く前に押した項目は簡易入力で開き、設定は変えない', async () => {
+    const { loaded, press, open } = await waiting('detailed');
+    press();
+
+    await open();
+    expect(loaded.container.querySelector('[data-testid="simple-entry-form"]')).not.toBeNull();
+    expect(valueOf(loaded, 'simple-amount')).toBe('1500');
+    expect((await loaded.db.settings.get('entryFormMode'))?.value).toBe('detailed');
   });
 });
