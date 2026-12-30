@@ -319,8 +319,8 @@ func testFailedFetchIsAConnectionFailure(_ script: String) {
     check(error?["code"] as? String == "connection", "connection: the code is connection")
     check(error?["message"] == nil, "connection: no reason text is carried")
 }
-// A3：JSON でない 200 の応答は、web view（WebKit の Response.json()）と同じ文言で失敗する。
-func testNonJsonReplyUsesTheWebViewText(_ script: String) {
+// JSON でない 200 の応答は、中身やエンジンのエラーを出さず、画面の言語の決まった文で失敗する。
+func testNonJsonReplyFailsWithTheFixedText(_ script: String) {
     let recorder = Recorder()
     recorder.answer = { _ in
         let meta = try! JSONSerialization.data(withJSONObject: [
@@ -339,8 +339,8 @@ func testNonJsonReplyUsesTheWebViewText(_ script: String) {
     let error = result?["error"] as? [String: Any]
     check(result?["outcome"] as? String == "failed", "non-json: the outcome is failed")
     check(
-        error?["message"] as? String == "The string did not match the expected pattern.",
-        "non-json: the text matches the web view")
+        error?["message"] as? String == "AI の返答を読み取れませんでした。もう一度お試しください。",
+        "non-json: the fixed text is used")
 }
 
 func testAThrownExceptionFails() {
@@ -475,7 +475,7 @@ struct AnalysisRunnerTests {
         testCancelDuringAPendingFetch(script)
         testACancelQueuedBeforeRunStillEnds(script)
         testFailedFetchIsAConnectionFailure(script)
-        testNonJsonReplyUsesTheWebViewText(script)
+        testNonJsonReplyFailsWithTheFixedText(script)
         testAThrownExceptionFails()
         testANeverSettlingPromiseEndsOnCancel()
         testTimersRejectNonFunctions()
