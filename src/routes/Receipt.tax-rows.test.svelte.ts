@@ -414,3 +414,55 @@ describe('Receipt: 税率ごとの行', () => {
     expect(await db.journalLines.count()).toBe(0);
   });
 });
+
+describe('レシートの飲食料品の税率', () => {
+  const values = (select: HTMLSelectElement): string[] =>
+    Array.from(select.options).map((o) => o.value);
+  function setDate(c: HTMLElement, value: string): void {
+    typeInto(c.querySelector<HTMLInputElement>('input[name="receiptDate"]')!, value);
+  }
+
+  test('1% は取引日が 2027 年 4 月 1 日以降のときに選べ、日付を戻しても選択は残る', async () => {
+    const c = await renderReceipt();
+    await analyze(c, { ...plain, date: '2027-03-31' });
+    expect(values(rateSelects(c)[0]!)).toEqual(['0.1', '0.08', '0']);
+    setDate(c, '2027-04-01');
+    expect(values(rateSelects(c)[0]!)).toEqual(['0.1', '0.08', '0.01', '0']);
+    chooseRate(rateSelects(c)[0]!, '0.01');
+    setDate(c, '2027-03-31');
+    expect(rateSelects(c)[0]!.value).toBe('0.01');
+    expect(c.textContent).toContain(m.tax_rate_hint_one());
+  });
+
+  test('期間内に行を追加すると 10%・8%・1%・対象外の順に使う', async () => {
+    const c = await renderReceipt();
+    await analyze(c, { ...plain, date: '2027-05-01', taxRate: 0.1 });
+    button(c, m.receipt_tax_row_add()).click();
+    flushSync();
+    button(c, m.receipt_tax_row_add()).click();
+    flushSync();
+    button(c, m.receipt_tax_row_add()).click();
+    flushSync();
+    expect(rateSelects(c).map((s) => s.value)).toEqual(['0.1', '0.08', '0.01', '0']);
+    expect(c.textContent).toContain(m.tax_rate_hint_eight());
+  });
+
+  test('1% の行はそのまま仕訳になる', async () => {
+    const c = await renderReceipt();
+    await analyze(c, {
+      ...mixed,
+      date: '2027-05-01',
+      amountsByRate: [
+        { rate: 0.01, amount: '540' },
+        { rate: 0.1, amount: '1100' },
+      ],
+    });
+    expect(rateSelects(c).map((s) => s.value)).toEqual(['0.1', '0.01']);
+    await save(c);
+    const { debits } = await storedLines();
+    expect(debits.map((l) => [l.taxRate, l.amount]).sort()).toEqual([
+      [0.01, '540'],
+      [0.1, '1100'],
+    ]);
+  });
+});

@@ -41,6 +41,8 @@ const SHB017_SCHEMA = shb017 as XtxSchema;
 const SHB033_SCHEMA = shb033 as XtxSchema;
 // 個人の令和8年分は国税庁が「令和8年9月30日以前に開始した課税期間用」を指定しており、対応する手続 VR は 23.2.0（RSH0010-232・RSH0030-232）。
 const PROCEDURE_VERSION = '23.2.0';
+// 2027 年 4 月 1 日以後に終了する課税期間の新しい様式には対応していない
+export const CONSUMPTION_XTX_LAST_YEAR = 2026;
 // 消費税及び地方消費税申告(一般・個人)。CONTENTS が SHA010 系統のみ許可。
 const PROCEDURE_TAG_GENERAL = 'RSH0010';
 const PROCEDURE_NAME_GENERAL = '消費税及び地方消費税申告';

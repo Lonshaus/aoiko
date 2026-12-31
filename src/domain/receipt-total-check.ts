@@ -48,9 +48,14 @@ const DISCOUNT_RE = /値引|割引|クーポン|会員割/;
 const MINUS_RE = /[-−－▲△]/;
 const MARKS = String.raw`[軽減※*＊#＃]*`;
 // 内訳の行は語が決まった形だけ
-const BREAKDOWN_ROW_RE = new RegExp(
-  `^[（(]?(?:内税|内消費税等?|うち消費税等?|(?:課税|税率|内税|外税)?対象(?:額|計)?)¥?${AMT}円?(?:(?:消費)?税(?:等|額)?¥?${AMT}円?)?[)）]?$`,
-);
+const breakdownRow = (headings: string): RegExp =>
+  new RegExp(
+    `^[（(]?(?:内税|内消費税等?|うち消費税等?|(?:${headings})?対象(?:額|計)?)¥?${AMT}円?(?:(?:消費)?税(?:等|額)?¥?${AMT}円?)?[)）]?$`,
+  );
+const BREAKDOWN_ROW_RE = breakdownRow('課税|税率|内税|外税');
+// 品目の行が無いレシートは「軽減8%対象」などを品目として足して合計を確かめるため、
+// この見出しを内訳と読むのは、そう読まないと確かめられないときだけ
+const RATE_HEADING_ROW_RE = breakdownRow('課税|税率|内税|外税|(?:軽減|標準)(?:税率)?');
 // 語と額 1 つだけの行（額は行末）
 const LABELLED_RE = new RegExp(`^([^\\d]+?)${AMT}円?$`);
 const TAX_ROW_RE = new RegExp(`^[（(]?([^\\d]+?)${AMT}円?[)）]?$`);
@@ -107,6 +112,14 @@ function repairQuantityLine(row: string): string {
   return row;
 }
 export function closedTotal(lines: string[]): ClosedTotal | undefined {
+  return closedTotalBy(lines, BREAKDOWN_ROW_RE) ?? closedTotalBy(lines, RATE_HEADING_ROW_RE);
+}
+
+export function closesWithoutRateHeadings(lines: string[]): boolean {
+  return closedTotalBy(lines, BREAKDOWN_ROW_RE) !== undefined;
+}
+
+function closedTotalBy(lines: string[], breakdownRe: RegExp): ClosedTotal | undefined {
   let sum = 0;
   let items = 0;
   let total: number | undefined;
@@ -190,7 +203,7 @@ export function closedTotal(lines: string[]): ClosedTotal | undefined {
       }
       continue;
     }
-    const breakdown = BREAKDOWN_ROW_RE.exec(body);
+    const breakdown = breakdownRe.exec(body);
     if (breakdown) {
       // 内税・課税対象の内訳。合計を超える数字があれば役割が判らない。
       const bound = total ?? sum;

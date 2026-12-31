@@ -1,5 +1,6 @@
 import { fileToBase64, type ReceiptExtracted } from '../domain/ocr';
 import { initialTaxRows, type TaxRow } from '../domain/receipt-tax-rows';
+import { selectableRates } from '../tax-schema/2026/consumption-tax-rates';
 import { describeLlmError, isAbortError, type LlmImageInput } from '../domain/llm';
 import { downscaleForUpload } from '../lib/image-downscale';
 import { createReceiptExtractor, type ReceiptExtractor } from '../lib/receipt-extractor';
@@ -118,7 +119,8 @@ class ReceiptDraft {
 
   addTaxRow(): void {
     const used = new Set(this.taxRows.map((r) => r.rate));
-    const rate = [0.1, 0.08, 0].find((r) => !used.has(r)) ?? 0.1;
+    const offered = [...selectableRates(this.extracted?.date ?? '', 0), 0];
+    const rate = offered.find((r) => !used.has(r)) ?? 0.1;
     this.taxRows.push({ rate, amount: '' });
   }
 

@@ -20,6 +20,11 @@ import { countsTowardTotals, readTransferConsideration } from './journal';
 import { usesLegacyPurchaseAssetRule } from './snapshots';
 import type { YearData } from './reports';
 import { transitionalCreditRate } from '../tax-schema/2026/invoice-transitional';
+import {
+  NATIONAL_RATE,
+  isTaxableRate,
+  type TaxableRate,
+} from '../tax-schema/2026/consumption-tax-rates';
 import { deemedInputRate, type SimplifiedTaxCategory } from '../tax-schema/2026/simplified-tax';
 import type { Account, JournalLine, TaxFilingMethod } from '../db/types';
 
@@ -30,6 +35,7 @@ const NON_PURCHASE_ASSET_CODES = new Set(['1110', '1120', '1130', '1140', '1310'
 // 国税分の率（消費税法第 29 条・第 72 条）
 // 10% 標準：国税 7.8% + 地方 2.2%（地方は国税 × 22/78）
 // 8% 軽減：国税 6.24% + 地方 1.76%（地方は国税 × 22/78）
+// 1% 軽減（飲食料品）：国税 0.78% + 地方 0.22%（地方は国税 × 22/78）
 
 export interface ConsumptionTaxBreakdown {
   /** 国税分（消費税申告書ベース） */
@@ -73,11 +79,8 @@ export function taxExcludedPortion(
 // taxIncluded=false: amount は税抜価格、税込 = amount × (1 + taxRate)、国税は税込から逆算
 function nationalPortion(amount: Decimal, taxRate: number, taxIncluded: boolean): Decimal {
   const base = taxExcludedPortion(amount, taxRate, taxIncluded);
-  if (taxRate === 0.1) {
-    return base.times('0.078');
-  }
-  if (taxRate === 0.08) {
-    return base.times('0.0624');
+  if (isTaxableRate(taxRate)) {
+    return base.times(NATIONAL_RATE[taxRate]);
   }
   // 想定外税率はゼロ扱い
   return D(0);
@@ -106,8 +109,8 @@ function floorToUnit(value: Decimal, unit: number): Decimal {
 }
 // 申告書ベースの端数処理手順（国税庁タックスアンサー No.6371・No.6383）：
 //  ① 課税標準額 = 税率ごとの税抜課税売上高（純額）を税率ごとに千円未満切り捨てし合算
-//     （合算してから一括切り捨てではない。10%分・8%分をそれぞれ切り捨てる）
-//  ② 課税標準額に対する消費税額 = ①の税率ごとの額 × 7.8%/6.24% を税率ごとに1円未満切り捨てし合算
+//     （合算してから一括切り捨てではない。10%分・8%分・1%分をそれぞれ切り捨てる）
+//  ② 課税標準額に対する消費税額 = ①の税率ごとの額 × 7.8%/6.24%/0.78% を税率ごとに1円未満切り捨てし合算
 // 全方式（本則・簡易・2割・3割）で共通の基礎（課税標準額・売上に係る消費税額は方式に依らない）。
 // 税率別の内訳（base10/base8・tax10/tax8）は付表6 等 .xtx 出力の税率別欄で必要なため公開する。
 export interface OfficialOutputTax {
@@ -123,23 +126,32 @@ export interface OfficialOutputTax {
   tax10: Decimal;
   /** 消費税額（軽減税率8%＝国税6.24%分、1円未満切り捨て後） */
   tax8: Decimal;
+  /** 課税標準額（軽減税率1%＝国税0.78%分、千円未満切り捨て後） */
+  base1: Decimal;
+  /** 消費税額（軽減税率1%＝国税0.78%分、1円未満切り捨て後） */
+  tax1: Decimal;
 }
 
 export function computeOfficialOutputTax(
   taxableBase10Raw: Decimal,
   taxableBase8Raw: Decimal,
+  taxableBase1Raw: Decimal = D(0),
 ): OfficialOutputTax {
   const base10 = floorToUnit(taxableBase10Raw, 1000);
   const base8 = floorToUnit(taxableBase8Raw, 1000);
-  const tax10 = base10.times('0.078').toDecimalPlaces(0, Decimal.ROUND_DOWN);
-  const tax8 = base8.times('0.0624').toDecimalPlaces(0, Decimal.ROUND_DOWN);
+  const base1 = floorToUnit(taxableBase1Raw, 1000);
+  const tax10 = base10.times(NATIONAL_RATE[0.1]).toDecimalPlaces(0, Decimal.ROUND_DOWN);
+  const tax8 = base8.times(NATIONAL_RATE[0.08]).toDecimalPlaces(0, Decimal.ROUND_DOWN);
+  const tax1 = base1.times(NATIONAL_RATE[0.01]).toDecimalPlaces(0, Decimal.ROUND_DOWN);
   return {
-    taxableBase: base10.plus(base8),
-    outputTax: tax10.plus(tax8),
+    taxableBase: base10.plus(base8).plus(base1),
+    outputTax: tax10.plus(tax8).plus(tax1),
     base10,
     base8,
     tax10,
     tax8,
+    base1,
+    tax1,
   };
 }
 //  ③ 差引（納付）税額 = ②－控除対象仕入税額、百円未満切り捨て
@@ -166,10 +178,16 @@ interface ProcessedYearLines {
   input10: Decimal;
   /** 控除対象仕入税額（国税分、軽減税率8%＝6.24%分） */
   input8: Decimal;
+  /** 控除対象仕入税額（国税分、軽減税率1%＝0.78%分） */
+  input1: Decimal;
+  /** 売上税額のうち軽減税率1%分。簡易課税・2割/3割特例では同額が控除される */
+  output1: Decimal;
   /** 課税標準額の基礎（税抜課税売上高の純額、標準税率10%分） */
   taxableBase10: Decimal;
   /** 課税標準額の基礎（税抜課税売上高の純額、軽減税率8%分） */
   taxableBase8: Decimal;
+  /** 課税標準額の基礎（税抜課税売上高の純額、軽減税率1%分） */
+  taxableBase1: Decimal;
   /** 免税売上高（税抜、輸出等。課税売上割合の分子に算入） */
   exportExemptSalesBase: Decimal;
   /** 非課税売上高（住宅家賃・利子等。課税売上割合の分母のみに算入） */
@@ -177,12 +195,15 @@ interface ProcessedYearLines {
   /** 個別対応方式：課税売上げと非課税売上げに共通して要する仕入税額（税率別、経過措置適用後） */
   inputCommon10: Decimal;
   inputCommon8: Decimal;
+  inputCommon1: Decimal;
   /** 個別対応方式：非課税売上げにのみ要する仕入税額（税率別、経過措置適用後） */
   inputNonTaxableOnly10: Decimal;
   inputNonTaxableOnly8: Decimal;
+  inputNonTaxableOnly1: Decimal;
   /** 課税貨物に係る消費税額（輸入消費税、税率別。.xtx 付表の内訳表示用） */
   importTax10: Decimal;
   importTax8: Decimal;
+  importTax1: Decimal;
   /** 特定課税仕入れ（リバースチャージ）に係る支払対価の額・消費税額（常に標準税率） */
   reverseChargeBase: Decimal;
   reverseChargeTax: Decimal;
@@ -193,13 +214,19 @@ interface ProcessedYearLines {
   /** 貸倒れに係る税額（税率別。その行の taxRate で税込金額から逆算） */
   badDebtTax10: Decimal;
   badDebtTax8: Decimal;
+  badDebtTax1: Decimal;
   /** 貸倒回収に係る消費税額（税率別） */
   badDebtRecoveryTax10: Decimal;
   badDebtRecoveryTax8: Decimal;
+  badDebtRecoveryTax1: Decimal;
   /** taxableTransferConsideration が設定された行の課税標準額（税率別、税抜）。
    * 簡易課税の事業区分別計算（第四種）で使うため taxableBase10/8 から分離して保持する */
   markedTransferBase10: Decimal;
   markedTransferBase8: Decimal;
+  /** 計算の対象になる 1% の明細と 1% の輸入消費税の明細の件数（.xtx の様式に欄が無い） */
+  foodRateLines: number;
+  /** 計算の対象になるが税率が 0・1%・8%・10% のどれでもない明細の件数 */
+  unsupportedRateLines: number;
 }
 
 function emptyProcessedYearLines(): ProcessedYearLines {
@@ -209,26 +236,36 @@ function emptyProcessedYearLines(): ProcessedYearLines {
     input: D(0),
     input10: D(0),
     input8: D(0),
+    input1: D(0),
+    output1: D(0),
     taxableBase10: D(0),
     taxableBase8: D(0),
+    taxableBase1: D(0),
     exportExemptSalesBase: D(0),
     nonTaxableSalesBase: D(0),
     inputCommon10: D(0),
     inputCommon8: D(0),
+    inputCommon1: D(0),
     inputNonTaxableOnly10: D(0),
     inputNonTaxableOnly8: D(0),
+    inputNonTaxableOnly1: D(0),
     importTax10: D(0),
     importTax8: D(0),
+    importTax1: D(0),
     reverseChargeBase: D(0),
     reverseChargeTax: D(0),
     reverseChargeCommonTax: D(0),
     reverseChargeNonTaxableOnlyTax: D(0),
     badDebtTax10: D(0),
     badDebtTax8: D(0),
+    badDebtTax1: D(0),
     badDebtRecoveryTax10: D(0),
     badDebtRecoveryTax8: D(0),
+    badDebtRecoveryTax1: D(0),
     markedTransferBase10: D(0),
     markedTransferBase8: D(0),
+    foodRateLines: 0,
+    unsupportedRateLines: 0,
   };
 }
 // period 指定時は仮決算（中間申告）用：年内の一部期間（start〜end、両端含む ISO 日付）
@@ -298,6 +335,7 @@ export function isNonInvoicePurchaseLine(line: JournalLine, acc: Account, legacy
     cat === 'badDebtRecovery' ||
     cat === 'importTax10' ||
     cat === 'importTax8' ||
+    cat === 'importTax1' ||
     cat === 'reverseCharge' ||
     cat === 'badDebt'
   ) {
@@ -449,7 +487,13 @@ export async function processYear(
 
   const acc0 = emptyProcessedYearLines();
   let { output, inputRaw, input, input10, input8, taxableBase10, taxableBase8 } = acc0;
+  let { input1, output1, taxableBase1, foodRateLines, unsupportedRateLines } = acc0;
   let {
+    inputCommon1,
+    inputNonTaxableOnly1,
+    importTax1,
+    badDebtTax1,
+    badDebtRecoveryTax1,
     exportExemptSalesBase,
     nonTaxableSalesBase,
     inputCommon10,
@@ -473,21 +517,32 @@ export async function processYear(
   function accumulateUsage(
     line: (typeof lines)[number],
     deducted: Decimal,
-    rate: 0.1 | 0.08,
+    rate: TaxableRate,
   ): void {
     const usage = line.inputUsageCategory ?? 'taxableOnly';
     if (usage === 'common') {
       if (rate === 0.1) {
         inputCommon10 = inputCommon10.plus(deducted);
-      } else {
+      } else if (rate === 0.08) {
         inputCommon8 = inputCommon8.plus(deducted);
+      } else {
+        inputCommon1 = inputCommon1.plus(deducted);
       }
     } else if (usage === 'nonTaxableOnly') {
       if (rate === 0.1) {
         inputNonTaxableOnly10 = inputNonTaxableOnly10.plus(deducted);
-      } else {
+      } else if (rate === 0.08) {
         inputNonTaxableOnly8 = inputNonTaxableOnly8.plus(deducted);
+      } else {
+        inputNonTaxableOnly1 = inputNonTaxableOnly1.plus(deducted);
       }
+    }
+  }
+  function countRate(rate: number): void {
+    if (rate === 0.01) {
+      foodRateLines += 1;
+    } else if (rate !== 0 && !isTaxableRate(rate)) {
+      unsupportedRateLines += 1;
     }
   }
 
@@ -502,6 +557,7 @@ export async function processYear(
       const consideration = readTransferConsideration(line, entryById.get(line.entryId));
       const national = nationalPortion(consideration, line.taxRate, line.taxIncluded);
       const base = taxExcludedPortion(consideration, line.taxRate, line.taxIncluded);
+      countRate(line.taxRate);
       output = output.plus(national);
       if (line.taxRate === 0.1) {
         taxableBase10 = taxableBase10.plus(base);
@@ -509,6 +565,10 @@ export async function processYear(
       } else if (line.taxRate === 0.08) {
         taxableBase8 = taxableBase8.plus(base);
         markedTransferBase8 = markedTransferBase8.plus(base);
+      } else if (line.taxRate === 0.01) {
+        // 1% 分は事業区分に関係なく同額控除のため、区分別の計算には入れない
+        output1 = output1.plus(national);
+        taxableBase1 = taxableBase1.plus(base);
       }
       continue;
     }
@@ -518,10 +578,13 @@ export async function processYear(
     if (effectiveTaxCategory === 'badDebtRecovery') {
       const national = nationalPortion(D(line.amount), line.taxRate, line.taxIncluded);
       const signed = line.side === 'credit' ? national : national.negated();
+      countRate(line.taxRate);
       if (line.taxRate === 0.1) {
         badDebtRecoveryTax10 = badDebtRecoveryTax10.plus(signed);
       } else if (line.taxRate === 0.08) {
         badDebtRecoveryTax8 = badDebtRecoveryTax8.plus(signed);
+      } else if (line.taxRate === 0.01) {
+        badDebtRecoveryTax1 = badDebtRecoveryTax1.plus(signed);
       }
       continue;
     }
@@ -541,6 +604,7 @@ export async function processYear(
       }
       const national = nationalPortion(D(line.amount), line.taxRate, line.taxIncluded);
       const signed = line.side === 'credit' ? national : national.negated();
+      countRate(line.taxRate);
       output = output.plus(signed);
       const base = taxExcludedPortion(D(line.amount), line.taxRate, line.taxIncluded);
       const signedBase = line.side === 'credit' ? base : base.negated();
@@ -548,22 +612,38 @@ export async function processYear(
         taxableBase10 = taxableBase10.plus(signedBase);
       } else if (line.taxRate === 0.08) {
         taxableBase8 = taxableBase8.plus(signedBase);
+      } else if (line.taxRate === 0.01) {
+        output1 = output1.plus(signed);
+        taxableBase1 = taxableBase1.plus(signedBase);
       }
       continue;
     }
     // 輸入消費税：金額そのものが税額（税込価格から逆算しない）
-    if (effectiveTaxCategory === 'importTax10' || effectiveTaxCategory === 'importTax8') {
+    if (
+      effectiveTaxCategory === 'importTax10' ||
+      effectiveTaxCategory === 'importTax8' ||
+      effectiveTaxCategory === 'importTax1'
+    ) {
       const amt = D(line.amount);
       const signed = line.side === 'debit' ? amt : amt.negated();
       inputRaw = inputRaw.plus(signed);
       input = input.plus(signed);
-      const rate: 0.1 | 0.08 = effectiveTaxCategory === 'importTax10' ? 0.1 : 0.08;
+      const rate: TaxableRate =
+        effectiveTaxCategory === 'importTax10'
+          ? 0.1
+          : effectiveTaxCategory === 'importTax8'
+            ? 0.08
+            : 0.01;
       if (rate === 0.1) {
         input10 = input10.plus(signed);
         importTax10 = importTax10.plus(signed);
-      } else {
+      } else if (rate === 0.08) {
         input8 = input8.plus(signed);
         importTax8 = importTax8.plus(signed);
+      } else {
+        foodRateLines += 1;
+        input1 = input1.plus(signed);
+        importTax1 = importTax1.plus(signed);
       }
       accumulateUsage(line, signed, rate);
       continue;
@@ -592,10 +672,13 @@ export async function processYear(
     if (effectiveTaxCategory === 'badDebt') {
       const national = nationalPortion(D(line.amount), line.taxRate, line.taxIncluded);
       const signed = line.side === 'debit' ? national : national.negated();
+      countRate(line.taxRate);
       if (line.taxRate === 0.1) {
         badDebtTax10 = badDebtTax10.plus(signed);
       } else if (line.taxRate === 0.08) {
         badDebtTax8 = badDebtTax8.plus(signed);
+      } else if (line.taxRate === 0.01) {
+        badDebtTax1 = badDebtTax1.plus(signed);
       }
       continue;
     }
@@ -617,6 +700,7 @@ export async function processYear(
           deducted = deducted.times(D(1).minus(over.dividedBy(taxInclusiveAmount(line))));
         }
       }
+      countRate(line.taxRate);
       input = input.plus(deducted);
       if (line.taxRate === 0.1) {
         input10 = input10.plus(deducted);
@@ -624,6 +708,9 @@ export async function processYear(
       } else if (line.taxRate === 0.08) {
         input8 = input8.plus(deducted);
         accumulateUsage(line, deducted, 0.08);
+      } else if (line.taxRate === 0.01) {
+        input1 = input1.plus(deducted);
+        accumulateUsage(line, deducted, 0.01);
       }
     }
   }
@@ -653,6 +740,16 @@ export async function processYear(
     badDebtRecoveryTax8,
     markedTransferBase10,
     markedTransferBase8,
+    input1,
+    output1,
+    taxableBase1,
+    inputCommon1,
+    inputNonTaxableOnly1,
+    importTax1,
+    badDebtTax1,
+    badDebtRecoveryTax1,
+    foodRateLines,
+    unsupportedRateLines,
   };
 }
 // 課税売上割合 = (課税売上高＋免税売上高) ／ (課税売上高＋免税売上高＋非課税売上高)。
@@ -674,8 +771,12 @@ export function computeTaxableSalesRatio(
   taxableBase8: Decimal,
   exportExemptSalesBase: Decimal,
   nonTaxableSalesBase: Decimal,
+  taxableBase1: Decimal = D(0),
 ): TaxableSalesRatio {
-  const taxableSalesTotal = taxableBase10.plus(taxableBase8).plus(exportExemptSalesBase);
+  const taxableSalesTotal = taxableBase10
+    .plus(taxableBase8)
+    .plus(taxableBase1)
+    .plus(exportExemptSalesBase);
   const totalSalesForRatio = taxableSalesTotal.plus(nonTaxableSalesBase);
   if (totalSalesForRatio.lessThanOrEqualTo(0)) {
     return { ratio: D(1), ratioPercent: '100.00', taxableSalesTotal, totalSalesForRatio };
@@ -704,7 +805,9 @@ export interface DeductibleInputTax {
   rate78: Decimal;
   /** 控除対象仕入税額（税率6.24%適用分）、1円未満切捨て済 */
   rate624: Decimal;
-  /** 合計 = rate78 + rate624（申告書④・付表1-3(4)・付表2-3⑯いずれもこの値を使う） */
+  /** 控除対象仕入税額（税率0.78%適用分）、1円未満切捨て済 */
+  rate078: Decimal;
+  /** 合計 = 税率ごとの額の和（申告書④・付表1-3(4)・付表2-3⑯いずれもこの値を使う） */
   total: Decimal;
 }
 // 控除対象仕入税額の算定に必要な税率別の生の内訳（経過措置適用後、切捨て前）。
@@ -717,6 +820,9 @@ interface DeductibleInputTaxInputs {
   inputCommon8: Decimal;
   inputNonTaxableOnly10: Decimal;
   inputNonTaxableOnly8: Decimal;
+  input1?: Decimal;
+  inputCommon1?: Decimal;
+  inputNonTaxableOnly1?: Decimal;
   /** 特定課税仕入れ（リバースチャージ）の消費税額。常に7.8%側へ合算。非適用時は 0 を渡す */
   reverseChargeTax: Decimal;
   reverseChargeCommonTax: Decimal;
@@ -735,14 +841,21 @@ export function computeDeductibleInputTax(
 ): DeductibleInputTax {
   const raw78 = inputs.input10.plus(inputs.reverseChargeTax).toDecimalPlaces(0, Decimal.ROUND_DOWN);
   const raw624 = inputs.input8.toDecimalPlaces(0, Decimal.ROUND_DOWN);
+  const raw078 = (inputs.input1 ?? D(0)).toDecimalPlaces(0, Decimal.ROUND_DOWN);
 
   if (isFullDeductionEligible(salesRatio)) {
-    return { rate78: raw78, rate624: raw624, total: raw78.plus(raw624) };
+    return {
+      rate78: raw78,
+      rate624: raw624,
+      rate078: raw078,
+      total: raw78.plus(raw624).plus(raw078),
+    };
   }
   if (attributionMethod === 'proportional') {
     const rate78 = raw78.times(salesRatio.ratio).toDecimalPlaces(0, Decimal.ROUND_DOWN);
     const rate624 = raw624.times(salesRatio.ratio).toDecimalPlaces(0, Decimal.ROUND_DOWN);
-    return { rate78, rate624, total: rate78.plus(rate624) };
+    const rate078 = raw078.times(salesRatio.ratio).toDecimalPlaces(0, Decimal.ROUND_DOWN);
+    return { rate78, rate624, rate078, total: rate78.plus(rate624).plus(rate078) };
   }
   const common78 = inputs.inputCommon10.plus(inputs.reverseChargeCommonTax);
   const nonTaxableOnly78 = inputs.inputNonTaxableOnly10.plus(inputs.reverseChargeNonTaxableOnlyTax);
@@ -758,15 +871,29 @@ export function computeDeductibleInputTax(
     .plus(common624.times(salesRatio.ratio))
     .toDecimalPlaces(0, Decimal.ROUND_DOWN);
 
-  return { rate78, rate624, total: rate78.plus(rate624) };
+  const common078 = inputs.inputCommon1 ?? D(0);
+  const nonTaxableOnly078 = inputs.inputNonTaxableOnly1 ?? D(0);
+  const taxableOnly078 = raw078.minus(common078).minus(nonTaxableOnly078);
+  const rate078 = taxableOnly078
+    .plus(common078.times(salesRatio.ratio))
+    .toDecimalPlaces(0, Decimal.ROUND_DOWN);
+
+  return { rate78, rate624, rate078, total: rate78.plus(rate624).plus(rate078) };
 }
 // 貸倒れ税額控除・貸倒回収の合計（税率横断）。消費税法39条は本則・簡易・2割・3割特例の
 // いずれにも適用されるため、4方式共通のヘルパーとして分離する。
 function badDebtTotals(processed: ProcessedYearLines): { tax: Decimal; recovery: Decimal } {
   return {
-    tax: processed.badDebtTax10.plus(processed.badDebtTax8),
-    recovery: processed.badDebtRecoveryTax10.plus(processed.badDebtRecoveryTax8),
+    tax: processed.badDebtTax10.plus(processed.badDebtTax8).plus(processed.badDebtTax1),
+    recovery: processed.badDebtRecoveryTax10
+      .plus(processed.badDebtRecoveryTax8)
+      .plus(processed.badDebtRecoveryTax1),
   };
+}
+// 簡易課税・2割/3割特例では、1% の売上げは事業区分や割合にかかわらず売上税額と同額を控除する
+// （貸倒回収を含み、0 未満にしない）
+function foodSalesCredit(salesTax: Decimal, recovery: Decimal): Decimal {
+  return Decimal.max(salesTax.plus(recovery), 0);
 }
 // 本則課税：(売上税額＋貸倒回収) − (控除対象仕入税額＋貸倒れ税額)。
 // 負の場合は還付（aoiko は概算表示のみ、申告書出力はしない）。
@@ -785,6 +912,7 @@ export async function computeGeneral(
     taxableBase8,
     processed.exportExemptSalesBase,
     processed.nonTaxableSalesBase,
+    processed.taxableBase1,
   );
   // 特定課税仕入れは一般課税かつ課税売上割合95%未満のときのみ、売上側（課税標準）と
   // 控除側の双方へ対称に配線する。適用時は 95%未満のため全額控除には入らない。
@@ -801,6 +929,9 @@ export async function computeGeneral(
       inputCommon8: processed.inputCommon8,
       inputNonTaxableOnly10: processed.inputNonTaxableOnly10,
       inputNonTaxableOnly8: processed.inputNonTaxableOnly8,
+      input1: processed.input1,
+      inputCommon1: processed.inputCommon1,
+      inputNonTaxableOnly1: processed.inputNonTaxableOnly1,
       reverseChargeTax: rcTax,
       reverseChargeCommonTax: rcCommon,
       reverseChargeNonTaxableOnlyTax: rcNonTaxableOnly,
@@ -811,7 +942,11 @@ export async function computeGeneral(
   const effectiveOutput = output.plus(rcTax);
   const effectiveInputRaw = inputRaw.plus(rcTax);
   const net = effectiveOutput.plus(badDebtRecovery).minus(deductible.total).minus(badDebtTax);
-  const official = computeOfficialOutputTax(taxableBase10.plus(rcBase), taxableBase8);
+  const official = computeOfficialOutputTax(
+    taxableBase10.plus(rcBase),
+    taxableBase8,
+    processed.taxableBase1,
+  );
   // 控除対象仕入税額は税率ごとに1円未満切捨て済（deductible.total）を申告書ベースの売上税額から控除
   const filingNet = official.outputTax
     .plus(badDebtRecovery)
@@ -950,24 +1085,32 @@ export async function computeSimplified(
     taxableBase8,
     markedTransferBase10,
     markedTransferBase8,
+    output1,
+    taxableBase1,
+    badDebtRecoveryTax1,
   } = processed;
   const { tax: badDebtTax, recovery: badDebtRecovery } = badDebtTotals(processed);
   const rate = deemedInputRate(category);
-  const official = computeOfficialOutputTax(taxableBase10, taxableBase8);
+  const official = computeOfficialOutputTax(taxableBase10, taxableBase8, taxableBase1);
+  // みなし仕入率と 75% の判定には 1% 分を含めない
+  const standardOutput = output.minus(output1);
+  const standardRecovery = badDebtRecovery.minus(badDebtRecoveryTax1);
+  const foodCredit = foodSalesCredit(output1, badDebtRecoveryTax1);
+  const foodCreditOfficial = foodSalesCredit(official.tax1, badDebtRecoveryTax1);
   const hasMarkedTransfer = !markedTransferBase10.isZero() || !markedTransferBase8.isZero();
   let deemedInput: Decimal;
   let deemedInputOfficial: Decimal;
   if (!hasMarkedTransfer) {
-    const basicBase = output.plus(badDebtRecovery);
+    const basicBase = standardOutput.plus(standardRecovery);
     deemedInput = basicBase.times(rate);
-    const officialBasicBase = official.outputTax.plus(badDebtRecovery);
+    const officialBasicBase = official.outputTax.minus(official.tax1).plus(standardRecovery);
     deemedInputOfficial = officialBasicBase.times(rate).toDecimalPlaces(0, Decimal.ROUND_DOWN);
   } else {
     const officialMarked = computeOfficialOutputTax(markedTransferBase10, markedTransferBase8);
     const markedTaxRaw = markedTransferBase10
       .times('0.078')
       .plus(markedTransferBase8.times('0.0624'));
-    const mainBaseRaw = output.minus(markedTaxRaw).plus(badDebtRecovery);
+    const mainBaseRaw = standardOutput.minus(markedTaxRaw).plus(standardRecovery);
     deemedInput = simplifiedDeductionTotal(category, mainBaseRaw, markedTaxRaw);
     const officialMain10 = official.tax10
       .minus(officialMarked.tax10)
@@ -983,6 +1126,8 @@ export async function computeSimplified(
       officialMarked.tax8,
     ).deductionTotal;
   }
+  deemedInput = deemedInput.plus(foodCredit);
+  deemedInputOfficial = deemedInputOfficial.plus(foodCreditOfficial);
   const net = output.plus(badDebtRecovery).minus(deemedInput).minus(badDebtTax);
   const filingNet = official.outputTax
     .plus(badDebtRecovery)
@@ -1067,15 +1212,26 @@ async function computeWariException(
 ): Promise<ConsumptionTaxResult> {
   const netRate = D(1).minus(inputDeductionRate);
   const processed = await processYear(year, period, yearData ? { yearData } : {});
-  const { output, inputRaw, taxableBase10, taxableBase8 } = processed;
+  const { output, inputRaw, taxableBase10, taxableBase8, output1, taxableBase1 } = processed;
   const { tax: badDebtTax, recovery: badDebtRecovery } = badDebtTotals(processed);
   const salesReturnTax = combinedSalesReturnTax(adjustments);
   const basicBase = output.plus(badDebtRecovery).minus(salesReturnTax);
-  const specialBase = wariSpecialDeductionBase(method, output, badDebtRecovery, adjustments);
-  const inputDeducted = specialBase.times(inputDeductionRate);
+  // 1% 分は特別控除の割合を掛けず、全額を控除する
+  const specialBase = wariSpecialDeductionBase(
+    method,
+    output.minus(output1),
+    badDebtRecovery.minus(processed.badDebtRecoveryTax1),
+    adjustments,
+  );
+  const foodCredit = foodSalesCredit(output1, processed.badDebtRecoveryTax1);
+  const inputDeducted = specialBase.times(inputDeductionRate).plus(foodCredit);
   // 除外が無ければ従来の basicBase × (1 − 控除率) と同じ値になる形で計算する
-  const net = basicBase.minus(specialBase).plus(specialBase.times(netRate)).minus(badDebtTax);
-  const official = computeOfficialOutputTax(taxableBase10, taxableBase8);
+  const net = basicBase
+    .minus(specialBase)
+    .plus(specialBase.times(netRate))
+    .minus(foodCredit)
+    .minus(badDebtTax);
+  const official = computeOfficialOutputTax(taxableBase10, taxableBase8, taxableBase1);
   const officialBasicBase = official.outputTax.plus(badDebtRecovery).minus(salesReturnTax);
   // 申告書相当額は付表6と同じく税率ごとに基礎を出し、各々1円未満切捨てしてから合算する
   const { base78, base624 } = wariSpecialDeductionBaseByRate(
@@ -1091,7 +1247,9 @@ async function computeWariException(
   const specialDeduction624 = base624
     .times(inputDeductionRate)
     .toDecimalPlaces(0, Decimal.ROUND_DOWN);
-  const specialDeductionOfficial = specialDeduction78.plus(specialDeduction624);
+  const specialDeductionOfficial = specialDeduction78
+    .plus(specialDeduction624)
+    .plus(foodSalesCredit(official.tax1, processed.badDebtRecoveryTax1));
   const filingNet = officialBasicBase.minus(specialDeductionOfficial).minus(badDebtTax);
   return {
     year,
