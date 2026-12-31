@@ -14,6 +14,7 @@ import {
   pruneSnapshots,
   sweepUnreferencedBlobs,
   readLatestSnapshot,
+  readSnapshotByName,
   writeLooseBackup,
   type BackupAdapter,
   type FolderRestoreOptions,
@@ -354,6 +355,15 @@ class BackupManager {
       return null;
     }
     return readLatestSnapshot(this.adapter, options);
+  }
+  async readSnapshotByName(
+    name: string,
+    options?: FolderRestoreOptions,
+  ): Promise<FolderRestoreSource | null> {
+    if (!this.adapter || !this.canRead) {
+      return null;
+    }
+    return readSnapshotByName(this.adapter, name, options);
   }
   // 保存先が確定していて読み書きできる状態か。
   get canRead(): boolean {

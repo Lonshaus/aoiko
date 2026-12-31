@@ -1,9 +1,29 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
 import { getSetting, setSetting } from '../lib/settings';
 import { setLocale } from '../paraglide/runtime';
 import { backup } from '../stores/backup.svelte';
+import { m } from '../paraglide/messages';
+
+const gate = vi.hoisted(() => ({
+  hold: new Map<string, Promise<void>>(),
+  fail: new Set<string>(),
+}));
+
+vi.mock('../lib/settings', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../lib/settings')>();
+  return {
+    ...original,
+    getSetting: async (key: Parameters<typeof original.getSetting>[0]) => {
+      await gate.hold.get(key);
+      if (gate.fail.has(key)) {
+        throw new Error('read failed');
+      }
+      return original.getSetting(key);
+    },
+  };
+});
 
 const { default: BackupPanel } = await import('./BackupPanel.svelte');
 
@@ -47,6 +67,8 @@ afterEach(async () => {
   }
   container?.remove();
   container = undefined;
+  gate.hold.clear();
+  gate.fail.clear();
   await db.delete();
 });
 
@@ -173,5 +195,56 @@ describe('書き出しのボタンの色', () => {
       backup.status = status;
       backup.lastDownloadAt = lastDownloadAt;
     }
+  });
+});
+
+describe('読み込み中の操作', () => {
+  function isInert(el: Element): boolean {
+    for (let node: Element | null = el; node !== null; node = node.parentElement) {
+      if ((node as HTMLElement).inert === true) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function controls(): boolean[] {
+    return [
+      input('backup-parts-books')!,
+      container!.querySelector('#backup-retention-count')!,
+      container!.querySelector('#blob-retention-days')!,
+      buttonIn(container!, m.backup_panel_action_download_json())!,
+    ].map(isInert);
+  }
+
+  test('3 つめの値を読むまで区分・保持の設定・書き出しは操作できない', async () => {
+    let release!: () => void;
+    gate.hold.set(
+      'blobRetentionDays',
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    await setSetting('backupRetentionCount', 30);
+    instance = mount(BackupPanel, { target: container!, props: {} });
+    flushSync();
+    await waitFor(
+      () => container!.querySelector<HTMLSelectElement>('#backup-retention-count')!.value === '30',
+    );
+    expect(controls()).toEqual([true, true, true, true]);
+
+    release();
+    await waitFor(() => controls().every((v) => !v));
+  });
+
+  test('読み込みに失敗したら操作できないまま理由を出す', async () => {
+    gate.fail.add('backupRetentionCount');
+    instance = mount(BackupPanel, { target: container!, props: {} });
+
+    await waitFor(() => container!.querySelector('[role="alert"]') !== null);
+    expect(container!.querySelector('[role="alert"]')!.textContent).toContain(
+      m.settings_load_failed(),
+    );
+    expect(controls()).toEqual([true, true, true, true]);
   });
 });
