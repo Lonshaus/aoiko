@@ -30,6 +30,9 @@
   let exportParts = $state<BackupPartId[]>([]);
   let retentionCount = $state<BackupRetentionCount>(0);
   let blobRetentionDays = $state<BlobRetentionDays>(0);
+  // 読み込み前に触れた値は読み込みで上書きされるか、初期値のまま保存される。
+  let partsReady = $state(false);
+  let partsLoadFailed = $state(false);
   // 起動後に変わらないので non-reactive でよい
   const isStandalone =
     typeof window !== 'undefined' &&
@@ -37,9 +40,14 @@
       (navigator as Navigator & { standalone?: boolean }).standalone === true);
 
   onMount(async () => {
-    backupParts = normalizeAutoBackupParts(await getSetting('backupParts'));
-    retentionCount = parseBackupRetentionCount(await getSetting('backupRetentionCount'));
-    blobRetentionDays = parseBlobRetentionDays(await getSetting('blobRetentionDays'));
+    try {
+      backupParts = normalizeAutoBackupParts(await getSetting('backupParts'));
+      retentionCount = parseBackupRetentionCount(await getSetting('backupRetentionCount'));
+      blobRetentionDays = parseBlobRetentionDays(await getSetting('blobRetentionDays'));
+      partsReady = true;
+    } catch {
+      partsLoadFailed = true;
+    }
   });
 
   async function onChangeBackupParts(next: BackupPartId[]) {
@@ -147,6 +155,9 @@
     <h3 class="text-lg font-semibold">{m.backup_panel_title()}</h3>
     <span class="text-xs text-muted-foreground">{adapterLabel}</span>
   </header>
+  {#if partsLoadFailed}
+    <p class="text-xs text-destructive" role="alert">{m.settings_load_failed()}</p>
+  {/if}
 
   {#if folderBased}
     <p class="text-xs text-muted-foreground">
@@ -276,6 +287,7 @@
     <button
       type="button"
       onclick={openExportDialog}
+      inert={!partsReady}
       class={[
         'px-4 py-2 border rounded',
         downloadStale
@@ -287,7 +299,7 @@
     </button>
   </div>
 
-  <div class="space-y-2 border-t pt-4">
+  <div inert={!partsReady} class="space-y-2 border-t pt-4">
     <h4 class="text-sm font-medium">{m.backup_panel_parts_title()}</h4>
     <p class="text-xs text-muted-foreground">{m.backup_panel_parts_hint()}</p>
     <BackupPartsChecklist
@@ -310,6 +322,7 @@
         id="backup-retention-count"
         value={retentionCount}
         onchange={onChangeRetentionCount}
+        inert={!partsReady}
         class="border rounded px-2 py-1 bg-background max-w-full"
       >
         {#each BACKUP_RETENTION_COUNTS as count (count)}
@@ -330,6 +343,7 @@
         id="blob-retention-days"
         value={blobRetentionDays}
         onchange={onChangeBlobRetentionDays}
+        inert={!partsReady}
         class="border rounded px-2 py-1 bg-background max-w-full"
       >
         {#each BLOB_RETENTION_DAYS as days (days)}

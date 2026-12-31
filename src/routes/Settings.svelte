@@ -43,6 +43,7 @@
   import { isPlatform, PLATFORMS, type Platform } from '../lib/build-only';
   import { formatBytesOverLimit } from '../lib/file-limit';
   import { describeStorageError } from '../lib/storage-error';
+  import { withDeadline } from '../lib/deadline';
   import { describeLlmError } from '../domain/llm';
   import {
     DISCLAIMER_VERSION,
@@ -57,7 +58,13 @@
   import { saveFile } from '../lib/save-file';
   import { backup } from '../stores/backup.svelte';
   import { isValidDefaultRatio } from '../domain/home-office';
-  import { BackupCorruptError, type BackupPayload } from '../backup';
+  import {
+    BackupCorruptError,
+    snapshotTimeMs,
+    type BackupPayload,
+    type FolderRestoreOptions,
+    type FolderRestoreSource,
+  } from '../backup';
   import {
     BackupTooLargeError,
     inspectBackupPayload,
@@ -300,6 +307,14 @@
   let restoringFromFolder = $state(false);
   let restoreProgressDone = $state(0);
   let restoreProgressTotal = $state(0);
+  let restoreSnapshotNames = $state.raw<string[]>([]);
+  let restoreSnapshotName = $state('');
+  // 最後に選んだフォルダ・ファイルの結果だけを画面へ出す。
+  let restoreReadSeq = 0;
+  const restoreEntryCount = $derived.by(() => {
+    const entries = restorePayload?.tables.journalEntries;
+    return Array.isArray(entries) ? entries.length : null;
+  });
   // 復元後の自動再読み込みで結果表示までスクロールし直すために掴む（issue#387）。
   let restoreSection = $state<HTMLElement | null>(null);
   let restoreApplyButton = $state<HTMLButtonElement | null>(null);
@@ -707,6 +722,11 @@
     }
     return groups;
   });
+  // 読み込み前に触れた値は読み込みで上書きされ、保存を押すと保存済みの値が初期値で消える。
+  let settingsReady = $state(false);
+  let settingsLoadFailed = $state(false);
+  // 応答の無い AI への問い合わせで画面を止め続けない。
+  const AI_AVAILABILITY_DEADLINE_MS = 3000;
 
   onMount(async () => {
     // 復元直後の再読み込みで持ち越された結果（issue#387）。await より先に読んで消す。
@@ -729,6 +749,34 @@
       }
       restoreWarning = warnings.join(' ');
     }
+    try {
+      await loadSettings();
+      settingsReady = true;
+    } catch {
+      settingsLoadFailed = true;
+    }
+    // 復元の結果もバックアップ欄も設定画面のかなり下にあり、着いた先は先頭。
+    // 復元は選んだ区分を置き換える取り消せない操作（処理年度だけは、バックアップに使える値が
+    // 無ければこの端末の値を残す）で、結果はここでしか確かめられないので、そちらを優先する。
+    // 上の読み込みで高さが変わるため、すべて終わってから測る。
+    if (notice) {
+      await tick();
+      restoreSection?.scrollIntoView({ block: 'center' });
+    } else if (target === 'backup') {
+      await tick();
+      // center だと画面より高い欄は見出しが上へ外れる。start と scroll-mt で、
+      // 貼り付いたヘッダの下に見出しが来る位置へ寄せる。
+      backupSection?.scrollIntoView({ block: 'start' });
+    } else if (target === 'dataCheck') {
+      await tick();
+      dataCheckSection?.scrollIntoView({ block: 'start' });
+    } else if (target === 'basic') {
+      await tick();
+      basicSection?.scrollIntoView({ block: 'start' });
+    }
+  });
+
+  async function loadSettings(): Promise<void> {
     // 起動時と同じ判定。範囲外や型の違う値は欄に出さない。
     const storedYear = await getSetting('currentYear');
     currentYear = isProcessingYear(storedYear) ? storedYear : 2026;
@@ -742,10 +790,14 @@
     // 理由コードは環境が返すまで分からない。関数が無い側は 1/4 と同じ「隠す」扱いにする。
     const askAppleAi = __NATIVE__ ? nativeBridge()?.appleAiAvailability : undefined;
     appleAiAvailability =
-      typeof askAppleAi === 'function' ? await askAppleAi().catch(() => null) : null;
+      typeof askAppleAi === 'function'
+        ? await withDeadline(askAppleAi(), AI_AVAILABILITY_DEADLINE_MS).catch(() => null)
+        : null;
     if (!__NATIVE__) {
       const { chromeAiAvailability: ask } = await import('../lib/chrome-ai/availability');
-      chromeAiAvailability = await ask();
+      chromeAiAvailability = await withDeadline(ask(), AI_AVAILABILITY_DEADLINE_MS).catch(
+        () => 'unavailable',
+      );
     }
     const storedAiEngine = await getSetting('aiEngine');
     if (
@@ -842,26 +894,7 @@
     skipAttachmentConfirm = (await getSetting('skipAttachmentConfirm')) ?? false;
     skipExternalSendConfirm = (await getSetting('skipExternalSendConfirm')) ?? false;
     homeOfficeRatios = (await getSetting('homeOfficeAccountRatios')) ?? {};
-    // 復元の結果もバックアップ欄も設定画面のかなり下にあり、着いた先は先頭。
-    // 復元は選んだ区分を置き換える取り消せない操作（処理年度だけは、バックアップに使える値が
-    // 無ければこの端末の値を残す）で、結果はここでしか確かめられないので、そちらを優先する。
-    // 上の読み込みで高さが変わるため、すべて終わってから測る。
-    if (notice) {
-      await tick();
-      restoreSection?.scrollIntoView({ block: 'center' });
-    } else if (target === 'backup') {
-      await tick();
-      // center だと画面より高い欄は見出しが上へ外れる。start と scroll-mt で、
-      // 貼り付いたヘッダの下に見出しが来る位置へ寄せる。
-      backupSection?.scrollIntoView({ block: 'start' });
-    } else if (target === 'dataCheck') {
-      await tick();
-      dataCheckSection?.scrollIntoView({ block: 'start' });
-    } else if (target === 'basic') {
-      await tick();
-      basicSection?.scrollIntoView({ block: 'start' });
-    }
-  });
+  }
 
   const expenseAccounts = $derived(ledger.accounts.filter((a) => a.category === 'expense'));
   function accountLabel(code: string): string {
@@ -2446,25 +2479,32 @@
     restoreAvailableParts = parts;
     restoreSelectedParts = parts.filter((p) => IMPORT_DEFAULT_PARTS.has(p));
   }
-  // 保存先フォルダから直接読む経路。同期フォルダには個別のファイルで置かれていて、
-  // 利用者が「どのファイルか」を選べる形になっていないため、選ばせずに一番新しい
-  // 復元可能なバージョンをこちらで選ぶ。
-  async function handleRestoreFromFolder() {
+  // 保存先フォルダから直接読む経路。同期フォルダには個別のファイルで置かれているため、
+  // まずこちらで 1 つ選んで読み、ほかの日時は一覧から選び直せるようにする。
+  // 後から別のものを選んだときは undefined を返し、画面には何も書かない。
+  async function loadFromFolder(
+    read: (options: FolderRestoreOptions) => Promise<FolderRestoreSource | null>,
+  ): Promise<FolderRestoreSource | null | undefined> {
+    const seq = ++restoreReadSeq;
     resetRestoreState();
     restoreFileName = '';
     restoringFromFolder = true;
     restoreProgressDone = 0;
     restoreProgressTotal = 0;
     try {
-      const found = await backup.readLatestSnapshot({
+      const found = await read({
         onProgress: (done, total) => {
-          restoreProgressDone = done;
-          restoreProgressTotal = total;
+          if (seq === restoreReadSeq) {
+            restoreProgressDone = done;
+            restoreProgressTotal = total;
+          }
         },
       });
+      if (seq !== restoreReadSeq) {
+        return undefined;
+      }
       if (found === null) {
-        restoreError = m.settings_restore_folder_empty();
-        return;
+        return null;
       }
       setRestoreParts(found.payload);
       restorePayload = found.payload;
@@ -2481,24 +2521,82 @@
         warnings.push(m.settings_restore_not_downloaded({ count: found.notDownloadedCount }));
       }
       restoreWarning = warnings.join(' ');
+      return found;
     } catch (err) {
-      restoreError = describeStorageError(err);
+      if (seq !== restoreReadSeq) {
+        return undefined;
+      }
+      throw err;
     } finally {
-      restoringFromFolder = false;
+      if (seq === restoreReadSeq) {
+        restoringFromFolder = false;
+      }
     }
   }
 
+  async function handleRestoreFromFolder() {
+    try {
+      const found = await loadFromFolder((options) => backup.readLatestSnapshot(options));
+      if (found === undefined) {
+        return;
+      }
+      restoreSnapshotNames = found?.snapshotNames ?? [];
+      restoreSnapshotName = found?.snapshotName ?? '';
+      if (found === null) {
+        restoreError = m.settings_restore_folder_empty();
+      }
+    } catch (err) {
+      restoreSnapshotNames = [];
+      restoreError = describeStorageError(err);
+    }
+  }
+
+  async function handleSnapshotChange(e: Event) {
+    const select = e.target as HTMLSelectElement;
+    const focused = document.activeElement === select;
+    const name = select.value;
+    restoreSnapshotName = name;
+    try {
+      const found = await loadFromFolder((options) => backup.readSnapshotByName(name, options));
+      if (found === null) {
+        restoreError = m.settings_restore_snapshot_unreadable();
+      }
+    } catch (err) {
+      restoreError = describeStorageError(err);
+    }
+    // 読み込み中に無効にすると一覧からフォーカスが外れる。
+    if (focused) {
+      await tick();
+      if (document.activeElement === document.body) {
+        select.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function snapshotLabel(name: string): string {
+    const ms = snapshotTimeMs(name);
+    return ms === null ? name : new Date(ms).toLocaleString('ja-JP');
+  }
+
   async function handleRestoreFile(e: Event) {
+    const seq = ++restoreReadSeq;
     resetRestoreState();
+    restoringFromFolder = false;
+    restoreSnapshotNames = [];
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) {
       return;
     }
+    // 値が残ると、フォルダを読んだ後に同じファイルを選び直しても change が起きない。
+    input.value = '';
     restoreFileName = file.name;
     try {
       // zip（帳簿データ + 証憑写真）と旧形式の純 JSON を自動判定して読む。
       const parsed = await parseBackupFile(file);
+      if (seq !== restoreReadSeq) {
+        return;
+      }
       setRestoreParts(parsed.payload);
       restorePayload = parsed.payload;
       restoreAttachmentBlobs = parsed.attachmentBlobs;
@@ -2513,12 +2611,13 @@
       await tick();
       restoreApplyButton?.scrollIntoView({ block: 'center' });
     } catch (err) {
+      if (seq !== restoreReadSeq) {
+        return;
+      }
       if (err instanceof BackupTooLargeError) {
         restoreError = m.common_file_too_large(formatBytesOverLimit(err.fileSize, err.limit));
-        input.value = '';
       } else if (err instanceof BackupCorruptError) {
         restoreError = m.settings_restore_corrupt({ count: err.entryNames.length });
-        input.value = '';
       } else {
         restoreError = err instanceof Error ? err.message : String(err);
       }
@@ -2685,6 +2784,9 @@
 
 <div class="space-y-8">
   <h2 class="text-2xl font-bold">{m.settings_title()}</h2>
+  {#if settingsLoadFailed}
+    <p class="text-sm text-destructive" role="alert">{m.settings_load_failed()}</p>
+  {/if}
 
   <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
     <h3 class="text-lg font-semibold">{m.language_label()}</h3>
@@ -2709,6 +2811,7 @@
   <form
     bind:this={basicSection}
     onsubmit={saveBasic}
+    inert={!settingsReady}
     class="scroll-mt-20 space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
   >
     <h3 class="text-lg font-semibold">{m.settings_basic_title()}</h3>
@@ -2868,6 +2971,7 @@
 
   <section
     bind:this={ctSection}
+    inert={!settingsReady}
     class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
   >
     <h3 class="text-lg font-semibold">{m.settings_consumption_tax_title()}</h3>
@@ -3153,7 +3257,11 @@
     {/if}
   </section>
 
-  <form onsubmit={saveFiler} class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <form
+    onsubmit={saveFiler}
+    inert={!settingsReady}
+    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_filer_title()}</h3>
     <p class="text-xs text-muted-foreground">
       {@html m.settings_filer_intro_html()}
@@ -3402,7 +3510,10 @@
     </div>
   </form>
 
-  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <section
+    inert={!settingsReady}
+    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_carryover_title()}</h3>
     <p class="text-xs text-muted-foreground">
       {@html m.settings_carryover_intro_html({ year: carryoverIntroYear })}
@@ -3894,7 +4005,10 @@
     {/if}
   </section>
 
-  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <section
+    inert={!settingsReady}
+    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_asset_title()}</h3>
     <p class="text-xs text-muted-foreground">
       {m.settings_asset_intro()}
@@ -4930,7 +5044,10 @@
     {/each}
   </section>
 
-  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <section
+    inert={!settingsReady}
+    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_llm_title()}</h3>
     <p class="text-xs text-muted-foreground">
       {@html m.settings_llm_intro_html()}
@@ -5184,7 +5301,10 @@
     <BackupPanel />
   </div>
 
-  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <section
+    inert={!settingsReady}
+    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_accountant_export_title()}</h3>
     <p class="text-xs text-muted-foreground">
       {m.settings_accountant_export_intro({ year: currentYear })}
@@ -5353,6 +5473,22 @@
           {m.settings_restore_folder()}
         </button>
         <p class="text-xs text-muted-foreground">{m.settings_restore_folder_hint()}</p>
+        {#if restoreSnapshotNames.length > 0}
+          <label class="block sm:max-w-xs">
+            <span class="text-xs text-muted-foreground">{m.settings_restore_snapshot_label()}</span>
+            <select
+              name="restoreSnapshot"
+              value={restoreSnapshotName}
+              onchange={handleSnapshotChange}
+              disabled={restoringFromFolder}
+              class="mt-1 w-full px-3 py-2 bg-background border rounded text-foreground disabled:opacity-50"
+            >
+              {#each restoreSnapshotNames as name (name)}
+                <option value={name}>{snapshotLabel(name)}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
         {#if restoringFromFolder && restoreProgressTotal > 0}
           <p class="text-xs text-muted-foreground">
             {m.settings_restore_folder_progress({
@@ -5392,6 +5528,11 @@
           rows: Object.values(restorePayload.tables).reduce((s, t) => s + t.length, 0),
         })}
       </div>
+      {#if restoreEntryCount !== null}
+        <div class="text-xs text-muted-foreground">
+          {m.settings_restore_summary_entries({ count: restoreEntryCount })}
+        </div>
+      {/if}
       {#if restoreAttachmentCount > 0}
         <div class="text-xs text-muted-foreground">
           {m.settings_restore_summary_attachments({ count: restoreAttachmentCount })}
@@ -5455,7 +5596,10 @@
     {/if}
   </section>
 
-  <section class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground">
+  <section
+    inert={!settingsReady}
+    class="space-y-4 border rounded-lg p-6 bg-card text-card-foreground"
+  >
     <h3 class="text-lg font-semibold">{m.settings_home_office_title()}</h3>
     <p class="text-xs text-muted-foreground">{m.settings_home_office_intro()}</p>
     {#if Object.keys(homeOfficeRatios).length === 0}

@@ -220,9 +220,11 @@ Keep this file in **several places** to be safe, for example by:
 
 ### 5-2. Restore from the backup folder
 
-If a backup folder is already configured, click **"Restore from backup folder"** to load the newest restorable backup. After it loads, choose the **"Items to restore"** and press **"Replace selected items and restore"** (the same as step 4 onward in [§ 5-3](#5-3-restore-from-a-file)).
+If a backup folder is already configured, click **"Restore from backup folder"** to load a backup from that folder. After it loads, choose the **"Items to restore"** and press **"Replace selected items and restore"** (the same as step 4 onward in [§ 5-3](#5-3-restore-from-a-file)).
 
-- It scans `snapshots/` newest first and picks the first one whose referenced photos are all present in `attachments/`. If cloud sync has only delivered part of your photos, it keeps looking back until it finds a snapshot it can restore completely, so you never have to hunt for the right file yourself
+- It scans `snapshots/` newest first and chooses the newest one that contains journal entries and whose referenced photos are all present in `attachments/`. If none contains journal entries, it chooses the newest complete one. If cloud sync has only delivered part of your photos, it keeps looking back until it finds a complete snapshot
+- You can choose a backup from another date and time in the **"Backup date and time"** list
+- After loading, the number of journal entries in the backup is shown
 - A receipt photo whose content no longer matches its SHA-256 name is skipped individually — the ledger itself still restores fine — and the number skipped is shown as a warning
 - Receipt photos that cloud sync hasn't downloaded to this device yet are reported separately from corrupt ones, as a "not downloaded" count. Wait a moment while online, then try again
 
@@ -232,6 +234,8 @@ If a backup folder is already configured, click **"Restore from backup folder"**
 2. **"Choose file"** to pick a zip (new format) or JSON (legacy format) — the format is auto-detected from the extension/content, so there's only one button
 3. A summary is shown:
    > version 1 · 12 tables · 5,432 rows
+   >
+   > Journal entries: 320
    >
    > Includes 38 receipt photo(s) (only shown for zip backups that contain photos)
 4. Under **"Items to restore"**, check the items to replace. Only the items contained in the backup are listed, and the ones selected at first are, among those contained, "Bookkeeping data", "Receipt photos", "Business and filing settings", and "Filer info". "AI and external sending settings" and "API keys" are not selected at first, so select them yourself only when you need them. A warning is always shown next to these two:

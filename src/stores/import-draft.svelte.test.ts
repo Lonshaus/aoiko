@@ -273,3 +273,56 @@ describe('入力の保護', () => {
     expect(importDraft.rows).toEqual([]);
   });
 });
+
+describe('分類の状況文言', () => {
+  async function classify() {
+    await load();
+    await importDraft.runClassify(await prepare());
+    expect(importDraft.llmStatus).not.toBe('');
+  }
+
+  test('別のファイルを読み込むと消える', async () => {
+    await classify();
+    await importDraft.loadFile(csv(['gamma'], 'b.csv'));
+    expect(importDraft.llmStatus).toBe('');
+  });
+
+  test('reset で消える', async () => {
+    await classify();
+    importDraft.reset();
+    expect(importDraft.llmStatus).toBe('');
+  });
+
+  test('取込元を選び直すと消える', async () => {
+    await classify();
+    importDraft.reset();
+    importDraft.selectedParserName = 'parser-b';
+    expect(importDraft.llmStatus).toBe('');
+  });
+
+  test('形式の切替で破棄すると消える', async () => {
+    await classify();
+    importDraft.discardForFormatChange();
+    expect(importDraft.llmStatus).toBe('');
+  });
+
+  test('重複で拒否されるファイルでも消える', async () => {
+    await load(['alpha']);
+    const imported = importDraft.fileHash;
+    await db.importBatches.add({
+      id: 'batch1',
+      parserName: 'parser-a',
+      fileName: 'a.csv',
+      fileHash: imported,
+      importedAt: 1,
+      rowCount: 1,
+    });
+    importDraft.reset();
+    await importDraft.loadFile(csv(['other', 'rows'], 'b.csv'));
+    await importDraft.runClassify(await prepare());
+    expect(importDraft.llmStatus).not.toBe('');
+    await importDraft.loadFile(csv(['alpha']));
+    expect(importDraft.error).not.toBe('');
+    expect(importDraft.llmStatus).toBe('');
+  });
+});

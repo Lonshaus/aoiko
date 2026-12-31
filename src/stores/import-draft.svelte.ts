@@ -273,6 +273,7 @@ export class ImportDraft {
     this.error = '';
     this.success = '';
     this.parserChangedNotice = '';
+    this.llmStatus = '';
     this.rows = [];
     this.amountIssues = [];
     this.page = 0;
@@ -686,6 +687,7 @@ export class ImportDraft {
     this.duplicateNotice = '';
     this.amountIssues = [];
     this.parserChangedNotice = '';
+    this.llmStatus = '';
     this.loadedFormat = null;
     this.missingAccount = null;
     this.missingColumns = [];

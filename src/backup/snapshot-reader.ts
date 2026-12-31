@@ -38,12 +38,17 @@ export interface FolderRestoreSource {
   corruptAttachmentCount: number;
   // 時限内に読み切れなかった証憑の数。クラウド側にまだ実体があるだけで壊れてはいない。
   notDownloadedCount: number;
+  // 保存先にある全スナップショットの名前（新しい順）。
+  snapshotNames: string[];
 }
 /**
  * 保存先フォルダから、そのまま復元できる一番新しいスナップショットを読む。
  *
  * 同期ツールがファイルを運ぶ順序は制御できないので、新しいバージョンから順に見て、参照する
  * blob が全部揃っているものを選ぶ。1 つも無ければ null。
+ *
+ * 保存先を選ぶと直ちに書き出すため、帳簿を失った後や新しい端末では一番新しいものが空になる。
+ * 仕訳があるものを優先し、どれにも無ければ一番新しい空のものを返す。
  */
 export async function readLatestSnapshot(
   adapter: BackupAdapter,
@@ -56,46 +61,101 @@ export async function readLatestSnapshot(
   }
   const present = new Set(await adapter.list(ATTACHMENT_DIR));
   let skippedSnapshots = 0;
+  let consecutiveTimeouts = 0;
+  let selected: { name: string; snapshot: Snapshot } | null = null;
   for (const name of names) {
-    const snapshot = await readSnapshot(adapter, name, readDeadlineMs);
-    if (snapshot === null || missingBlobs(snapshot, present).length > 0) {
+    let snapshot: Snapshot | 'timeout' | null;
+    try {
+      snapshot = await readSnapshot(adapter, name, readDeadlineMs);
+    } catch (error) {
+      if (selected === null) {
+        throw error;
+      }
+      // 空のものを確保した後は、読めない古いファイルが 1 つあっても探すのをやめない。
+      snapshot = null;
+    }
+    consecutiveTimeouts = snapshot === 'timeout' ? consecutiveTimeouts + 1 : 0;
+    if (snapshot === 'timeout' || snapshot === null || missingBlobs(snapshot, present).length > 0) {
       skippedSnapshots++;
+      // 空のものを確保した後は、未ダウンロードの古いファイルを 1 件ずつ待ち続けない。
+      if (selected !== null && consecutiveTimeouts >= CONSECUTIVE_TIMEOUT_LIMIT) {
+        break;
+      }
       continue;
     }
-    const { attachmentBlobs, corruptAttachmentCount, notDownloadedCount } = await loadAttachments(
-      adapter,
-      snapshot,
-      readDeadlineMs,
-      options?.onProgress,
-    );
-    return {
-      payload: {
-        version: snapshot.payloadVersion,
-        exportedAt: snapshot.exportedAt,
-        ...(Object.hasOwn(snapshot, 'parts') ? { parts: snapshot.parts } : {}),
-        tables: snapshot.tables,
-      },
-      attachmentBlobs,
-      snapshotName: name,
-      skippedSnapshots,
-      corruptAttachmentCount,
-      notDownloadedCount,
-    };
+    const entries = snapshot.tables.journalEntries;
+    if (!Array.isArray(entries) || entries.length > 0) {
+      selected = { name, snapshot };
+      break;
+    }
+    selected ??= { name, snapshot };
   }
-  return null;
+  if (selected === null) {
+    return null;
+  }
+  return {
+    ...(await loadSource(adapter, selected.name, selected.snapshot, readDeadlineMs, options)),
+    skippedSnapshots,
+    snapshotNames: names,
+  };
+}
+// 利用者が日時を指定して読む経路。欠けている写真は拒まず、件数として返す。
+export async function readSnapshotByName(
+  adapter: BackupAdapter,
+  name: string,
+  options?: FolderRestoreOptions,
+): Promise<FolderRestoreSource | null> {
+  const readDeadlineMs = options?.readDeadlineMs ?? DEFAULT_READ_DEADLINE_MS;
+  const names = sortSnapshotsNewestFirst(await adapter.list(SNAPSHOT_DIR));
+  const snapshot = await readSnapshot(adapter, name, readDeadlineMs);
+  if (snapshot === 'timeout' || snapshot === null) {
+    return null;
+  }
+  return {
+    ...(await loadSource(adapter, name, snapshot, readDeadlineMs, options)),
+    skippedSnapshots: 0,
+    snapshotNames: names,
+  };
+}
+
+async function loadSource(
+  adapter: BackupAdapter,
+  name: string,
+  snapshot: Snapshot,
+  readDeadlineMs: number,
+  options: FolderRestoreOptions | undefined,
+): Promise<Omit<FolderRestoreSource, 'skippedSnapshots' | 'snapshotNames'>> {
+  const { attachmentBlobs, corruptAttachmentCount, notDownloadedCount } = await loadAttachments(
+    adapter,
+    snapshot,
+    readDeadlineMs,
+    options?.onProgress,
+  );
+  return {
+    payload: {
+      version: snapshot.payloadVersion,
+      exportedAt: snapshot.exportedAt,
+      ...(Object.hasOwn(snapshot, 'parts') ? { parts: snapshot.parts } : {}),
+      tables: snapshot.tables,
+    },
+    attachmentBlobs,
+    snapshotName: name,
+    corruptAttachmentCount,
+    notDownloadedCount,
+  };
 }
 
 async function readSnapshot(
   adapter: BackupAdapter,
   name: string,
   readDeadlineMs: number,
-): Promise<Snapshot | null> {
+): Promise<Snapshot | 'timeout' | null> {
   let bytes: Uint8Array<ArrayBuffer> | null;
   try {
     bytes = await withDeadline(adapter.read(`${SNAPSHOT_DIR}/${name}`), readDeadlineMs);
   } catch (error) {
     if (error instanceof DeadlineExceededError) {
-      return null;
+      return 'timeout';
     }
     throw error;
   }

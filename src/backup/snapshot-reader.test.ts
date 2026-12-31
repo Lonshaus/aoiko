@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from 'vitest';
 import { sha256Hex } from '../lib/sha256';
 import { ATTACHMENT_DIR, SNAPSHOT_DIR, buildSnapshot } from './content-store';
-import { readLatestSnapshot } from './snapshot-reader';
+import { readLatestSnapshot, readSnapshotByName } from './snapshot-reader';
 import { writeLooseBackup, type AttachmentSource } from './snapshot-writer';
 import type { BackupAdapter, BackupPayload } from './types';
 // 実際の保存先の代わり。read の回数も見たいので数える。
@@ -58,12 +58,13 @@ function putSnapshot(
   files: Map<string, Uint8Array<ArrayBuffer>>,
   exportedAt: string,
   attachments: { id: string; sha256: string; bytes: number }[],
+  journalEntries: unknown[] = [{ id: 'e1' }],
 ): string {
   const name = `${exportedAt.slice(0, 10)}T${exportedAt.slice(11, 19).replace(/:/g, '')}Z.json`;
   const payload: BackupPayload = {
     version: 1,
     exportedAt,
-    tables: { journalEntries: [{ id: 'e1' }] },
+    tables: { journalEntries },
   };
   putText(files, `${SNAPSHOT_DIR}/${name}`, JSON.stringify(buildSnapshot(payload, attachments)));
   return name;
@@ -342,5 +343,192 @@ describe('readLatestSnapshot（parts の受け渡し）', () => {
     expect(found?.snapshotName).toBe('2026-08-09T120000Z.json');
     expect(found?.skippedSnapshots).toBe(0);
     expect(found?.payload.parts).toBe('x');
+  });
+});
+
+describe('仕訳のあるスナップショットを優先する', () => {
+  // day が大きいほど新しい。
+  function put(
+    files: Map<string, Uint8Array<ArrayBuffer>>,
+    day: number,
+    entries: unknown[],
+    attachments: { id: string; sha256: string; bytes: number }[] = [],
+  ): string {
+    return putSnapshot(
+      files,
+      `2026-08-${String(day).padStart(2, '0')}T12:00:00.000Z`,
+      attachments,
+      entries,
+    );
+  }
+  const some = [{ id: 'e1' }];
+
+  test('一番新しいものが空で、古いものに仕訳があれば古いほうを返す', async () => {
+    const { adapter, files } = fakeAdapter();
+    const older = put(files, 1, some);
+    put(files, 2, []);
+
+    const found = await readLatestSnapshot(adapter);
+
+    expect(found?.snapshotName).toBe(older);
+    expect(found?.skippedSnapshots).toBe(0);
+  });
+
+  test('新しい空のものがいくつ続いても、仕訳のあるものまで遡る', async () => {
+    const { adapter, files } = fakeAdapter();
+    const older = put(files, 1, some);
+    for (const day of [2, 3, 4, 5]) {
+      put(files, day, []);
+    }
+
+    expect((await readLatestSnapshot(adapter))?.snapshotName).toBe(older);
+  });
+
+  test('空のものしか無ければ一番新しいものを返す', async () => {
+    const { adapter, files } = fakeAdapter();
+    put(files, 1, []);
+    const newest = put(files, 2, []);
+
+    const found = await readLatestSnapshot(adapter);
+
+    expect(found?.snapshotName).toBe(newest);
+    expect(found?.payload.tables).toEqual({ journalEntries: [] });
+  });
+
+  test('一番新しいものに 1 件でもあればそれを返し、古いものは名前を指定して読める', async () => {
+    const { adapter, files } = fakeAdapter();
+    const older = put(files, 1, [{ id: 'e1' }, { id: 'e2' }]);
+    const newest = put(files, 2, some);
+
+    expect((await readLatestSnapshot(adapter))?.snapshotName).toBe(newest);
+    const chosen = await readSnapshotByName(adapter, older);
+
+    expect(chosen?.snapshotName).toBe(older);
+    expect(chosen?.payload.tables).toEqual({ journalEntries: [{ id: 'e1' }, { id: 'e2' }] });
+  });
+
+  test('仕訳があっても写真が揃っていないものは飛ばす', async () => {
+    const { adapter, files } = fakeAdapter();
+    put(files, 1, some, [{ id: 'att1', sha256: redSha, bytes: 3 }]);
+    const newest = put(files, 2, []);
+
+    const found = await readLatestSnapshot(adapter);
+
+    expect(found?.snapshotName).toBe(newest);
+    expect(found?.skippedSnapshots).toBe(1);
+  });
+
+  test('空のものを確保した後、読めない時間切れが 3 回続いたら打ち切る', async () => {
+    const { adapter, files, reads, hangPaths } = fakeAdapter();
+    const names = Array.from({ length: 10 }, (_, i) => put(files, i + 1, some));
+    for (const name of names) {
+      hangPaths.add(`${SNAPSHOT_DIR}/${name}`);
+    }
+    const newest = put(files, 11, []);
+
+    const found = await readLatestSnapshot(adapter, { readDeadlineMs: 20 });
+
+    expect(found?.snapshotName).toBe(newest);
+    expect(found?.snapshotNames).toEqual([newest, ...names.toReversed()]);
+    expect(reads.filter((p) => p.startsWith(SNAPSHOT_DIR))).toHaveLength(4);
+  });
+
+  test('時間切れが 2 回なら、その先の仕訳のあるものまで読む', async () => {
+    const { adapter, files, hangPaths } = fakeAdapter();
+    const target = put(files, 1, some);
+    for (const day of [2, 3]) {
+      hangPaths.add(`${SNAPSHOT_DIR}/${put(files, day, some)}`);
+    }
+    put(files, 4, []);
+
+    const found = await readLatestSnapshot(adapter, { readDeadlineMs: 20 });
+
+    expect(found?.snapshotName).toBe(target);
+  });
+
+  test('空のものを確保した後は、読み取りに失敗する古いものを飛ばす', async () => {
+    const { adapter, files } = fakeAdapter();
+    putSnapshot(files, '2026-08-01T00:00:00.000Z', []);
+    const broken = putSnapshot(files, '2026-08-02T00:00:00.000Z', []);
+    putSnapshot(files, '2026-08-03T00:00:00.000Z', [], []);
+    const read = adapter.read.bind(adapter);
+    adapter.read = async (path) => {
+      if (path.endsWith(broken)) {
+        throw new DOMException('読めない', 'NotReadableError');
+      }
+      return read(path);
+    };
+    const found = await readLatestSnapshot(adapter);
+    expect(found?.snapshotName).toBe('2026-08-01T000000Z.json');
+    await expect(readSnapshotByName(adapter, broken)).rejects.toThrow('読めない');
+  });
+
+  test('一番新しいものの読み取りに失敗したら、古いものへ退かずに失敗を伝える', async () => {
+    const { adapter, files } = fakeAdapter();
+    putSnapshot(files, '2026-08-01T00:00:00.000Z', []);
+    adapter.read = () => Promise.reject(new DOMException('読めない', 'NotReadableError'));
+    await expect(readLatestSnapshot(adapter)).rejects.toThrow('読めない');
+  });
+
+  test('空のものを確保していなければ、時間切れが続いても最後まで探す', async () => {
+    const { adapter, files, hangPaths } = fakeAdapter();
+    const target = put(files, 1, some);
+    for (const day of [2, 3, 4, 5]) {
+      hangPaths.add(`${SNAPSHOT_DIR}/${put(files, day, some)}`);
+    }
+
+    const found = await readLatestSnapshot(adapter, { readDeadlineMs: 20 });
+
+    expect(found?.snapshotName).toBe(target);
+  });
+
+  test('snapshotNames は新しい順の全件', async () => {
+    const { adapter, files } = fakeAdapter();
+    const a = put(files, 1, some);
+    const b = put(files, 2, some);
+    const c = put(files, 3, some);
+
+    expect((await readLatestSnapshot(adapter))?.snapshotNames).toEqual([c, b, a]);
+    expect((await readSnapshotByName(adapter, a))?.snapshotNames).toEqual([c, b, a]);
+  });
+
+  test('写真の実体は返すものの分だけ読む', async () => {
+    const { adapter, files, reads } = fakeAdapter();
+    files.set(`${ATTACHMENT_DIR}/${redSha}`, RED);
+    files.set(`${ATTACHMENT_DIR}/${blueSha}`, BLUE);
+    put(files, 1, some, [{ id: 'att1', sha256: redSha, bytes: 3 }]);
+    put(files, 2, [], [{ id: 'att2', sha256: blueSha, bytes: 4 }]);
+
+    const found = await readLatestSnapshot(adapter);
+
+    expect([...(found?.attachmentBlobs.keys() ?? [])]).toEqual(['att1']);
+    expect(reads.filter((p) => p.startsWith(ATTACHMENT_DIR))).toEqual([
+      `${ATTACHMENT_DIR}/${redSha}`,
+    ]);
+  });
+});
+
+describe('readSnapshotByName', () => {
+  test('無い・壊れている・時間切れは null', async () => {
+    const { adapter, files, hangPaths } = fakeAdapter();
+    const slow = putSnapshot(files, '2026-08-08T12:00:00.000Z', []);
+    hangPaths.add(`${SNAPSHOT_DIR}/${slow}`);
+    putText(files, `${SNAPSHOT_DIR}/2026-08-09T120000Z.json`, '{ broken');
+
+    expect(await readSnapshotByName(adapter, '2026-08-01T120000Z.json')).toBeNull();
+    expect(await readSnapshotByName(adapter, '2026-08-09T120000Z.json')).toBeNull();
+    expect(await readSnapshotByName(adapter, slow, { readDeadlineMs: 20 })).toBeNull();
+  });
+
+  test('写真が欠けていても読み、欠けた数を返す', async () => {
+    const { adapter, files } = fakeAdapter();
+    const name = putSnapshot(files, '2026-08-09T12:00:00.000Z', [
+      { id: 'att1', sha256: redSha, bytes: 3 },
+    ]);
+
+    const found = await readSnapshotByName(adapter, name);
+
+    expect(found?.snapshotName).toBe(name);
+    expect(found?.corruptAttachmentCount).toBe(1);
   });
 });

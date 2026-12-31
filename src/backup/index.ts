@@ -6,11 +6,12 @@ export {
   FILER_INFO_SETTING_KEYS,
   PAYLOAD_VERSION,
 } from './payload';
-export { ATTACHMENT_DIR, SNAPSHOT_DIR } from './content-store';
+export { ATTACHMENT_DIR, SNAPSHOT_DIR, snapshotTimeMs } from './content-store';
 export { pruneSnapshots, writeLooseBackup } from './snapshot-writer';
 export { sweepUnreferencedBlobs } from './blob-gc';
 export {
   readLatestSnapshot,
+  readSnapshotByName,
   type FolderRestoreOptions,
   type FolderRestoreSource,
 } from './snapshot-reader';
