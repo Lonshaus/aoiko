@@ -34,7 +34,7 @@ aoiko is fundamentally a "business P/L only" tool, but it also estimates the tax
 
 ## 2. Input fields
 
-Enter data from the **"Deductions"** navigation item.
+Enter data from the **"Deductions"** navigation item. "Year" starts with the "Current tax year".
 
 - **Other income** (optional): salary income (enter the amount paid and withholding tax from your withholding slip); miscellaneous income (public pension as its revenue and whether you are 65 or older in the calculation mode, or as a final amount in the direct-entry mode; other misc. income as revenue and expenses); withholding tax on the business income side (final amount)
 - **Interest, dividends, capital gains and occasional income** (optional, in the lower part of the "Other income" card): interest income (only interest taxed together with other income; do not enter deposit interest withheld and taxed separately at source), dividend income (revenue, interest on debt and withholding tax of dividends for which you chose aggregate taxation; do not enter dividends that need no filing; enter the dividend tax credit as a confirmed amount under "Tax credits"), capital gains on assets other than fixed assets (such as gold bullion or golf memberships; one entry per sale with short-term/long-term, proceeds, acquisition cost, selling expenses, and whether the asset is not ordinarily necessary for living), and occasional income (revenue, expenses, withholding tax, type, and the payer's name and address; the type is limited to 10 characters and the address to 100). Capital gains from selling fixed assets come in automatically from the fixed assets in Settings and are only displayed on this screen

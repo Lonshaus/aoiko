@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { mount, unmount } from 'svelte';
 import { db } from '../db/db';
+import { setSetting } from '../lib/settings';
 import { markYearFiled } from '../domain/snapshots';
 import { filedYearGuard } from '../lib/filed-year-guard.svelte';
 import type { ReportSnapshotData } from '../db/types';
@@ -66,6 +67,7 @@ async function mountSettled(): Promise<void> {
 beforeEach(async () => {
   await db.delete();
   await db.open();
+  await setSetting('currentYear', CURRENT_YEAR);
   applyBadDebtReversalMock.mockClear();
   filedYearGuard.pending = null;
 });

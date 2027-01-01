@@ -80,9 +80,8 @@
   } from '../tax-schema/2026/xtx-filing-notices';
   import { ledger } from '../stores/ledger.svelte';
   import { m } from '../paraglide/messages';
-
-  const now = new Date();
-  let year = $state(now.getFullYear());
+  // 処理年度の変更には追従しない。年度が変わると欄を読み直すため、未保存の入力が消える。
+  let year = $state(ledger.currentYear);
 
   let socialInsurancePaid = $state('0');
   let smallBusinessMutualAidPaid = $state('0');

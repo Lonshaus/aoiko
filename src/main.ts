@@ -16,6 +16,7 @@ import { applyUiLanguage } from './lib/ui-language';
 import { cleanupStaleTesseractCaches } from './lib/ocr/tesseract-cache-cleanup';
 import { installAnalysisNotifyListener } from './lib/analysis-notify-listener';
 import { renderStartupError } from './lib/startup-error';
+import { ledger } from './stores/ledger.svelte';
 async function start(): Promise<void> {
   // 初回起動時に勘定科目をシードし、currentYear が未設定なら起動時点の西暦年を入れる。
   // 読めない値は同じ年へ置き換え、ホームでその旨を知らせる。
@@ -30,6 +31,10 @@ async function start(): Promise<void> {
   const currentYear = await getSetting('currentYear');
   const entryYears = await uniqueIndexKeys(db.journalEntries.orderBy('year'));
   await ensureAccountsForYears(startupAccountYears(currentYear, entryYears));
+  // 購読で値が届くのを待つと、アドレスから直接開いた画面が既定の年を読むことがある。
+  if (currentYear !== undefined) {
+    ledger.switchYear(currentYear);
+  }
   mount(App, {
     target: document.getElementById('app')!,
   });

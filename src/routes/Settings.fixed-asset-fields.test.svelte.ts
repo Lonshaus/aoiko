@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { mount, unmount } from 'svelte';
 import { db } from '../db/db';
+import { setSetting } from '../lib/settings';
 import { m } from '../paraglide/messages';
 import { DEPRECIABLE_ASSET_ACCOUNTS } from '../tax-schema/2026/accounts';
 import type { FixedAsset } from '../db/types';
@@ -146,6 +147,7 @@ describe('固定資産の登録欄', () => {
 
   test('当年に売却した資産があれば譲渡所得の年分集計を表示する', async () => {
     const year = new Date().getFullYear();
+    await setSetting('currentYear', year);
     await db.fixedAssets.add({
       id: 'sold',
       name: '売却した機材',

@@ -389,9 +389,9 @@
   let propertyDepositBalance = $state('');
   let propertyError = $state('');
   const YEAR_RANGE = { min: PROCESSING_YEAR_MIN, max: PROCESSING_YEAR_MAX };
-  let depreciationYear = $state(new Date().getFullYear());
+  let depreciationYear = $derived(ledger.currentYear);
   // 入力欄が空・範囲外の間は depreciationYear を直前の値のまま残し、実行だけを止める
-  let depreciationYearInvalid = $state(false);
+  let depreciationYearInvalid = $derived(!isProcessingYear(ledger.currentYear));
   let depreciationStatus = $state('');
   // 計算に効く問題のある資産のうち、耐用年数とリース期間だけを直す欄
   let lifeEditId = $state<string | null>(null);
@@ -1952,10 +1952,14 @@
     lifeEditId = null;
     lifeEditError = '';
   }
+  // 処理年度や対象年度が今年より前でも、今年までの申告済みの年を確認に出す
+  function affectedYearsEnd(): number {
+    return Math.max(depreciationYear, ledger.currentYear, new Date().getFullYear());
+  }
   // 耐用年数とリース期間は過去の年の償却額も変える。申告済みの年を確認に出すため、供用年から今の年までを並べる
   function lifeAffectedYears(a: FixedAsset): number[] {
     const start = Number(String(a.serviceStartDate ?? a.acquisitionDate).slice(0, 4));
-    const end = Math.max(depreciationYear, ledger.currentYear);
+    const end = affectedYearsEnd();
     if (!Number.isInteger(start) || start < 1900 || start > end) {
       return [end];
     }
@@ -2068,7 +2072,7 @@
   // 少額特例の枠は変わった年の償却額を変え、落選した資産の翌年以降の償却額も変える。lifeAffectedYears と同じく今の年まで並べる
   function businessDateAffectedYears(years: readonly number[]): number[] {
     const start = Math.min(...years);
-    const end = Math.max(depreciationYear, ledger.currentYear);
+    const end = affectedYearsEnd();
     if (!Number.isInteger(start) || start < 1900) {
       return [end];
     }
@@ -2284,12 +2288,14 @@
     if (depreciationYearInvalid || depreciationRunBlocked) {
       return;
     }
-    const consent = await filedYearGuard.confirm([depreciationYear]);
+    // 確認を開いている間に別のタブで処理年度が変わると、対象年度も変わる
+    const year = depreciationYear;
+    const consent = await filedYearGuard.confirm([year]);
     if (!consent) {
       return;
     }
     try {
-      const r = await generateYearEndDepreciation(depreciationYear, { allowedFiledYears: consent });
+      const r = await generateYearEndDepreciation(year, { allowedFiledYears: consent });
       const parts: string[] = [];
       parts.push(
         r.skipped > 0
@@ -4725,22 +4731,25 @@
     <div class="flex flex-wrap items-end gap-3 pt-3 border-t border-border/50">
       <label class="block">
         <span class="text-xs text-muted-foreground">{m.settings_asset_target_year()}</span>
-        <input
-          type="number"
-          name="depreciationTargetNen"
-          autocomplete="off"
-          value={depreciationYear}
-          oninput={assignInputNumberOrEmpty((v) => {
-            depreciationYearInvalid = !isProcessingYear(v);
-            if (isProcessingYear(v)) {
-              depreciationYear = v;
-            }
-          })}
-          min={PROCESSING_YEAR_MIN}
-          max={PROCESSING_YEAR_MAX}
-          step="1"
-          class="mt-1 w-24 px-3 h-10 bg-background border rounded text-foreground tabular-nums text-sm"
-        />
+        <!-- 手で打った年が新しい処理年度と同じでも、欄に残った読めない入力を置き換える -->
+        {#key ledger.currentYear}
+          <input
+            type="number"
+            name="depreciationTargetNen"
+            autocomplete="off"
+            value={depreciationYear}
+            oninput={assignInputNumberOrEmpty((v) => {
+              depreciationYearInvalid = !isProcessingYear(v);
+              if (isProcessingYear(v)) {
+                depreciationYear = v;
+              }
+            })}
+            min={PROCESSING_YEAR_MIN}
+            max={PROCESSING_YEAR_MAX}
+            step="1"
+            class="mt-1 w-24 px-3 h-10 bg-background border rounded text-foreground tabular-nums text-sm"
+          />
+        {/key}
         {#if depreciationYearInvalid}
           <span class="block mt-1 text-xs text-destructive">
             {m.common_integer_invalid(YEAR_RANGE)}
