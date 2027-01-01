@@ -15,6 +15,7 @@ import {
   isInvoiceTotalTooLarge,
   isLineItemInvalid,
   readInvoiceLineValue,
+  reducedRatesLabel,
   issueInvoice,
   normalizeLineItems,
   voidInvoice,
@@ -82,7 +83,7 @@ describe('groupLineItemsByTaxRate / invoiceTotal', () => {
 describe('明細の数量・単価の読み取り', () => {
   // D() だけで合計した値を基準にして、D() が読める値の合計が変わらないことを確かめる
   function legacyGroups(items: InvoiceLineItem[]): string[][] {
-    const groups = new Map<0.1 | 0.08, Decimal>();
+    const groups = new Map<InvoiceLineItem['taxRate'], Decimal>();
     for (const item of items) {
       const amount = D(item.quantity).times(item.unitPrice);
       groups.set(item.taxRate, (groups.get(item.taxRate) ?? D(0)).plus(amount));
@@ -253,6 +254,47 @@ describe('hasReducedRateItems', () => {
 
   test('明細が空なら false', () => {
     expect(hasReducedRateItems([])).toBe(false);
+  });
+
+  test('1% の明細も軽減税率', () => {
+    expect(hasReducedRateItems([lineItem({ taxRate: 0.01 })])).toBe(true);
+  });
+});
+
+describe('軽減税率の注記と 1% の税額', () => {
+  test.each([
+    [[0.1], ''],
+    [[0.01, 0.1], '1%'],
+    [[0.08, 0.1], '8%'],
+    [[0.08, 0.01, 0.1], '1%・8%'],
+  ] as const)('税率 %j の注記は「%s」', (rates, label) => {
+    expect(reducedRatesLabel(rates.map((taxRate) => lineItem({ taxRate })))).toBe(label);
+  });
+
+  test('1% は税率ごとに 1 回だけ切り捨て、0 円にもなる', () => {
+    const groups = groupLineItemsByTaxRate([
+      lineItem({ quantity: '1', unitPrice: '88', taxRate: 0.01 }),
+      lineItem({ quantity: '1', unitPrice: '1000', taxRate: 0.1 }),
+    ]);
+    expect(groups.map((g) => [g.taxRate, g.taxAmount.toString()])).toEqual([
+      [0.1, '100'],
+      [0.01, '0'],
+    ]);
+  });
+
+  test('1% の明細を含む請求書を発行すると 1% の売上行ができる', async () => {
+    const vendorId = await seedVendor();
+    const draft = createDraftInvoice('invoice', vendorId, '2027-05-01');
+    draft.lineItems = [
+      lineItem({ quantity: '1', unitPrice: '1000', taxRate: 0.01 }),
+      lineItem({ quantity: '1', unitPrice: '1000', taxRate: 0.1 }),
+    ];
+    await issueInvoice(draft, DEFAULT_INVOICE_PREFIX);
+    const credits = (await db.journalLines.toArray()).filter((l) => l.side === 'credit');
+    expect(credits.map((l) => [l.taxRate, l.amount]).sort()).toEqual([
+      [0.01, '1010'],
+      [0.1, '1100'],
+    ]);
   });
 });
 

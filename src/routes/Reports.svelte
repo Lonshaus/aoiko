@@ -132,6 +132,7 @@
     buildGeneralXtx,
     buildSimplifiedXtx,
     buildTwoWariXtx,
+    CONSUMPTION_XTX_LAST_YEAR,
   } from '../tax-schema/2026/xtx-consumption-tax';
   import { deemedInputRate, type SimplifiedTaxCategory } from '../tax-schema/2026/simplified-tax';
   import type {
@@ -203,6 +204,7 @@
   let consumptionTax = $state<ConsumptionTaxResult[] | null>(null);
   let taxableSalesRatioPercent = $state('100.00');
   let taxableSalesRatioFullDeduction = $state(true);
+  let unsupportedRateLines = $state(0);
   let taxRegistration = $state<TaxRegistration>('tax-free');
   let filingType = $state<FilingType>('blue');
   let simplifiedCategory = $state<SimplifiedTaxCategory>(4);
@@ -1002,6 +1004,7 @@
         processed.taxableBase8,
         processed.exportExemptSalesBase,
         processed.nonTaxableSalesBase,
+        processed.taxableBase1,
       );
       return {
         ...reports,
@@ -1019,6 +1022,7 @@
         locked: await isYearLocked(yr),
         taxableSalesRatioPercent: salesRatio.ratioPercent,
         taxableSalesRatioFullDeduction: isFullDeductionEligible(salesRatio),
+        unsupportedRateLines: processed.unsupportedRateLines,
         inventory,
         budget,
         hasRealEstate,
@@ -1043,6 +1047,7 @@
         simplifiedCategory = v.simplifiedCategory;
         taxableSalesRatioPercent = v.taxableSalesRatioPercent;
         taxableSalesRatioFullDeduction = v.taxableSalesRatioFullDeduction;
+        unsupportedRateLines = v.unsupportedRateLines;
         filingType = v.filingType;
         locked = v.locked;
         budgetVsActual = v.budget;
@@ -1638,6 +1643,11 @@
     }
     consumptionTaxXtxError = '';
     const processed = await processYear(year);
+    const unsupported = processed.foodRateLines + processed.unsupportedRateLines;
+    if (unsupported > 0) {
+      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_rate({ count: unsupported });
+      return;
+    }
     const adjustments = await loadWariBaseAdjustments(year);
     let xml: string;
     try {
@@ -1669,6 +1679,10 @@
     if (yearInvalid) {
       return;
     }
+    if (year > CONSUMPTION_XTX_LAST_YEAR) {
+      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_year({ year });
+      return;
+    }
     if (period === undefined && interimPaidInvalid) {
       consumptionTaxXtxError = interimPaidError;
       return;
@@ -1689,6 +1703,11 @@
     }
     consumptionTaxXtxError = '';
     const processed = await processYear(year, period);
+    const unsupported = processed.foodRateLines + processed.unsupportedRateLines;
+    if (unsupported > 0) {
+      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_rate({ count: unsupported });
+      return;
+    }
     let xml: string;
     try {
       xml = buildSimplifiedXtx({
@@ -1723,6 +1742,10 @@
     if (yearInvalid) {
       return;
     }
+    if (year > CONSUMPTION_XTX_LAST_YEAR) {
+      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_year({ year });
+      return;
+    }
     if (period === undefined && interimPaidInvalid) {
       consumptionTaxXtxError = interimPaidError;
       return;
@@ -1745,6 +1768,11 @@
     const processed = await processYear(year, period, {
       smallAmountSpecial: await loadSmallAmountSpecialInputs(),
     });
+    const unsupported = processed.foodRateLines + processed.unsupportedRateLines;
+    if (unsupported > 0) {
+      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_rate({ count: unsupported });
+      return;
+    }
     const attributionMethod =
       (await getSetting('consumptionTaxAttributionMethod')) ?? 'proportional';
     let xml: string;
@@ -2997,6 +3025,11 @@
           <span class="ml-1">{m.reports_consumption_tax_sales_ratio_partial()}</span>
         {/if}
       </p>
+      {#if unsupportedRateLines > 0}
+        <p class="text-sm font-medium text-destructive">
+          {m.reports_consumption_unsupported_rate({ count: unsupportedRateLines })}
+        </p>
+      {/if}
       <ScrollX>
         <table class="w-full min-w-[720px] text-sm tabular-nums">
           <thead>

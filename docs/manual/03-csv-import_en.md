@@ -82,10 +82,12 @@ Each CSV row appears as a **candidate** in the table. Per row:
 |---|---|
 | Date / Description / Amount | Read from CSV |
 | Counterpart account | The other side of the entry (you choose). If the account has subaccounts, a subaccount picker appears below it |
-| Tax | Choose Out of scope / Reduced 8% / Standard 10%. Taxable rows also show a "Qualified" checkbox |
+| Tax | Choose Standard 10% / Reduced 8% / Reduced 1% (food) / Out of scope. Reduced 1% appears when the row's date is April 1, 2027 or later. Taxable rows also show a "Qualified" checkbox |
 | Skip | Tick to exclude this row from the import |
 
 For a row whose amount cannot be read, or is ¥100 trillion or more, a message per row appears above the table: `<date> "<description>": the amount "<value>" cannot be read, so this row will not be imported` (for a row of ¥100 trillion or more: `<date> "<description>": the amount "<value>" is ¥100 trillion or more, so this row will not be imported`). In place of the amount, that row's amount field shows "Cannot read the amount" (for a row of ¥100 trillion or more: "The amount is too large. Enter an amount under ¥100 trillion"), and "Skip" is always ticked and cannot be cleared.
+
+A note about the rate appears above the table when a row dated from April 1, 2027 to March 31, 2029 is at Reduced 8%, or a row outside that period is at Reduced 1%. You can still import while the note is shown.
 
 #### Auto-fill badges
 

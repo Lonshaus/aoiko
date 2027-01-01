@@ -10,6 +10,7 @@ import {
   TAX_RATE_MARK_TAIL,
   type OcrLayout,
 } from './receipt-text-extract';
+import { closedTotal } from './receipt-total-check';
 import { elapsedMs, fresh, randomStrings, TIME_LIMIT_MS } from './regex-differential.test-helper';
 
 describe('extractFromOcrText', () => {
@@ -1751,5 +1752,400 @@ describe('照合の手間が行の長さで膨らまない', () => {
     ['ア' + '¥'.repeat(100000) + '1'],
   ])('右端の金額の形を見る処理（%#）', (s) => {
     expect(elapsedMs(() => endsWithAmount(s))).toBeLessThan(TIME_LIMIT_MS);
+  });
+});
+
+describe('飲食料品の税率 1% のレシート', () => {
+  const text = (date: string, row: string): string =>
+    ['テスト商店', date, 'パン ¥540', '文具 ¥1,100', '合計 ¥1,640', row, '10%対象 ¥1,100'].join(
+      '\n',
+    );
+
+  test('「1%対象」の行から税率ごとの金額を読む', () => {
+    expect(extractFromOcrText(text('2027-05-01', '1%対象 ¥540')).amountsByRate).toEqual([
+      { rate: 0.01, amount: '540' },
+      { rate: 0.1, amount: '1100' },
+    ]);
+  });
+
+  test('日付が読めなくても率のある行は読む', () => {
+    const found = extractFromOcrText(text('', '1%対象 ¥540'));
+    expect(found.date).toBe('');
+    expect(found.amountsByRate?.[0]?.rate).toBe(0.01);
+  });
+});
+
+describe('「軽減」「標準」の内訳の見出し', () => {
+  const food = { rate: 0.01, amount: '540' };
+  const eight = { rate: 0.08, amount: '540' };
+  const standard = { rate: 0.1, amount: '1100' };
+  const receiptLines = (date: string, rows: string[], total = '1,640'): string[] => [
+    'テスト商店',
+    date,
+    'パン 軽 ¥540',
+    '文具 ¥1,100',
+    `合計 ¥${total}`,
+    ...rows,
+  ];
+  // 素のテキストと座標付きの両方の経路で同じ結果になることを確かめる
+  function read(lines: string[]) {
+    const fromText = extractFromOcrText(lines.join('\n'));
+    const fromLayout = extractFromOcrLayout({
+      text: lines.join('\n'),
+      lines: lines.map((text, i) => ({
+        text,
+        words: [{ text, x: 0.1, y: 0.05 * (i + 1), width: 0.5, height: 0.02, confidence: 1 }],
+        x: 0.1,
+        y: 0.05 * (i + 1),
+        width: 0.5,
+        height: 0.02,
+      })),
+    });
+    expect(fromLayout.amountsByRate).toEqual(fromText.amountsByRate);
+    expect(fromLayout.totalAmount).toBe(fromText.totalAmount);
+    return fromText;
+  }
+
+  test.each([
+    ['2026年12月10日', eight],
+    ['2027年3月31日', eight],
+    ['2027年4月1日', food],
+    ['2029年3月31日', food],
+    ['2029年4月1日', eight],
+  ])('「軽減対象」は %s のレシートなら取引日の税率で分ける', (date, reduced) => {
+    for (const row of ['軽減対象 ¥540', '軽減税率対象 ¥540', '軽減税率対象額 ¥540']) {
+      expect(read(receiptLines(date, [row, '10%対象 ¥1,100'])).amountsByRate).toEqual([
+        reduced,
+        standard,
+      ]);
+    }
+  });
+
+  test.each([
+    ['軽減1%対象 ¥540', food],
+    ['1%軽減税率対象 ¥540', food],
+    ['軽減8%対象 ¥540', eight],
+    ['8%軽減対象 ¥540', eight],
+    ['(軽減税率8%対象 ¥540)', eight],
+    ['1%対象 ¥540', food],
+  ])('「%s」は率のとおりに分ける', (row, reduced) => {
+    for (const date of ['2026年12月10日', '2027年5月1日']) {
+      expect(read(receiptLines(date, [row, '10%対象 ¥1,100'])).amountsByRate).toEqual([
+        reduced,
+        standard,
+      ]);
+    }
+  });
+
+  test.each(['標準対象 ¥1,100', '10%標準対象 ¥1,100', '標準税率対象 ¥1,100'])(
+    '「%s」は 10% として読む',
+    (row) => {
+      expect(read(receiptLines('2027年5月1日', ['軽減対象 ¥540', row])).amountsByRate).toEqual([
+        food,
+        standard,
+      ]);
+    },
+  );
+
+  test('見出しが合計の行より上にあっても分ける', () => {
+    const lines = [
+      'テスト商店',
+      '2027年5月1日',
+      'パン 軽 ¥540',
+      '文具 ¥1,100',
+      '軽減対象 ¥540',
+      '標準対象 ¥1,100',
+      '合計 ¥1,640',
+    ];
+    expect(read(lines).amountsByRate).toEqual([food, standard]);
+  });
+
+  test('10%・8%・1% の 3 税率のレシート', () => {
+    const lines = [
+      'テスト商店',
+      '2027年5月1日',
+      'パン 軽 ¥540',
+      '新聞 軽 ¥1,080',
+      '文具 ¥1,100',
+      '合計 ¥2,720',
+      '軽減1%対象 ¥540',
+      '軽減8%対象 ¥1,080',
+      '10%対象 ¥1,100',
+    ];
+    expect(read(lines).amountsByRate).toEqual([food, { rate: 0.08, amount: '1080' }, standard]);
+  });
+
+  test('日付が読めなければ、率の無い見出しのレシートは分けない', () => {
+    const found = read(receiptLines('', ['軽減対象 ¥540', '10%対象 ¥1,100']));
+    expect(found.date).toBe('');
+    expect(found.totalAmount).toBe('1640');
+    expect(found.amountsByRate).toBeUndefined();
+  });
+
+  test('合計を超える「軽減」の額があれば、合計を確かめたことにしない', () => {
+    const lines = receiptLines('2027年5月1日', ['軽減対象 ¥5,400', '10%対象 ¥1,100']);
+    expect(closedTotal(lines)).toBeUndefined();
+    expect(read(lines).amountsByRate).toBeUndefined();
+  });
+
+  test('「軽減」で始まる品目の行は品目として数える', () => {
+    const lines = ['テスト商店', '軽減パン ¥540', '文具 ¥1,100', '合計 ¥1,640'];
+    expect(closedTotal(lines)?.total).toBe(1640);
+  });
+
+  test.each(['軽減 ¥540', '軽減対象商品 ¥540', '軽減分対象 ¥540'])(
+    '決まった形でない「%s」が合計の後にあれば、合計を確かめたことにしない',
+    (row) => {
+      expect(closedTotal(receiptLines('2027年5月1日', [row]))).toBeUndefined();
+    },
+  );
+});
+
+describe('見出しの読みを足す前の結果は変わらない', () => {
+  const both = [
+    { rate: 0.08, amount: '540' },
+    { rate: 0.1, amount: '1100' },
+  ];
+  const head = ['領収書', '2026年12月10日'];
+  function read(lines: string[]) {
+    const fromText = extractFromOcrText(lines.join('\n'));
+    const fromLayout = extractFromOcrLayout({
+      text: lines.join('\n'),
+      lines: lines.map((text, i) => ({
+        text,
+        words: [{ text, x: 0.1, y: 0.05 * (i + 1), width: 0.5, height: 0.02, confidence: 1 }],
+        x: 0.1,
+        y: 0.05 * (i + 1),
+        width: 0.5,
+        height: 0.02,
+      })),
+    });
+    expect(fromLayout.totalAmount).toBe(fromText.totalAmount);
+    expect(fromLayout.amountsByRate).toEqual(fromText.amountsByRate);
+    return fromText;
+  }
+
+  test.each([
+    ['見出しだけ', ['軽減8%対象 ¥540', '標準10%対象 ¥1,100', '合計 ¥1,640'], '1640', both],
+    [
+      '現金と釣銭',
+      ['軽減8%対象 ¥540', '標準10%対象 ¥1,100', '合計 ¥1,640', '現金 ¥2,000', 'お釣り ¥360'],
+      '1640',
+      both,
+    ],
+    ['税率が 1 つ', ['標準10%対象 ¥1,100', '合計 ¥1,100'], '1100', [both[1]!]],
+    [
+      '合計が 言十 と読まれた',
+      ['軽減8%対象 ¥540', '標準10%対象 ¥1,100', '言十 ¥1,640'],
+      '1640',
+      both,
+    ],
+  ])('品目の行が無いレシート（%s）も合計と税率ごとの金額を読む', (_, rows, total, expected) => {
+    const found = read([...head, ...rows]);
+    expect(found.totalAmount).toBe(total);
+    expect(found.amountsByRate).toEqual(expected);
+  });
+
+  test.each(['2026年12月10日', '2027年5月1日', '2029年4月1日'])(
+    '率の無い「軽減」と税率のある行が合計の後に両方ある %s のレシートは分けない',
+    (date) => {
+      const found = read([
+        '店',
+        date,
+        '新聞A ¥200',
+        'ペン ¥500',
+        '新聞B ¥300',
+        '合計 ¥1,000',
+        '軽減税率対象 ¥500',
+        '8%対象 ¥500',
+      ]);
+      expect(found.totalAmount).toBe('1000');
+      expect(found.amountsByRate).toBeUndefined();
+    },
+  );
+
+  test('以前から分けられたレシートは、率の無い「軽減」を 8% のまま読む', () => {
+    const found = read([
+      '店',
+      '2027年5月1日',
+      '軽減対象 ¥540',
+      '標準対象 ¥1,100',
+      '合計 ¥1,640',
+      '8%対象 ¥540',
+    ]);
+    expect(found.amountsByRate).toEqual(both);
+  });
+});
+
+describe('1% を印字した行の読み方', () => {
+  const food = { rate: 0.01, amount: '505' };
+  const standard = { rate: 0.1, amount: '1100' };
+  const bought = ['パン ¥505', 'ペン ¥1,100', '合計 ¥1,605'];
+  function read(date: string, rows: string[]) {
+    const lines = ['店', date, ...rows];
+    const fromText = extractFromOcrText(lines.join('\n'));
+    const fromLayout = extractFromOcrLayout({
+      text: lines.join('\n'),
+      lines: lines.map((text, i) => ({
+        text,
+        words: [{ text, x: 0.1, y: 0.05 * (i + 1), width: 0.5, height: 0.02, confidence: 1 }],
+        x: 0.1,
+        y: 0.05 * (i + 1),
+        width: 0.5,
+        height: 0.02,
+      })),
+    });
+    expect(fromLayout.totalAmount).toBe(fromText.totalAmount);
+    expect(fromLayout.amountsByRate).toEqual(fromText.amountsByRate);
+    return fromText;
+  }
+
+  test('「軽減対象(1%)」は 8% の行が 0 円で並んでいても 1% と読む', () => {
+    const found = read('2027年5月1日', [
+      '軽減対象(1%) ¥505',
+      '軽減対象(8%) ¥0',
+      '標準対象(10%) ¥1,100',
+      '合計 ¥1,605',
+    ]);
+    expect(found.amountsByRate?.filter((r) => r.amount !== '0')).toEqual([food, standard]);
+  });
+
+  test('期間の後の日付でも、印字した 1% のとおりに読む', () => {
+    const found = read('2029年4月10日', [...bought, '軽減対象(1%) ¥505', '標準対象(10%) ¥1,100']);
+    expect(found.amountsByRate).toEqual([food, standard]);
+  });
+
+  test.each([
+    ['課税対象額(1%) ¥505', '課税対象額(10%) ¥1,100'],
+    ['対象額 1% ¥505', '対象額 10% ¥1,100'],
+    ['内税対象額(1%) ¥505', '内税対象額(10%) ¥1,100'],
+  ])('率が語の後ろにある「%s」も 1% と読む', (one, ten) => {
+    expect(read('2027年5月1日', [...bought, one, ten]).amountsByRate).toEqual([food, standard]);
+  });
+
+  test('日付が読めなくても「軽減税率対象(1%)」は 1% と読む', () => {
+    const found = read('', [...bought, '軽減税率対象(1%) ¥505', '標準税率対象(10%) ¥1,100']);
+    expect(found.date).toBe('');
+    expect(found.amountsByRate).toEqual([food, standard]);
+  });
+
+  test.each(['1% 8%対象', '1%,8%対象', '1%と8%対象', '1%+8%対象'])(
+    '2 つの税率を名指す「%s」の行があるレシートは分けない',
+    (row) => {
+      // 行の形によって、合計を確かめられる位置が合計の後か前かが違う
+      for (const rows of [
+        ['パン ¥505', '新聞 ¥108', '合計 ¥613', `${row} ¥613`],
+        [`${row} ¥613`, '合計 ¥613'],
+      ]) {
+        const found = read('2027年5月1日', rows);
+        expect(found.totalAmount).toBe('613');
+        expect(found.amountsByRate).toBeUndefined();
+      }
+    },
+  );
+
+  test.each([
+    '1%還元対象 ¥505',
+    'ﾎﾟｲﾝﾄ1%対象 ¥505',
+    'ポイント1%対象 ¥505',
+    'P1%対象 ¥505',
+    '1%値引対象 ¥505',
+    '1%割引対象 ¥505',
+    '1%クーポン対象 ¥505',
+    '軽減ポイント1%対象 ¥505',
+  ])('ポイントや値引の行「%s」は税率に数えない', (row) => {
+    const sign = /値引|割引|クーポン/.test(row);
+    const found = read('2027年5月1日', [
+      sign ? 'パン ¥1,400' : 'パン ¥400',
+      sign ? row.replace('¥505', '-¥505') : row,
+      sign ? 'ペン ¥710' : 'ペン ¥700',
+      '合計 ¥1,605',
+      '8%対象 ¥505',
+      '10%対象 ¥1,100',
+    ]);
+    expect(found.amountsByRate).toEqual([{ rate: 0.08, amount: '505' }, standard]);
+  });
+
+  test.each(['2026年5月1日', '2027年5月1日'])(
+    '数えないポイントの行は、率の無い「軽減」の行にもしない（%s）',
+    (date) => {
+      const found = read(date, [
+        'パン ¥400',
+        '軽減ポイント1%対象 ¥505',
+        'ペン ¥700',
+        '合計 ¥1,605',
+        '10%対象 ¥1,100',
+      ]);
+      expect(found.totalAmount).toBe('1605');
+      expect(found.amountsByRate).toBeUndefined();
+    },
+  );
+
+  test.each([
+    ['軽減8.0%対象', '標準10.0%対象', 0.08],
+    ['軽減8.0%対象', '10.0%対象', 0.08],
+    ['軽減８．０％対象', '標準１０．０％対象', 0.08],
+    ['軽減1.0%対象', '標準10.0%対象', 0.01],
+    ['軽減１．０％対象', '１０．０％対象', 0.01],
+  ])('小数で印字した「%s」「%s」も、日付ではなく印字のとおりに読む', (reduced, ten, rate) => {
+    for (const date of ['2026年5月1日', '2027年5月1日', '2029年4月10日']) {
+      const found = read(date, [`${reduced} ¥505`, `${ten} ¥1,100`, '合計 ¥1,605']);
+      expect(found.amountsByRate).toEqual([{ rate, amount: '505' }, standard]);
+    }
+  });
+
+  test.each(['P1.0%', 'Ｐ1.0%', 'P1.0％', 'Ｐ１．０％'])(
+    '小数で印字したポイントの行「%s」は税率に数えない',
+    (point) => {
+      const alone = read('2027年5月1日', [
+        `${point}対象 ¥505`,
+        '標準対象(10%) ¥1,100',
+        '合計 ¥1,605',
+      ]);
+      expect(alone.amountsByRate).toBeUndefined();
+      const beside = read('2027年5月1日', [
+        `${point} 軽減8%対象 ¥505`,
+        `${point} 標準10%対象 ¥1,100`,
+        '合計 ¥1,605',
+      ]);
+      expect(beside.amountsByRate).toEqual([{ rate: 0.08, amount: '505' }, standard]);
+    },
+  );
+
+  test.each(['.1%対象', '0.1%対象', '０．８％対象', '1.08%対象', '11.0%対象'])(
+    '「%s」は 1%・8%・10% のどれにも読まない',
+    (row) => {
+      const found = read('2027年5月1日', [`${row} ¥505`, '合計 ¥505']);
+      expect(found.amountsByRate).toBeUndefined();
+    },
+  );
+
+  test.each(['軽減3 1%対象', '軽減対象(01%)', '軽減1%.8%対象'])(
+    '率を決められない「%s」の行は日付で補わず、分けない',
+    (row) => {
+      for (const date of ['2027年5月1日', '2029年4月10日']) {
+        const found = read(date, [`${row} ¥505`, '標準対象(10%) ¥1,100', '合計 ¥1,605']);
+        expect(found.totalAmount).toBe('1605');
+        expect(found.amountsByRate).toBeUndefined();
+      }
+    },
+  );
+
+  test('全角の「Ｐ1%」の行も税率に数えない', () => {
+    const found = read('2027年5月1日', ['Ｐ1%対象 ¥505', '標準対象(10%) ¥1,100', '合計 ¥1,605']);
+    expect(found.amountsByRate).toBeUndefined();
+  });
+
+  test('率の無い「軽減」と 8% の行が合計の後に両方あれば分けない', () => {
+    const found = read('2027年5月1日', [
+      'パン ¥540',
+      'ペン ¥1,100',
+      '合計 ¥1,640',
+      '軽減対象 ¥540',
+      '8%対象 ¥540',
+      '10%対象 ¥1,100',
+    ]);
+    expect(found.totalAmount).toBe('1640');
+    expect(found.amountsByRate).toBeUndefined();
   });
 });

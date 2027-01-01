@@ -184,3 +184,23 @@ describe('弥生形式 CSV の書き出し', { timeout: 30_000 }, () => {
     expect(c.querySelector('img')).toBeNull();
   });
 });
+
+describe('弥生の税区分が無い税率の明細', { timeout: 30_000 }, () => {
+  test('弥生形式は件数を示して書き出さず、汎用 CSV は書き出せる', async () => {
+    await seedSingles(1);
+    await db.journalLines.update('e00001d', { taxRate: 0.01 });
+    const c = await mountSettings();
+
+    clickYayoi(c);
+    await waitFor(() =>
+      (c.textContent ?? '').includes(m.settings_yayoi_unsupported_rate({ count: 1 })),
+    );
+    expect(saveFile).not.toHaveBeenCalled();
+
+    const generic = [...c.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === m.settings_accountant_export_generic(),
+    );
+    generic!.click();
+    await waitFor(() => saveFile.mock.calls.length === 1);
+  });
+});

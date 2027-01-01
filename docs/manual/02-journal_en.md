@@ -23,7 +23,7 @@ The bottom half of the **"Home"** screen contains the **New journal entry** form
    - **Account**: pick from the dropdown (e.g. `5130 水道光熱費` (Utilities))
    - **Subaccount** (optional): if registered (e.g. `AWS`)
    - **Amount**: positive integer
-   - **Tax rate**: `Standard 10%` / `Reduced 8%` / `Out of scope`
+   - **Tax rate**: `Standard 10%` / `Reduced 8%` / `Reduced 1% (food)` / `Out of scope`. `Reduced 1% (food)` appears when the transaction date is April 1, 2027 or later. A note about the rate appears under the field when you choose `Reduced 8%` for a date from April 1, 2027 to March 31, 2029, or when `Reduced 1% (food)` is selected for a date outside that period (you can still save the entry). For the rate of each kind of item, see [07. Consumption tax § 4-6](07-consumption-tax_en.md#4-6-the-1-rate-on-food)
    - **Tax included**: checked means tax-inclusive; unchecked means tax-exclusive
 4. Enter one or more **credit** lines (same fields)
 5. Use **"+ Add debit"** / **"+ Add credit"** for composite (multi-line) entries

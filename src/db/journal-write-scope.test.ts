@@ -92,12 +92,12 @@ describe('仕訳を書く取引の範囲', () => {
         'domain/depreciation.ts:1154',
         'domain/entry-date-fix.ts:88',
         'domain/import.ts:109',
-        'domain/invoice.ts:208',
+        'domain/invoice.ts:214',
         'domain/reverse.ts:49',
         'domain/snapshots.ts:6',
-        'routes/JournalEntryForm.svelte:378',
+        'routes/JournalEntryForm.svelte:390',
         'routes/OrderImport.svelte:242',
-        'routes/Receipt.svelte:293',
+        'routes/Receipt.svelte:299',
       ].sort(),
     );
   });

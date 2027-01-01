@@ -18,6 +18,8 @@
   import { ledger } from '../stores/ledger.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import { m } from '../paraglide/messages';
+  import RateHint from '../components/RateHint.svelte';
+  import { offersFoodRate, rateHint } from '../tax-schema/2026/consumption-tax-rates';
   import type { IncomeType, InputUsageCategory, JournalLine, TaxCategory } from '../db/types';
   import FilePicker from '../components/FilePicker.svelte';
 
@@ -39,9 +41,10 @@
   const INVENTORY_TRACKED_ACCOUNTS = new Set(['5020', '4110']);
 
   const TAX_OPTIONS: Array<{ value: number; label: () => string }> = [
-    { value: 0, label: () => m.journal_tax_exempt() },
-    { value: 0.08, label: () => m.journal_tax_reduced() },
     { value: 0.1, label: () => m.journal_tax_standard() },
+    { value: 0.08, label: () => m.journal_tax_reduced() },
+    { value: 0.01, label: () => m.journal_tax_reduced_food() },
+    { value: 0, label: () => m.journal_tax_exempt() },
   ];
   // taxRate=0 のときだけ意味を持つ、科目の taxCategory 既定値の上書き（海外取引・非課税売上）
   const SPECIAL_TAX_CATEGORY_OPTIONS: Array<{ value: '' | TaxCategory; label: () => string }> = [
@@ -50,6 +53,7 @@
     { value: 'exempt', label: () => m.journal_tax_category_exempt() },
     { value: 'importTax10', label: () => m.journal_tax_category_import10() },
     { value: 'importTax8', label: () => m.journal_tax_category_import8() },
+    { value: 'importTax1', label: () => m.journal_tax_category_import1() },
     { value: 'reverseCharge', label: () => m.journal_tax_category_reverse_charge() },
   ];
   // taxRate>0 のときだけ意味を持つ、貸倒れ・貸倒回収の税区分（元の売上・仕入の税率をそのまま使う）
@@ -65,6 +69,14 @@
   ];
 
   const today = () => todayISO();
+  function taxOptions(current: number) {
+    return TAX_OPTIONS.filter((o) => o.value !== 0.01 || offersFoodRate(date, current));
+  }
+  function specialCategoryOptions(current: '' | TaxCategory) {
+    return SPECIAL_TAX_CATEGORY_OPTIONS.filter(
+      (o) => o.value !== 'importTax1' || offersFoodRate(date, current === 'importTax1' ? 0.01 : 0),
+    );
+  }
   const emptyLine = (): DraftLine => ({
     id: newId(),
     accountCode: '',
@@ -592,7 +604,7 @@
           bind:value={line.taxRate}
           class="h-10 px-3 bg-background border rounded text-foreground text-sm"
         >
-          {#each TAX_OPTIONS as opt (opt.value)}
+          {#each taxOptions(line.taxRate) as opt (opt.value)}
             <option value={opt.value}>{opt.label()}</option>
           {/each}
         </select>
@@ -609,6 +621,7 @@
       {#if amountInputError(line.amount)}
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
+      <RateHint hint={rateHint(line.taxRate, date)} class="text-right" />
       {#if line.accountCode}
         <div
           class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
@@ -641,7 +654,7 @@
               bind:value={line.taxCategory}
               class="px-2 py-0.5 bg-background border rounded text-foreground"
             >
-              {#each SPECIAL_TAX_CATEGORY_OPTIONS as opt (opt.value)}
+              {#each specialCategoryOptions(line.taxCategory) as opt (opt.value)}
                 <option value={opt.value}>{opt.label()}</option>
               {/each}
             </select>
@@ -774,7 +787,7 @@
           bind:value={line.taxRate}
           class="h-10 px-3 bg-background border rounded text-foreground text-sm"
         >
-          {#each TAX_OPTIONS as opt (opt.value)}
+          {#each taxOptions(line.taxRate) as opt (opt.value)}
             <option value={opt.value}>{opt.label()}</option>
           {/each}
         </select>
@@ -791,6 +804,7 @@
       {#if amountInputError(line.amount)}
         <p class="text-xs text-destructive text-right">{amountInputError(line.amount)}</p>
       {/if}
+      <RateHint hint={rateHint(line.taxRate, date)} class="text-right" />
       {#if line.accountCode}
         <div
           class="flex flex-wrap gap-x-3 gap-y-1 ml-1 mb-2 text-xs items-center text-muted-foreground"
@@ -823,7 +837,7 @@
               bind:value={line.taxCategory}
               class="px-2 py-0.5 bg-background border rounded text-foreground"
             >
-              {#each SPECIAL_TAX_CATEGORY_OPTIONS as opt (opt.value)}
+              {#each specialCategoryOptions(line.taxCategory) as opt (opt.value)}
                 <option value={opt.value}>{opt.label()}</option>
               {/each}
             </select>

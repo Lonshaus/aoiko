@@ -3,6 +3,12 @@
   import { db } from '../db';
   import { validateLines } from '../domain/journal';
   import { taxRowsError, taxRowsToDebitLines } from '../domain/receipt-tax-rows';
+  import RateHint from '../components/RateHint.svelte';
+  import {
+    isTaxableRate,
+    offersFoodRate,
+    rateHint,
+  } from '../tax-schema/2026/consumption-tax-rates';
   import { shouldConfirmExternalSend } from '../domain/send-confirm';
   import { AttachmentInvalidTypeError, buildAttachmentRecord } from '../domain/attachments';
   import { D, toIndexable } from '../lib/decimal';
@@ -581,8 +587,11 @@
                 >
                   <option value={0.1}>{m.receipt_tax_rate_10()}</option>
                   <option value={0.08}>{m.receipt_tax_rate_8()}</option>
+                  {#if offersFoodRate(ex.date, row.rate)}
+                    <option value={0.01}>{m.journal_tax_reduced_food()}</option>
+                  {/if}
                   <option value={0}>{m.receipt_tax_rate_0()}</option>
-                  {#if row.rate !== 0.1 && row.rate !== 0.08 && row.rate !== 0}
+                  {#if !isTaxableRate(row.rate) && row.rate !== 0}
                     <option value={row.rate}>
                       {m.receipt_tax_rate_other({ percent: D(row.rate).times(100).toString() })}
                     </option>
@@ -599,6 +608,7 @@
                   </button>
                 {/if}
               </div>
+              <RateHint hint={rateHint(row.rate, ex.date)} />
             {/each}
           </div>
           <button

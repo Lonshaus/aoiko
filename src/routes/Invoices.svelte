@@ -23,10 +23,16 @@
     issueInvoice,
     newLineItem,
     normalizeLineItems,
-    REDUCED_TAX_RATE,
+    reducedRatesLabel,
     voidInvoice,
   } from '../domain/invoice';
   import { m } from '../paraglide/messages';
+  import RateHint from '../components/RateHint.svelte';
+  import {
+    isReducedRate,
+    offersFoodRate,
+    rateHint,
+  } from '../tax-schema/2026/consumption-tax-rates';
   import type { Invoice, InvoiceDocumentType } from '../db/types';
   import * as AlertDialog from '$lib/components/ui/alert-dialog';
 
@@ -447,6 +453,9 @@
             >
               <option value={0.1}>10%</option>
               <option value={0.08}>8%</option>
+              {#if editing.documentType === 'quote' || offersFoodRate(editing.date, item.taxRate)}
+                <option value={0.01}>{m.journal_tax_reduced_food()}</option>
+              {/if}
             </select>
             <button
               type="button"
@@ -455,6 +464,7 @@
             >
               {m.settings_action_delete()}
             </button>
+            <RateHint hint={rateHint(item.taxRate, editing.date)} class="basis-full" />
             {#if isLineItemInvalid(item)}
               <p class="basis-full text-xs text-destructive">{m.invoices_line_invalid()}</p>
             {/if}
@@ -575,7 +585,7 @@
       <tbody>
         {#each printingInvoice.lineItems as item (item.id)}
           <tr class="border-b">
-            <td class="py-1">{item.name}{item.taxRate === REDUCED_TAX_RATE ? ' ※' : ''}</td>
+            <td class="py-1">{item.name}{isReducedRate(item.taxRate) ? ' ※' : ''}</td>
             <td class="text-right py-1">{item.quantity}</td>
             <td class="text-right py-1 font-mono">{formatUnitPrice(item.unitPrice)}</td>
             <td class="text-right py-1">{item.taxRate * 100}%</td>
@@ -584,7 +594,9 @@
       </tbody>
     </table>
     {#if printingHasReduced}
-      <p class="text-xs">{m.invoices_print_reduced_note()}</p>
+      <p class="text-xs">
+        {m.invoices_print_reduced_note({ rates: reducedRatesLabel(printingInvoice.lineItems) })}
+      </p>
     {/if}
     <div class="text-xs space-y-1">
       {#each printingGroups as g (g.taxRate)}
