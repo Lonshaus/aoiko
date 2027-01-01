@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { db } from '../db/db';
+import { setSetting } from '../lib/settings';
 import { m } from '../paraglide/messages';
 
 const { default: Settings } = await import('./Settings.svelte');
@@ -221,6 +222,10 @@ describe('固定資産の不動産・売却欄は、読めない値と 100 兆�
 
 describe('譲渡所得の一時所得の金額', () => {
   const year = new Date().getFullYear();
+  beforeEach(async () => {
+    await setSetting('currentYear', year);
+  });
+
   async function seedSold(): Promise<void> {
     await db.fixedAssets.add({
       id: 'sold',

@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { mount, unmount } from 'svelte';
 import { db } from '../db/db';
+import { setSetting } from '../lib/settings';
 import { markYearFiled } from '../domain/snapshots';
 import { filedYearGuard } from '../lib/filed-year-guard.svelte';
+import { ledger } from '../stores/ledger.svelte';
 import type { ReportSnapshotData } from '../db/types';
 
 const pl: ReportSnapshotData & { type: 'pl' } = {
@@ -50,6 +52,8 @@ const MOUNT_SENTINEL = 'ZZZ9';
 beforeEach(async () => {
   await db.delete();
   await db.open();
+  await setSetting('currentYear', CURRENT_YEAR);
+  await waitFor(() => ledger.currentYear === CURRENT_YEAR);
   await db.fixedAssets.add({
     id: 'a1',
     name: 'テスト資産',
