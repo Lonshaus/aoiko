@@ -156,3 +156,24 @@ describe('extractReceipt の signal', () => {
     });
   });
 });
+
+describe('飲食料品の税率 1%', () => {
+  const image = { base64: 'x', mimeType: 'image/jpeg' };
+
+  test('指示文は 0.01 と適用期間、新聞が 8% のままであることを伝える', () => {
+    const p = buildOcrPrompt();
+    expect(p).toContain('0.01');
+    expect(p).toContain('2027-04-01');
+    expect(p).toContain('2029-03-31');
+    expect(p).toContain('定期購読の新聞は 0.08');
+  });
+
+  test.each([
+    [0.01, 0.01],
+    [1, 0.01],
+    [0.08, 0.08],
+  ])('応答の taxRate %d は %d と読む', async (answered, expected) => {
+    const adapter = fakeAdapter({ totalAmount: '540', taxRate: answered });
+    expect((await extractReceipt(adapter, image)).taxRate).toBe(expected);
+  });
+});

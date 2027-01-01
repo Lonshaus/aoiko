@@ -17,6 +17,8 @@
   import AccountSelect from '../components/AccountSelect.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import DiscardCandidatesDialog from '../components/DiscardCandidatesDialog.svelte';
+  import RateHint from '../components/RateHint.svelte';
+  import { rateHint, selectableRates } from '../tax-schema/2026/consumption-tax-rates';
   import { escapeHtml } from '../lib/html-escape';
   import { m } from '../paraglide/messages';
   import ScrollX from '../components/ScrollX.svelte';
@@ -31,8 +33,6 @@
       : previewPlatform === 'macos' || previewPlatform === 'ios'
         ? 'Cmd'
         : uaModKey;
-
-  const TAX_RATES = [0.1, 0.08];
 
   const draft = orderDraft;
   // 貼り付けた本文と解析結果は確定するまで DB に無いが、store が持つので画面を離れても残る。
@@ -452,7 +452,7 @@
                     aria-label={m.order_th_tax_rate()}
                     class="w-full px-2 py-1 bg-background border rounded text-foreground text-xs"
                   >
-                    {#each TAX_RATES as rate (rate)}
+                    {#each selectableRates(ex.date, effectiveRate(item)) as rate (rate)}
                       <option value={rate}>{rate * 100}%</option>
                     {/each}
                   </select>
@@ -477,6 +477,13 @@
                   </button>
                 </td>
               </tr>
+              {#if rateHint(effectiveRate(item), ex.date) !== null}
+                <tr>
+                  <td colspan="5" class="px-2 pb-2">
+                    <RateHint hint={rateHint(effectiveRate(item), ex.date)} />
+                  </td>
+                </tr>
+              {/if}
             {/each}
           </tbody>
         </table>

@@ -88,7 +88,7 @@ Each item is one row:
 |---|---|
 | **Item** | Item name (model / spec included; editable) |
 | **Amount** | Unit × qty (integer; editable; discount lines are negative, e.g. `-300`) |
-| **Tax rate** | Consumption tax rate of this item (10% or 8%, default 10%; a discount line uses the rate of the item it reduces) |
+| **Tax rate** | Consumption tax rate of this item (10%, 8% or 1%, default 10%; 1% appears when the order date is April 1, 2027 or later; a discount line uses the rate of the item it reduces) |
 | **Account** | Expense account for this item (default `5200 消耗品費` (Consumables), dropdown) |
 | ✕ | Delete the row |
 
@@ -131,7 +131,7 @@ If there are discount lines (negative), they're routed to the credit side:
   Credit  2120 未払金     ¥2,500   Total
 ```
 
-> Each item's name is saved as the memo of that item's line in the entry (the text at the right of the examples above). Items are saved tax-included, and you choose each item's rate, 10% or 8%, in the item table's "Tax rate" column (default 10%). A discount line is saved at the rate of the item it reduces (that rate when all items share one rate; when an order mixes 10% and 8% items, choose the reduced item's rate in the discount line's "Tax rate" column). There is no field for a qualified invoice — every line is saved without one — so if you need to treat the order as a qualified invoice, enter it by hand in [02. Journal entries](02-journal_en.md).
+> Each item's name is saved as the memo of that item's line in the entry (the text at the right of the examples above). Items are saved tax-included, and you choose each item's rate, 10%, 8% or 1%, in the item table's "Tax rate" column (default 10%; 1% appears when the order date is April 1, 2027 or later). A discount line is saved at the rate of the item it reduces (that rate when all items share one rate; when an order mixes items at different rates, choose the reduced item's rate in the discount line's "Tax rate" column). There is no field for a qualified invoice — every line is saved without one — so if you need to treat the order as a qualified invoice, enter it by hand in [02. Journal entries](02-journal_en.md).
 >
 > The entry's **source** field is recorded internally as `paste` (the journal list has no filter for it).
 

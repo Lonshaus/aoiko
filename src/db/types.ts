@@ -16,7 +16,7 @@ export type AccountCategory = 'asset' | 'liability' | 'equity' | 'revenue' | 'ex
 // 'exempt'＝非課税（住宅家賃・利子収入等、課税売上割合の分母のみに算入）
 // 'nontaxable'＝課税対象外（給料賃金等、課税売上割合に算入しない）
 // 'exportExempt'＝免税（輸出売上等、課税売上割合の分子・分母両方に算入）
-// 'importTax10'/'importTax8'＝輸入消費税（税率別。金額はそのまま税額として扱う）
+// 'importTax10'/'importTax8'/'importTax1'＝輸入消費税（税率別。金額はそのまま税額として扱う）
 // 'reverseCharge'＝特定課税仕入れ（国外事業者からの電気通信利用役務の提供等）
 // 'badDebt'＝貸倒れ（税込の貸倒金額から、その行の taxRate で税額を逆算し控除。仕入税額とは別枠）
 // 'badDebtRecovery'＝貸倒回収（過去に貸倒控除した売掛金等の回収。税額を売上税額に加算し直す）
@@ -28,6 +28,7 @@ export type TaxCategory =
   | 'exportExempt'
   | 'importTax10'
   | 'importTax8'
+  | 'importTax1'
   | 'reverseCharge'
   | 'badDebt'
   | 'badDebtRecovery';
@@ -551,7 +552,7 @@ export interface InvoiceLineItem {
   // 税抜単価。インボイス制度の「税率ごとに 1 回だけ端数処理」の原則に合わせ、
   // 消費税額は明細行単位ではなく税率グループ単位で計算する（invoice.ts 参照）。
   unitPrice: string;
-  taxRate: 0.1 | 0.08;
+  taxRate: 0.1 | 0.08 | 0.01;
 }
 
 export interface Invoice {

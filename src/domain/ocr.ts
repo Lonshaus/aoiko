@@ -10,7 +10,7 @@ export interface ReceiptItem {
 }
 
 export interface AmountByRate {
-  rate: 0.1 | 0.08;
+  rate: 0.1 | 0.08 | 0.01;
   /** その税率の税込合計、整数文字列 */
   amount: string;
 }
@@ -26,7 +26,7 @@ export interface ReceiptExtracted {
   items: ReceiptItem[];
   /** 消費税額（任意、領収書に明示があれば） */
   taxAmount?: string;
-  /** 税率（0.08 / 0.1 等、推測値） */
+  /** 税率（0.1 / 0.08 / 0.01 等、推測値） */
   taxRate?: number;
   /** 税率ごとの税込合計。合計と一致するときだけ入る */
   amountsByRate?: AmountByRate[];
@@ -57,7 +57,7 @@ export function buildOcrPrompt(): string {
     '  "totalAmount": "合計（税込・整数文字列）",  // 必須',
     '  "items": [{ "description": "品目名", "amount": "金額" }],  // 内訳、無ければ空配列',
     '  "taxAmount": "消費税額",  // 任意',
-    '  "taxRate": 0.1,  // 0.08 / 0.1 / 0、推定可',
+    '  "taxRate": 0.1,  // 0.1 / 0.08 / 0.01 / 0、推定可',
     '  "invoiceNumber": "T1234567890123",  // 適格請求書発行事業者番号、明示時のみ',
     '  "notes": "備考"  // 任意の追加情報',
     '}',
@@ -66,6 +66,7 @@ export function buildOcrPrompt(): string {
     '- 金額は半角数字・カンマなし・小数なしの整数文字列で（例："1500"、"12345"）',
     '- 日付は西暦 YYYY-MM-DD 形式（和暦は西暦に変換）',
     '- 判読不能な項目は空文字 "" を使い、null は使わないこと',
+    '- 2027-04-01 から 2029-03-31 までの飲食料品の taxRate は 0.01、定期購読の新聞は 0.08',
     '- レスポンスは JSON のみ、説明テキストは含めないこと',
   ].join('\n');
 }
@@ -113,7 +114,8 @@ function parseOcrResponse(raw: unknown): ReceiptExtracted {
     }
   }
   if (typeof r.taxRate === 'number' && r.taxRate >= 0 && r.taxRate <= 1) {
-    result.taxRate = r.taxRate;
+    // 税率 100% は無いため、1 は 1% の返答とみなす
+    result.taxRate = r.taxRate === 1 ? 0.01 : r.taxRate;
   }
   if (typeof r.invoiceNumber === 'string' && /^T\d{13}$/.test(r.invoiceNumber)) {
     result.invoiceNumber = r.invoiceNumber;

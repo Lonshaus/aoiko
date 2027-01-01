@@ -1,6 +1,11 @@
 import type { ReceiptExtracted, ReceiptItem } from './ocr';
 import { extractAmountsByRate } from './receipt-tax-rows';
-import { closedTotal, decideClosedTotal, isOverlongOcrLine } from './receipt-total-check';
+import {
+  closedTotal,
+  closesWithoutRateHeadings,
+  decideClosedTotal,
+  isOverlongOcrLine,
+} from './receipt-total-check';
 // Tesseract（完全ローカル OCR）が吐く生テキストから領収書の構造化情報を
 // ルールベースで取り出す純関数。ブラウザ非依存・Vitest で網羅可能。
 //
@@ -131,7 +136,12 @@ function finalize(result: ReceiptExtracted, lines: string[]): ReceiptExtracted {
   const totalAmount = decideClosedTotal(result.totalAmount, lines, closed);
   const final: ReceiptExtracted = { ...result, totalAmount };
   if (closed !== undefined && String(closed.total) === totalAmount) {
-    const amountsByRate = extractAmountsByRate(lines, totalAmount);
+    const amountsByRate = extractAmountsByRate(
+      lines,
+      totalAmount,
+      final.date,
+      closesWithoutRateHeadings(lines),
+    );
     if (amountsByRate !== undefined) {
       final.amountsByRate = amountsByRate;
     }

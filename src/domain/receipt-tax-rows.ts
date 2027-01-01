@@ -1,6 +1,7 @@
 import type { JournalLine } from '../db/types';
 import { D, toIndexable } from '../lib/decimal';
 import { newId } from '../lib/id';
+import { TAXABLE_RATES, reducedFoodRateOn } from '../tax-schema/2026/consumption-tax-rates';
 import type { AmountByRate, ReceiptExtracted } from './ocr';
 import { isOverlongOcrLine, normalizeOcrAmountText } from './receipt-total-check';
 // 領収書の税込金額を税率ごとの行に分ける純関数。画面の行編集・仕訳行の組み立て・
@@ -16,9 +17,17 @@ export type TaxRowsErrorKey =
 
 const INTEGER_RE = /^\d+$/;
 const ZERO_RE = /^0+$/;
-const SPLIT_RATES: readonly number[] = [0.1, 0.08];
-const REDUCED_RE = /(?<![\d.])8[%％]|軽減/;
-const STANDARD_RE = /(?<![\d.])10[%％]|標準/;
+const SPLIT_RATES: readonly number[] = TAXABLE_RATES;
+const PERCENT_SIGN_RE = /[%％]/;
+const FOOD_RE = /(?<!\d|(?<![%％])\.)1[%％]/;
+// ポイントや値引きの行の 1% は税率ではない
+const NOT_FOOD_RATE_RE = /ポイント|ﾎﾟｲﾝﾄ|還元|値引|割引|クーポン|[PＰ]1[%％]/;
+const EIGHT_RE = /(?<!\d|(?<![%％])\.)8[%％]/;
+const STANDARD_RE = /(?<!\d|(?<![%％])\.)10[%％]|標準/;
+// 「8.0%」「８．０％」を「8%」と同じ形にそろえる
+const DECIMAL_ZERO_RE = /(?<=\d)[.．]0(?=[%％])/g;
+const REDUCED_WORD_RE = /軽減/;
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const AMOUNT_RE =
   /(?:¥(\d{1,3}(?:[,.]\d{3})+|\d+)|(\d{1,3}(?:[,.]\d{3})+|\d+)円|(\d{1,3}(?:[,.]\d{3})+))(?![%％\d])/g;
 // 税率ごとの金額を採るのは、整数だけで構成され、税率が重複せず、合計が総額と一致するときだけ。
@@ -49,27 +58,41 @@ export function buildAmountsByRate(
 // 「8%対象 ¥540」のような税率の行から、税率ごとの税込額を読む。
 // 税額は対象額より小さいので、行の最大の額だけをその税率の候補にする。
 // 候補の組のうち合計に一致するものがちょうど 1 つのときだけ返す。
+// 率の無い「軽減」は取引日で税率が決まるため、日付が読めなければ分けない。
+// 率の無い「軽減」と 8% の行が両方あると対象を決められないので分けない。ただし
+// mergeIntoEight のときは 8% にまとめて読む（見出しを足さずに合計を確かめられるレシート）。
 export function extractAmountsByRate(
   lines: readonly string[],
   totalAmount: string,
+  date: string,
+  mergeIntoEight = false,
 ): AmountByRate[] | undefined {
   if (!INTEGER_RE.test(totalAmount)) {
     return undefined;
   }
-  const candidates = new Map<number, Set<string>>();
+  // rate が undefined の行は率の無い「軽減」
+  const found: { rate: number | undefined; amount: string }[] = [];
   for (const raw of lines) {
     // 読めない行があれば、税率ごとの金額は確かめられない。
     if (isOverlongOcrLine(raw)) {
       return undefined;
     }
-    const line = normalizeOcrAmountText(raw).replace(/\s+/g, '');
+    const line = normalizeOcrAmountText(raw)
+      .replace(/\s+/g, '')
+      .replace(DECIMAL_ZERO_RE, '')
+      .replace(/．/g, '.');
     const at = line.indexOf('対象');
     if (at < 0) {
       continue;
     }
-    const reduced = REDUCED_RE.test(line);
-    const standard = STANDARD_RE.test(line);
-    if (!reduced && !standard) {
+    const named = [
+      ...(FOOD_RE.test(line) && !NOT_FOOD_RATE_RE.test(line) ? [0.01] : []),
+      ...(EIGHT_RE.test(line) ? [0.08] : []),
+      ...(STANDARD_RE.test(line) ? [0.1] : []),
+    ];
+    const reducedWord = REDUCED_WORD_RE.test(line);
+    // 率を印字した行は、読めない率でも日付からは決めない
+    if (named.length === 0 && (!reducedWord || PERCENT_SIGN_RE.test(line))) {
       continue;
     }
     const amounts = [...line.slice(at + 2).matchAll(AMOUNT_RE)].map((hit) =>
@@ -78,12 +101,30 @@ export function extractAmountsByRate(
     if (amounts.length === 0) {
       continue;
     }
-    if (reduced && standard) {
+    if (named.length > 1 || (reducedWord && named[0] === 0.1)) {
       return undefined;
     }
-    const rate = reduced ? 0.08 : 0.1;
+    found.push({ rate: named[0], amount: amounts.reduce((max, a) => (D(a).gt(D(max)) ? a : max)) });
+  }
+  let unnumberedRate: number | undefined;
+  if (found.some((f) => f.rate === undefined)) {
+    const hasEight = found.some((f) => f.rate === 0.08);
+    if (found.some((f) => f.rate === 0.01) || (hasEight && !mergeIntoEight)) {
+      return undefined;
+    }
+    if (hasEight) {
+      unnumberedRate = 0.08;
+    } else if (ISO_DATE_RE.test(date)) {
+      unnumberedRate = reducedFoodRateOn(date);
+    } else {
+      return undefined;
+    }
+  }
+  const candidates = new Map<number, Set<string>>();
+  for (const entry of found) {
+    const rate = entry.rate ?? unnumberedRate!;
     const set = candidates.get(rate) ?? new Set<string>();
-    set.add(amounts.reduce((max, a) => (D(a).gt(D(max)) ? a : max)));
+    set.add(entry.amount);
     candidates.set(rate, set);
   }
   let combinations: { rate: number; amount: string }[][] = [[]];
@@ -99,7 +140,7 @@ export function extractAmountsByRate(
     ? buildAmountsByRate(only, totalAmount)
     : undefined;
 }
-// 税率ごとの金額があればその行を 10%・8% の順に並べる。無ければ抽出した税率のまま 1 行にする。
+// 税率ごとの金額があればその行を 10%・8%・1% の順に並べる。無ければ抽出した税率のまま 1 行にする。
 export function initialTaxRows(
   extracted: Pick<ReceiptExtracted, 'totalAmount' | 'taxRate' | 'amountsByRate'>,
 ): TaxRow[] {

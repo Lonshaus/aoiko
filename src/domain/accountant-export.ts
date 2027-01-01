@@ -2,6 +2,7 @@
 // PL/BS等の決算書は対象外（仕訳データのみ、C9-2）。
 import Encoding from 'encoding-japanese';
 import { D, Decimal } from '../lib/decimal';
+import { m } from '../paraglide/messages';
 import { buildCsv, neutralizeFormula } from '../lib/csv';
 import { db } from '../db/db';
 import { loadAccountsForYear } from '../db/year-accounts';
@@ -95,6 +96,23 @@ const SIMPLIFIED_KANJI: Record<SimplifiedTaxCategory, string> = {
 function rateSuffix(taxRate: number): string {
   return taxRate === 0.08 ? '軽減8%' : '10%';
 }
+// 弥生の税区分は 8% と 10% しか組み立てないため、他の税率の行は書き出さずに止める
+function lacksYayoiRate(taxRate: number): boolean {
+  return taxRate !== 0.08 && taxRate !== 0.1;
+}
+
+export class YayoiUnsupportedRateError extends Error {
+  constructor(readonly count: number) {
+    super(m.settings_yayoi_unsupported_rate({ count }));
+    this.name = 'YayoiUnsupportedRateError';
+  }
+}
+
+interface YayoiTaxInfo {
+  label: string;
+  taxAmount: string;
+  unsupportedRate?: boolean;
+}
 // 簡易課税の税区分一覧（18111・27165）には用途区分が無く、課対仕入・課対輸税だけが載っている
 function usagePrefix(line: JournalLine, ctx: YayoiExportContext): '課対' | '共対' | '非対' {
   if (ctx.taxFilingMethod === 'simplified') {
@@ -119,7 +137,7 @@ function yayoiTaxInfo(
   entryDate: string,
   ctx: YayoiExportContext,
   capExceeded = false,
-): { label: string; taxAmount: string } {
+): YayoiTaxInfo {
   // 課税資産の譲渡等の行単位の印：収入科目ならこの行自体が課税売上行になる（対価は
   // taxableTransferConsideration を使う）。それ以外の科目は別途合成する売上行に譲るため
   // 対象外にする（呼出元 buildYayoiCsvRows が同科目の合成ペアを追加する）
@@ -135,6 +153,7 @@ function yayoiTaxInfo(
     return {
       label: `課税売回${line.taxIncluded ? '込' : '外'}${rateSuffix(line.taxRate)}`,
       taxAmount: computeTaxAmount(line),
+      unsupportedRate: lacksYayoiRate(line.taxRate),
     };
   }
 
@@ -153,9 +172,13 @@ function yayoiTaxInfo(
     return {
       label: `課税売上${line.taxIncluded ? '込' : '外'}${simplifiedSuffix}${rateSuffix(line.taxRate)}`,
       taxAmount: computeTaxAmount(line),
+      unsupportedRate: lacksYayoiRate(line.taxRate),
     };
   }
   // 以下、費用・資産（仕入側）
+  if (effectiveTaxCategory === 'importTax1') {
+    return { label: '対象外', taxAmount: '', unsupportedRate: true };
+  }
   if (effectiveTaxCategory === 'importTax10' || effectiveTaxCategory === 'importTax8') {
     // 弥生の入力例（29507）では国税分の行の税額欄が空欄
     const rate = effectiveTaxCategory === 'importTax10' ? '7.8%' : '軽減6.24%';
@@ -169,6 +192,7 @@ function yayoiTaxInfo(
     return {
       label: `課税売倒${line.taxIncluded ? '込' : '外'}${rateSuffix(line.taxRate)}`,
       taxAmount: computeTaxAmount(line),
+      unsupportedRate: lacksYayoiRate(line.taxRate),
     };
   }
   if (line.taxRate === 0 || !countsAsPurchaseInput(line, account, ctx.legacyPurchaseAssets)) {
@@ -186,19 +210,18 @@ function yayoiTaxInfo(
   return {
     label: `${base}${line.taxIncluded ? '込' : '外'}${rateSuffix(line.taxRate)}${invoiceSuffix}`,
     taxAmount: computeTaxAmount(line),
+    unsupportedRate: lacksYayoiRate(line.taxRate),
   };
 }
 // taxableTransferConsideration の行の課税売上区分（簡易課税時は消基通13-2-9で第四種）。
 // 込／外・税率は行の taxIncluded・taxRate に従う（通常の売上行と同じ規約）
-function markedTransferTaxInfo(
-  line: JournalLine,
-  ctx: YayoiExportContext,
-): { label: string; taxAmount: string } {
+function markedTransferTaxInfo(line: JournalLine, ctx: YayoiExportContext): YayoiTaxInfo {
   const consideration = D(line.taxableTransferConsideration ?? '0');
   const simplifiedSuffix = ctx.taxFilingMethod === 'simplified' ? SIMPLIFIED_KANJI[4] : '';
   return {
     label: `課税売上${line.taxIncluded ? '込' : '外'}${simplifiedSuffix}${rateSuffix(line.taxRate)}`,
     taxAmount: considerationTaxAmount(consideration, line.taxRate, line.taxIncluded),
+    unsupportedRate: lacksYayoiRate(line.taxRate),
   };
 }
 
@@ -320,6 +343,7 @@ function buildYayoiEntryRows(
     : undefined;
   const groups: YayoiEntryRows[] = [];
   let voucherNo = 0;
+  const unsupportedRateLineIds = new Set<string>();
 
   for (const entry of entries) {
     if (!countsTowardTotals(entry)) {
@@ -345,6 +369,9 @@ function buildYayoiEntryRows(
       const info = account
         ? yayoiTaxInfo(line, account, entry.date, ctx, capExceeded.has(line.id))
         : { label: '対象外', taxAmount: '' };
+      if (info.unsupportedRate === true) {
+        unsupportedRateLineIds.add(line.id);
+      }
       return {
         account: yayoiAccountName(account, line.accountCode),
         sub: line.subAccountId ? (subAccountMap.get(line.subAccountId) ?? '') : '',
@@ -396,6 +423,9 @@ function buildYayoiEntryRows(
         }
       }
       const info = markedTransferTaxInfo(line, ctx);
+      if (info.unsupportedRate === true) {
+        unsupportedRateLineIds.add(line.id);
+      }
       const amount = readTransferConsideration(line, entry).toFixed(0);
       const accountName = yayoiAccountName(target, line.accountCode);
       creditCells.push({
@@ -467,6 +497,9 @@ function buildYayoiEntryRows(
       );
     }
     groups.push({ entry, lines: entryLines, rows, transferWithoutAsset, legacyPurchase });
+  }
+  if (unsupportedRateLineIds.size > 0) {
+    throw new YayoiUnsupportedRateError(unsupportedRateLineIds.size);
   }
   return groups;
 }

@@ -408,3 +408,42 @@ describe('OrderImport: 品目ごとの税率', () => {
     expect((await expenseLines())[0]!.taxRate).toBe(0.08);
   });
 });
+
+describe('OrderImport: 飲食料品の税率', () => {
+  function rate(c: HTMLElement): HTMLSelectElement {
+    return c.querySelector<HTMLSelectElement>('select[name="order-item-0-tax-rate"]')!;
+  }
+  const values = (c: HTMLElement): string[] => Array.from(rate(c).options).map((o) => o.value);
+  function setDate(c: HTMLElement, value: string): void {
+    const el = c.querySelector<HTMLInputElement>('input[name="orderDate"]')!;
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+  }
+
+  test('1% は注文日が 2027 年 4 月 1 日以降のときに選べ、日付を戻しても選択は残る', async () => {
+    const c = container as HTMLElement;
+    await analyze(c);
+    expect(values(c)).toEqual(['0.1', '0.08']);
+    setDate(c, '2027-04-01');
+    expect(values(c)).toEqual(['0.1', '0.08', '0.01']);
+    rate(c).value = '0.01';
+    rate(c).dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(c.textContent).not.toContain(m.tax_rate_hint_one());
+    setDate(c, '2027-03-31');
+    expect(rate(c).value).toBe('0.01');
+    expect(c.textContent).toContain(m.tax_rate_hint_one());
+  });
+
+  test('期間内の 8% には注記が出る', async () => {
+    const c = container as HTMLElement;
+    await analyze(c);
+    rate(c).value = '0.08';
+    rate(c).dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(c.textContent).not.toContain(m.tax_rate_hint_eight());
+    setDate(c, '2027-04-01');
+    expect(c.textContent).toContain(m.tax_rate_hint_eight());
+  });
+});

@@ -15,6 +15,8 @@
   import AccountSelect from '../components/AccountSelect.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
   import DiscardCandidatesDialog from '../components/DiscardCandidatesDialog.svelte';
+  import RateHint from '../components/RateHint.svelte';
+  import { offersFoodRate, rateHint } from '../tax-schema/2026/consumption-tax-rates';
   import ScrollX from '../components/ScrollX.svelte';
   import { sameFingerprint, type ResolvedFormat } from '../parsers/_declarative/resolve';
   import { analysis } from '../stores/analysis.svelte';
@@ -67,6 +69,9 @@
     currentParser ? ledger.subAccountsFor(currentParser.accountCode) : [],
   );
   const accountGroups = $derived(ledger.groupedAccounts());
+  const rowHints = $derived(
+    new Set(draft.rows.map((r) => rateHint(r.taxRate, r.transaction.date))),
+  );
   const validCount = $derived(
     draft.rows.filter((r) => !r.skip && r.counterpartAccountCode.length > 0).length,
   );
@@ -518,6 +523,9 @@
         {/if}
       </div>
 
+      <RateHint hint={rowHints.has('eight') ? 'eight' : null} class="px-4 py-2" />
+      <RateHint hint={rowHints.has('one') ? 'one' : null} class="px-4 py-2" />
+
       <ScrollX>
         <table class="w-full min-w-[1028px] table-fixed text-sm">
           <thead>
@@ -652,9 +660,12 @@
                     disabled={row.skip}
                     class="w-full px-2 py-1 bg-background border rounded text-foreground text-xs disabled:opacity-50"
                   >
-                    <option value={0}>{m.journal_tax_exempt()}</option>
-                    <option value={0.08}>{m.journal_tax_reduced()}</option>
                     <option value={0.1}>{m.journal_tax_standard()}</option>
+                    <option value={0.08}>{m.journal_tax_reduced()}</option>
+                    {#if offersFoodRate(row.transaction.date, row.taxRate)}
+                      <option value={0.01}>{m.journal_tax_reduced_food()}</option>
+                    {/if}
+                    <option value={0}>{m.journal_tax_exempt()}</option>
                   </select>
                   {#if row.taxRate > 0}
                     <label

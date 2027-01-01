@@ -171,9 +171,10 @@ When done, **"2. Extracted result (editable)"** expands below:
 
 Below the total, the **"Amount by tax rate (tax included)"** rows are listed. Each row holds the tax-inclusive amount for one rate, and saving creates one debit line per row.
 
-- Rows are filled in automatically only when the built-in rule engine reads per-rate amounts printed on the receipt, such as "8%対象 ¥540" and "10%対象 ¥1,100", and they add up to the total amount (Standard 10% first, then Reduced 8%). The AI engines do not fill them in
+- Rows are filled in automatically only when the built-in rule engine reads per-rate amounts printed on the receipt, such as "8%対象 ¥540" and "10%対象 ¥1,100", and they add up to the total amount (Standard 10% first, then Reduced 8%, then Reduced 1%). The AI engines do not fill them in
+- A line that says 軽減 without a rate, such as "軽減対象", is read as 1% when the transaction date is from April 1, 2027 to March 31, 2029, and as 8% otherwise. When the transaction date cannot be read, the amounts are not split by rate. When a receipt has both a 軽減 line without a rate and a line at 8% or 1%, either the amounts are not split by rate, or the line without a rate is also read as 8%
 - Otherwise a single row starts with the extracted tax rate, or "Out of scope" when no rate was read. Change its rate, or use "Add row", to match the receipt
-- Each row's rate can be "Standard 10%", "Reduced 8%" or "Out of scope". Use "Out of scope" for amounts that carry no consumption tax. Rows marked out of scope are not counted as input tax
+- Each row's rate can be "Standard 10%", "Reduced 8%", "Reduced 1% (food)" or "Out of scope". "Reduced 1% (food)" appears when the transaction date is April 1, 2027 or later. A note about the rate appears under a row that is at 8% within the period, or at 1% outside it. Use "Out of scope" for amounts that carry no consumption tax. Rows marked out of scope are not counted as input tax
 - While there is only one row, editing the total amount updates that row's amount too
 - If the row amounts do not add up to the total, two rows share a rate, or an amount is not an integer, an error is shown and "Save entry" stays disabled
 

@@ -354,6 +354,62 @@ describe('restoreFromJson', () => {
     expect(lost).toEqual([]);
   });
 });
+
+describe('飲食料品の税率 1% を含むバックアップ', () => {
+  const invoice: Invoice = {
+    ...validInvoice,
+    date: '2027-05-01',
+    lineItems: [{ id: 'li-1', name: '弁当', quantity: '1', unitPrice: '1000', taxRate: 0.01 }],
+  };
+  const entry: JournalEntry = {
+    id: 'e-food',
+    date: '2027-05-01',
+    year: 2027,
+    description: '輸入',
+    status: 'confirmed',
+    source: 'manual',
+    createdAt: 1,
+    confirmedAt: 1,
+  };
+  const line: JournalLine = {
+    id: 'l-food',
+    entryId: 'e-food',
+    side: 'debit',
+    accountCode: '5200',
+    amount: '780',
+    amountIndexed: toIndexable('780'),
+    taxRate: 0,
+    taxIncluded: true,
+    invoiceCompliant: false,
+    taxCategory: 'importTax1',
+  };
+
+  test('1% の請求書明細と 1% の輸入消費税は往復で変わらない', async () => {
+    await db.vendors.add({ id: 'v1', name: '取引先A' });
+    await db.invoices.add(invoice);
+    await db.journalEntries.add(entry);
+    await db.journalLines.add(line);
+    const payload = parseBackupJson(JSON.stringify(await buildPayload()));
+    await db.delete();
+    await db.open();
+    await restoreFromJson(payload);
+    expect(await db.invoices.toArray()).toEqual([invoice]);
+    expect(await db.journalLines.toArray()).toEqual([line]);
+  });
+
+  test('1% の無い以前のバックアップはそのまま戻る', async () => {
+    const before: Invoice = {
+      ...validInvoice,
+      lineItems: [{ id: 'li-1', name: '弁当', quantity: '1', unitPrice: '1000', taxRate: 0.08 }],
+    };
+    await restoreFromJson({
+      version: PAYLOAD_VERSION,
+      exportedAt: '2026-08-18',
+      tables: { invoices: [before] },
+    });
+    expect(await db.invoices.toArray()).toEqual([before]);
+  });
+});
 // 復元は全テーブルを clear してから書き戻す。スタンプ帳とバッジはバックアップに
 // 入っていないので、素通りさせると「復元しただけで消える」ことになる。
 describe('支援の記録は復元で消えない', () => {

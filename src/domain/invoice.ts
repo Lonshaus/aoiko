@@ -3,6 +3,7 @@ import { normalizeAmountInput, readStoredAmount } from '../lib/amount-input';
 import { db } from '../db/db';
 import { newId } from '../lib/id';
 import { isYearLocked } from './snapshots';
+import { isReducedRate } from '../tax-schema/2026/consumption-tax-rates';
 import { reverseEntry } from './reverse';
 import type {
   Invoice,
@@ -43,17 +44,22 @@ export function createDraftInvoice(
 }
 // 税率グループ単位の小計・消費税額（インボイス制度の「税率ごとに 1 回だけ端数処理」の原則）。
 interface InvoiceTaxGroup {
-  taxRate: 0.1 | 0.08;
+  taxRate: InvoiceLineItem['taxRate'];
   subtotalExcl: Decimal;
   taxAmount: Decimal;
   grossAmount: Decimal;
 }
 // 適格請求書の記載事項には「軽減対象課税資産の譲渡等である旨」が含まれる。
-// 8% の明細が 1 行でもあれば、どの行が対象かを書面上で示す必要がある。
-export const REDUCED_TAX_RATE = 0.08;
-
+// 軽減税率の明細が 1 行でもあれば、どの行が対象かを書面上で示す必要がある。
 export function hasReducedRateItems(lineItems: InvoiceLineItem[]): boolean {
-  return lineItems.some((item) => item.taxRate === REDUCED_TAX_RATE);
+  return lineItems.some((item) => isReducedRate(item.taxRate));
+}
+// 注記に書く、書面にある軽減税率
+export function reducedRatesLabel(lineItems: InvoiceLineItem[]): string {
+  return [0.01, 0.08]
+    .filter((rate) => lineItems.some((item) => item.taxRate === rate))
+    .map((rate) => `${rate * 100}%`)
+    .join('・');
 }
 // 数量・単価に書ける十進の形（.5・1.・+5 を含む）
 const LINE_DECIMAL_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
@@ -114,7 +120,7 @@ export function formatUnitPrice(raw: string): string {
 }
 
 export function groupLineItemsByTaxRate(lineItems: InvoiceLineItem[]): InvoiceTaxGroup[] {
-  const groups = new Map<0.1 | 0.08, Decimal>();
+  const groups = new Map<InvoiceLineItem['taxRate'], Decimal>();
   for (const item of lineItems) {
     // 編集中の空欄・読めない値で画面全体が落ちないよう 0 として数える（発行は isLineItemInvalid で止める）
     const amount = (readInvoiceLineValue(item.quantity) ?? D(0)).times(

@@ -3,6 +3,7 @@ import Encoding from 'encoding-japanese';
 import { db } from '../db/db';
 import { parseCsv } from '../lib/csv';
 import { D, toIndexable } from '../lib/decimal';
+import { m } from '../paraglide/messages';
 import {
   buildCorrectionHistoryRows,
   buildGenericCsvRows,
@@ -637,5 +638,37 @@ describe('先頭が数式として読まれる値の CSV 出力', () => {
     const description = rows[0]?.[16];
     expect(description).toBeDefined();
     expect(description).not.toMatch(/^\s*[=+\-@＝＋－＠−]/u);
+  });
+});
+
+describe('弥生の税区分が無い税率', () => {
+  const entries = [entry({ id: 'e1', date: '2027-05-01' })];
+  const rows = (lines: JournalLine[]): string[][] =>
+    buildYayoiCsvRows(entries, lines, ACCOUNTS, SUB_ACCOUNTS, CTX);
+  const sale = (id: string, taxRate: number): JournalLine =>
+    line({ id, entryId: 'e1', side: 'credit', accountCode: '4110', taxRate });
+  const cost = (id: string, extra: Partial<JournalLine>): JournalLine =>
+    line({ id, entryId: 'e1', accountCode: '5130', ...extra });
+
+  test.each([
+    ['1% の売上げ', [sale('a', 0.01)], 1],
+    ['1% の仕入れ', [cost('a', { taxRate: 0.01 })], 1],
+    ['想定外の税率', [sale('a', 0.05), cost('b', { taxRate: 0.0937 })], 2],
+    ['1% の輸入消費税', [cost('a', { taxCategory: 'importTax1' })], 1],
+    ['率が 0 の貸倒れ', [cost('a', { taxCategory: 'badDebt' })], 1],
+    ['1% の貸倒回収', [sale('a', 0.01), cost('b', { taxRate: 0.08 })], 1],
+  ] as const)('%s があると件数を示して書き出さない', (_, lines, count) => {
+    expect(() => rows([...lines])).toThrow(m.settings_yayoi_unsupported_rate({ count }));
+  });
+
+  test('8% と 10% と対象外の行は書き出す', () => {
+    expect(() =>
+      rows([sale('a', 0.08), sale('b', 0.1), sale('c', 0), cost('d', { taxRate: 0 })]),
+    ).not.toThrow();
+  });
+
+  test('汎用 CSV は 0.01 をそのまま書き出す', () => {
+    const generic = buildGenericCsvRows(entries, [sale('a', 0.01)], ACCOUNTS, SUB_ACCOUNTS);
+    expect(generic.flat()).toContain('0.01');
   });
 });

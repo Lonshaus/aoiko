@@ -27,7 +27,7 @@ A quote is only a proposal that hasn't become a deal yet, so issuing it never to
 1. Go to **"Invoices"** in the nav and pick the "Invoices" or "Quotes" tab
 2. Click **"New"**
 3. Enter the recipient (vendor), transaction date, and (invoices only) due date
-4. Enter item name, quantity, unit price (excl. tax), and tax rate per line. Use **"+ Add line"** for more rows
+4. Enter item name, quantity, unit price (excl. tax), and tax rate per line. Use **"+ Add line"** for more rows. The rate is 10%, 8% or 1%; on an invoice 1% appears when the transaction date is April 1, 2027 or later, and on a quote 1% can be chosen whatever the date
 5. Consumption tax is calculated once per tax-rate group (per the invoice system's "round fractions once per rate" rule — not per line item)
 6. Review, then click **"Save draft"** (to keep editing later) or **"Issue"**
 
@@ -56,7 +56,7 @@ In the list, a document that has a line whose quantity or unit price cannot be r
 
 ## 4. Converting a quote to an invoice
 
-From the quotes list, click **"Convert to invoice"** to open a new invoice draft with the line items copied over (transaction date defaults to today; the number isn't assigned yet). Nothing is saved until you press "Save draft" or "Issue". Quantities and unit prices containing full-width digits or thousands-separator commas are copied over converted to half-width digits with the commas removed. Review and adjust before issuing.
+From the quotes list, click **"Convert to invoice"** to open a new invoice draft with the line items copied over (transaction date defaults to today; the number isn't assigned yet). Nothing is saved until you press "Save draft" or "Issue". Quantities and unit prices containing full-width digits or thousands-separator commas are copied over converted to half-width digits with the commas removed. The tax rate of each line is copied as it is. A note about the rate appears when the draft's transaction date is from April 1, 2027 to March 31, 2029 and a line is at 8%, or the date is outside that period and a line is at 1%. Review and adjust before issuing.
 
 ## 5. Printing to send
 
@@ -76,7 +76,7 @@ The printed layout automatically includes the fields required under the qualifie
 - Subtotal and applicable rate, grouped by tax rate
 - Consumption tax amount, grouped by tax rate
 - Name of the recipient business (customer)
-- Indication that the transaction is a transfer of assets subject to the reduced tax rate (qualifying items are marked "※", and the printed layout also adds the note "※ marks items subject to the reduced tax rate (8%)")
+- Indication that the transaction is a transfer of assets subject to the reduced tax rate (qualifying items are marked "※", and the printed layout also adds the note "※ marks items subject to the reduced tax rate (8%)"; the parentheses hold the reduced rates on the document: `1%`, `8%` or `1%・8%`)
 
 > aoiko has no built-in PDF generation or sending (e.g. email). Use the print function to produce a PDF, then send it yourself (email attachment, mail, etc.).
 
