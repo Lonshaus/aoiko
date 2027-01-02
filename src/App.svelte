@@ -9,7 +9,7 @@
   import FiledYearWarningDialog from './components/FiledYearWarningDialog.svelte';
   import { DISCLAIMER_VERSION, getSetting } from './lib/settings';
   import { pathToChapter } from './lib/manual-routes';
-  import { isOpaqueError } from './lib/opaque-error';
+  import { isOpaqueError, isResizeObserverNotice } from './lib/opaque-error';
   import { ledger } from './stores/ledger.svelte';
   import { analysis, type AnalysisKind } from './stores/analysis.svelte';
   import AnalysisToast from './components/AnalysisToast.svelte';
@@ -63,7 +63,7 @@
   let showErrorBanner = $state(false);
   onMount(() => {
     const onError = (event: Event) => {
-      if (isOpaqueError(event)) {
+      if (isOpaqueError(event) || isResizeObserverNotice(event)) {
         return;
       }
       showErrorBanner = true;
