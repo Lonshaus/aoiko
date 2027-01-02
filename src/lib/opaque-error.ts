@@ -7,3 +7,12 @@ export function isOpaqueError(event: Event): boolean {
   }
   return !event.filename && (event.message === '' || event.message === 'Script error.');
 }
+// ResizeObserver の通知が 1 回の描画で終わらないと、ブラウザは例外でなくても window に error を送る。
+// 残りの通知は次の描画で届き、利用者にできることも無いので、エラーバナーの対象から外す。
+export function isResizeObserverNotice(event: Event): boolean {
+  return (
+    event instanceof ErrorEvent &&
+    (event.error === null || event.error === undefined) &&
+    event.message.startsWith('ResizeObserver loop ')
+  );
+}
