@@ -1270,7 +1270,7 @@
   "settings_asset_lump_sum_ineligible": "⚠ 3 年均等折舊資產僅限取得成本 10 萬圓以上、未滿 20 萬圓的資產",
   "settings_asset_error_lump_sum_ineligible": "不符合 3 年均等折舊資產要件（10 萬圓以上、未滿 20 萬圓），無法登錄",
   "reports_consumption_tax_xtx_unsupported_year": "這個課稅期間不適用 2 割特例，無法輸出 .xtx",
-  "reports_consumption_xtx_unsupported_year": "尚未支援新樣式，因此無法輸出 {year} 年度的消費稅 .xtx。",
+  "reports_consumption_xtx_unsupported_year": "尚未支援新樣式，因此無法輸出 2027 年 4 月 1 日以後結束之課稅期間的消費稅 .xtx。",
   "reports_consumption_xtx_unsupported_rate": "有 {count} 筆明細的稅率無法填入 .xtx 樣式，因此無法輸出。請確認傳票的稅率。",
   "reports_wari_sales_return_tax_78": "銷售對價退回等稅額（稅率 7.8% 部分）",
   "reports_wari_sales_return_tax_624": "銷售對價退回等稅額（稅率 6.24% 部分）",

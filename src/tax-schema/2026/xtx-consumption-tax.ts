@@ -39,16 +39,20 @@ const SHB067_SCHEMA = shb067 as XtxSchema;
 const SHA010_SCHEMA = sha010 as XtxSchema;
 const SHB017_SCHEMA = shb017 as XtxSchema;
 const SHB033_SCHEMA = shb033 as XtxSchema;
-// 個人の令和8年分は国税庁が「令和8年9月30日以前に開始した課税期間用」を指定しており、対応する手続 VR は 23.2.0（RSH0010-232・RSH0030-232）。
-const PROCEDURE_VERSION = '23.2.0';
-// 2027 年 4 月 1 日以後に終了する課税期間の新しい様式には対応していない
-export const CONSUMPTION_XTX_LAST_YEAR = 2026;
 // 消費税及び地方消費税申告(一般・個人)。CONTENTS が SHA010 系統のみ許可。
 const PROCEDURE_TAG_GENERAL = 'RSH0010';
 const PROCEDURE_NAME_GENERAL = '消費税及び地方消費税申告';
 // 消費税及び地方消費税申告(簡易課税・個人)。CONTENTS が SHA020 系統のみ許可。
 const PROCEDURE_TAG_SIMPLIFIED = 'RSH0030';
 const PROCEDURE_NAME_SIMPLIFIED = '消費税及び地方消費税申告';
+// 中間申告の対象期間は 1 つの課税期間とみなされ（消費税法43条1項）、手続のバージョンは期間の開始日で決まる
+function procedureVersionFor(interimPeriod?: { start: string }): string {
+  return interimPeriod && interimPeriod.start >= '2026-10-01' ? '26.1.0' : '23.2.0';
+}
+// 2027 年 4 月 1 日以後に終了する課税期間の新しい様式には対応していない
+export function isConsumptionXtxSupported(year: number, period?: { end: string }): boolean {
+  return period ? period.end < '2027-04-01' : year <= 2026;
+}
 
 function buildBundle(
   forms: XtxFormInput[],
@@ -56,12 +60,12 @@ function buildBundle(
   filer: XtxFiler,
   procedureTag: string,
   procedureName: string,
-  shinkokuKbn: string,
+  interimPeriod?: { start: string; end: string },
 ): string {
   const creatorName = businessName.replace(/[\n\r\t]+/g, ' ').trim() || 'aoiko';
   return buildXtxBundle(forms, {
     procedureTag,
-    procedureVersion: PROCEDURE_VERSION,
+    procedureVersion: procedureVersionFor(interimPeriod),
     procedureName,
     creatorName,
     creationDate: todayISO(),
@@ -69,7 +73,7 @@ function buildBundle(
     // RSH0010/RSH0030 の CONTENTS 型は SOFUSHO を許可しない（xtx-document.ts の
     // XtxDocumentOptions.includeSofusho コメント参照）。
     includeSofusho: false,
-    shinkokuKbn,
+    shinkokuKbn: shinkokuKbnFor(interimPeriod),
   });
 }
 // 中間申告（仮決算方式）の対象期間を渡した場合は SHINKOKU_KBN=2（中間）、
@@ -133,7 +137,6 @@ export function buildTwoWariXtx(ctx: TwoWariXtxContext): string {
     ctx.filer,
     PROCEDURE_TAG_SIMPLIFIED,
     PROCEDURE_NAME_SIMPLIFIED,
-    '1',
   );
 }
 
@@ -198,7 +201,7 @@ export function buildSimplifiedXtx(ctx: SimplifiedXtxContext): string {
     ctx.filer,
     PROCEDURE_TAG_SIMPLIFIED,
     PROCEDURE_NAME_SIMPLIFIED,
-    shinkokuKbnFor(ctx.interimPeriod),
+    ctx.interimPeriod,
   );
 }
 
@@ -286,6 +289,6 @@ export function buildGeneralXtx(ctx: GeneralXtxContext): string {
     ctx.filer,
     PROCEDURE_TAG_GENERAL,
     PROCEDURE_NAME_GENERAL,
-    shinkokuKbnFor(ctx.interimPeriod),
+    ctx.interimPeriod,
   );
 }

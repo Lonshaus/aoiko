@@ -170,12 +170,93 @@ describe('消費税の .xtx は様式に書けない明細があると出力し�
       await seed('2027-02-01', {});
       await mountReports(2027);
       (await exportButton(label, interim)).click();
-      await waitFor(() =>
-        text().includes(m.reports_consumption_xtx_unsupported_year({ year: 2027 })),
-      );
+      await waitFor(() => text().includes(m.reports_consumption_xtx_unsupported_year()));
       expect(saved()).toHaveLength(0);
     },
   );
+});
+
+describe('2027 年の中間申告は対象期間の終了日で出力を決める', () => {
+  const METHODS = [
+    ['簡易課税', m.reports_consumption_tax_xtx_simplified_download(), 'RSH0030'],
+    ['一般課税', m.reports_consumption_tax_xtx_general_download(), 'RSH0010'],
+  ] as const;
+
+  async function showInstallments(priorAmount: string, count: number): Promise<void> {
+    await seed('2027-02-01', {});
+    await mountReports(2027);
+    const el = container!.querySelector<HTMLInputElement>('input[name="interimPriorNenAmount"]')!;
+    el.value = priorAmount;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    await waitFor(
+      () =>
+        container!.querySelectorAll('select[name="interimInstallment"] option').length === count,
+    );
+  }
+  // happy-dom は option を :checked で選べないため、選択中の option を返して Svelte の change 処理に渡す
+  function selectInstallment(index: number): void {
+    const el = container!.querySelector<HTMLSelectElement>('select[name="interimInstallment"]')!;
+    const original = el.querySelector.bind(el);
+    el.querySelector = ((selector: string) =>
+      selector === ':checked'
+        ? (el.options[index] ?? null)
+        : original(selector)) as typeof el.querySelector;
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.querySelector = original;
+    flushSync();
+  }
+
+  async function expectSaved(button: HTMLButtonElement, error: string): Promise<void> {
+    const before = saved().length;
+    button.click();
+    await waitFor(() => saved().length === before + 1);
+    expect(text()).not.toContain(error);
+  }
+
+  async function expectRefused(button: HTMLButtonElement, error: string): Promise<void> {
+    const before = saved().length;
+    button.click();
+    await waitFor(() => text().includes(error));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(saved()).toHaveLength(before);
+  }
+
+  test.each(METHODS)(
+    '年 3 回の %s：1〜3 月は出力し、4〜6 月と確定申告は断り、1% の明細があれば税率の文言で断る',
+    async (_kind, label, procedure) => {
+      const period = m.reports_consumption_xtx_unsupported_year();
+      const rate = m.reports_consumption_xtx_unsupported_rate({ count: 1 });
+      expect(period).toContain('2027 年 4 月 1 日以後に終了する課税期間');
+      await showInstallments('6000000', 3);
+      const [annual, interim] = buttons(label);
+
+      await expectSaved(interim!, period);
+      expect(saved().at(-1)).toContain(`<${procedure} VR="26.1.0"`);
+      selectInstallment(1);
+      await expectRefused(interim!, period);
+
+      selectInstallment(0);
+      await expectSaved(interim!, period);
+      await expectRefused(annual!, period);
+
+      await expectSaved(interim!, period);
+      await seed('2027-03-01', { taxRate: 0.01, amount: '1010' });
+      await expectRefused(interim!, rate);
+    },
+  );
+
+  test.each(METHODS)('年 11 回の %s：3 月は出力し、4 月は断る', async (_kind, label) => {
+    const period = m.reports_consumption_xtx_unsupported_year();
+    await showInstallments('60000000', 11);
+    const interim = buttons(label)[1]!;
+
+    selectInstallment(2);
+    await expectSaved(interim, period);
+    expect(saved().at(-1)).toContain('<gen:mm>3</gen:mm><gen:dd>31</gen:dd>');
+    selectInstallment(3);
+    await expectRefused(interim, period);
+  });
 });
 
 describe('計算に入らない税率の明細の案内', () => {
