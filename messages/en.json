@@ -1270,7 +1270,7 @@
   "settings_asset_lump_sum_ineligible": "⚠ Lump-sum depreciable assets require a cost of ¥100,000–¥199,999",
   "settings_asset_error_lump_sum_ineligible": "Cannot register: does not meet lump-sum depreciable asset requirements (¥100,000–¥199,999)",
   "reports_consumption_tax_xtx_unsupported_year": "This taxable period is not eligible for the 20% special provision, so .xtx export is unavailable",
-  "reports_consumption_xtx_unsupported_year": "The consumption-tax .xtx for {year} cannot be exported because the new forms are not supported yet.",
+  "reports_consumption_xtx_unsupported_year": "The consumption-tax .xtx cannot be exported for periods ending on or after April 1, 2027 because the new forms are not supported yet.",
   "reports_consumption_xtx_unsupported_rate": "The .xtx cannot be exported because {count} line(s) have a rate the form cannot hold. Please check the rates of the entries.",
   "reports_wari_sales_return_tax_78": "Tax on sales returns/discounts not yet offset (7.8% rate)",
   "reports_wari_sales_return_tax_624": "Tax on sales returns/discounts not yet offset (6.24% rate)",

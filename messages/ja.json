@@ -1269,7 +1269,7 @@
   "settings_asset_lump_sum_ineligible": "⚠ 一括償却資産は取得価額10万円以上20万円未満のみ対象です",
   "settings_asset_error_lump_sum_ineligible": "一括償却資産の要件（10万円以上20万円未満）を満たさないため登録できません",
   "reports_consumption_tax_xtx_unsupported_year": "この課税期間は 2 割特例の適用対象外のため .xtx 出力できません",
-  "reports_consumption_xtx_unsupported_year": "{year} 年分の消費税の .xtx は新しい様式に対応していないため出力できません。",
+  "reports_consumption_xtx_unsupported_year": "2027 年 4 月 1 日以後に終了する課税期間の消費税の .xtx は新しい様式に対応していないため出力できません。",
   "reports_consumption_xtx_unsupported_rate": ".xtx の様式に書けない税率の明細が {count} 件あるため、出力できません。仕訳の税率を確かめてください。",
   "reports_wari_sales_return_tax_78": "売上対価の返還等に係る消費税額（税率7.8%分）",
   "reports_wari_sales_return_tax_624": "売上対価の返還等に係る消費税額（税率6.24%分）",

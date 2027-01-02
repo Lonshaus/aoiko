@@ -132,7 +132,7 @@
     buildGeneralXtx,
     buildSimplifiedXtx,
     buildTwoWariXtx,
-    CONSUMPTION_XTX_LAST_YEAR,
+    isConsumptionXtxSupported,
   } from '../tax-schema/2026/xtx-consumption-tax';
   import { deemedInputRate, type SimplifiedTaxCategory } from '../tax-schema/2026/simplified-tax';
   import type {
@@ -1679,8 +1679,8 @@
     if (yearInvalid) {
       return;
     }
-    if (year > CONSUMPTION_XTX_LAST_YEAR) {
-      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_year({ year });
+    if (!isConsumptionXtxSupported(year, period)) {
+      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_year();
       return;
     }
     if (period === undefined && interimPaidInvalid) {
@@ -1742,8 +1742,8 @@
     if (yearInvalid) {
       return;
     }
-    if (year > CONSUMPTION_XTX_LAST_YEAR) {
-      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_year({ year });
+    if (!isConsumptionXtxSupported(year, period)) {
+      consumptionTaxXtxError = m.reports_consumption_xtx_unsupported_year();
       return;
     }
     if (period === undefined && interimPaidInvalid) {

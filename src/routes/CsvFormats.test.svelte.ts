@@ -681,7 +681,9 @@ describe('安全のための確認', () => {
     expect(q('[data-testid="csv-format-sample"]')!.textContent).toContain(secret);
     setValue('csvFormatDisplayName', '見本を読んだ後に保存');
     await save();
-    const stored = JSON.stringify(await db.csvFormats.toArray());
+    const stored = JSON.stringify(await db.csvFormats.toArray(), (key, value: unknown) =>
+      key === 'createdAt' || key === 'updatedAt' ? undefined : value,
+    );
     expect(stored).not.toContain(secret);
     expect(stored).not.toContain('98765');
     btn('csvFormatExportAll').click();

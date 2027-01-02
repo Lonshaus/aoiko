@@ -7,7 +7,7 @@
 // SHA010 系統の xsd:group のみを許可し、SHA020 系統は許可しない
 // （SHA020 系統は RSH0030＝簡易課税・個人が正しい）。
 //
-// 本テストは RSH0010-232.xsd／RSH0030-232.xsd が公開しているグローバル要素 <DATA> に
+// 本テストは手続の xsd（RSH0010・RSH0030 の 232／261）が公開しているグローバル要素 <DATA> に
 // 対して、buildTwoWariXtx 等が実際に組み立てた完全な .xtx 文字列をそのまま
 // xmllint 検証する。ValidationRoot ラッパは不要（DATA 自体が public element のため）。
 /// <reference types="node" />
@@ -175,5 +175,68 @@ describe('消費税 .xtx エンベロープ全体の実 XSD 検証（手続レ�
     expect(general).toContain('<RSH0010 VR="23.2.0" id="RSH0010">');
     expect(twoWari).not.toContain('26.0.0');
     expect(general).not.toContain('26.0.0');
+  });
+
+  describe.each([
+    ['2027 年 1〜3 月', { start: '2027-01-01', end: '2027-03-31' }],
+    ['2027 年 3 月の 1 か月', { start: '2027-03-01', end: '2027-03-31' }],
+  ])('中間申告の対象期間が %s', (_label, interimPeriod) => {
+    const ctx = { year: 2027, businessName: 'aoikoウェブ事務所', filer, interimPeriod };
+    const cases: [string, string, () => string][] = [
+      [
+        '一般課税',
+        'RSH0010',
+        () =>
+          buildGeneralXtx({
+            ...ctx,
+            taxableBase10: D('3000000'),
+            taxableBase8: D('0'),
+            input10: D('100000'),
+            input8: D('0'),
+            ...zeroExtras(),
+          }),
+      ],
+      [
+        '簡易課税',
+        'RSH0030',
+        () =>
+          buildSimplifiedXtx({
+            ...ctx,
+            taxableBase10: D('2000000'),
+            taxableBase8: D('0'),
+            category: 5,
+            deemedInputRate: 0.5,
+            ...badDebtZeroExtras(),
+          }),
+      ],
+      [
+        '簡易課税（第四種の兼業）',
+        'RSH0030',
+        () =>
+          buildSimplifiedXtx({
+            ...ctx,
+            taxableBase10: D('10100000'),
+            taxableBase8: D('0'),
+            category: 1,
+            deemedInputRate: 0.9,
+            markedTransferBase10: D('100000'),
+            markedTransferBase8: D('0'),
+            ...badDebtZeroExtras(),
+          }),
+      ],
+    ];
+
+    for (const [method, procedure, build] of cases) {
+      maybe(`${method}は ${procedure}-261.xsd に適合し、232 の xsd には適合しない`, () => {
+        const xml = build();
+        const current = validateAgainstSchema(`${procedure}-261.xsd`, xml);
+        expect(current.out).not.toContain('Schemas parser error');
+        expect(current.ok, current.out).toBe(true);
+        const old = validateAgainstSchema(`${procedure}-232.xsd`, xml);
+        expect(old.out).not.toContain('Schemas parser error');
+        expect(old.out).toContain("'26.1.0'");
+        expect(old.ok).toBe(false);
+      });
+    }
   });
 });
